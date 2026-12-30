@@ -8,6 +8,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from host import ENGINE_EXE, WINDOWS
 import play
 import project
 from structure import Invalid
@@ -15,13 +16,16 @@ from structure import Invalid
 ENGINE = Path(__file__).resolve().parents[1]
 BUILD = ENGINE / 'build'
 # O índice de edição fica: só o editor e o terminal o leem.
-_PACKAGE = ('casa.vig', 'casa.studio', 'casa.estrutura', 'casa.sectors')
+_PACKAGE = ('casa.vig', 'casa.studio', 'casa.estrutura', 'casa.sectors', 'casa.texhi')
 # O resto (Vulkan, X11, Wayland, som) vem do sistema de quem joga, junto do driver.
 _LIBRARIES = ('libSDL3.so.0', 'libstdc++.so.6', 'libgcc_s.so.1')
 _MARK = Path('dados') / 'jogo.json'
 _START = '''#!/bin/sh
 here=$(dirname -- "$(readlink -f -- "$0")")
 export LD_LIBRARY_PATH="$here/motor/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+if [ -f "$here/motor/modulo.so" ]; then
+    set -- --modulo "$here/motor/modulo.so" "$@"
+fi
 exec "$here/motor/vigilia-engine" --jogo "$here/dados/jogo.json" "$@"
 '''
 
@@ -41,6 +45,10 @@ def _copy(source, target):
 
 
 def _libraries():
+    if WINDOWS:
+        for name in ('SDL3.dll', 'libstdc++-6.dll', 'libgcc_s_seh-1.dll', 'libwinpthread-1.dll'):
+            yield name, BUILD / name
+        return
     listing = subprocess.run(['ldd', BUILD / 'vigilia-engine'], capture_output=True, text=True, check=True).stdout
     found = dict(re.findall(r'^\s*(\S+) => (/\S.*) \(0x', listing, re.M))
     # Num motor ligado estaticamente à libstdc++, ela não aparece na lista e não precisa ir.
@@ -52,13 +60,16 @@ def _libraries():
 
 
 def _motor(target):
-    if not (BUILD / 'vigilia-engine').is_file():
+    if not (BUILD / ENGINE_EXE).is_file():
         raise Invalid('export', 'motor', 'a engine não está compilada', 'Execute ./engine/run build.')
-    for name in ('vigilia-engine', *(p.name for p in BUILD.glob('*.spv')),
+    for name in (ENGINE_EXE, *(p.name for p in BUILD.glob('*.spv')),
                  *(p.name for p in BUILD.glob('libnvidia-ngx-dlss.so.*'))):
         _copy(BUILD / name, target / 'motor' / name)
     for name, source in _libraries():
-        _copy(source, target / 'motor' / 'lib' / name)
+        _copy(source, target / 'motor' / ('' if WINDOWS else 'lib') / name)
+    if WINDOWS:
+        for component in ('GCC', 'MinGW-w64'):
+            shutil.copytree(ENGINE.parent / 'runtime' / 'licencas' / component, target / 'licencas' / component)
     for name in ('NotoSans-Regular.ttf', 'OFL.txt'):
         _copy(ENGINE / 'assets' / 'Fonts' / name, target / 'assets' / 'Fonts' / name)
     # MIT e zlib pedem que o texto da licença acompanhe cada cópia do programa.
@@ -67,12 +78,6 @@ def _motor(target):
                          *((p, p.name) for p in sorted((ENGINE / 'licencas').glob('*.txt')))):
         if source.is_file():
             _copy(source, target / 'licencas' / name)
-
-
-def _credits():
-    parts = (project.BUILD / 'audio_credits.txt', project.BUILD / 'elenco_creditos.txt',
-             ENGINE / 'assets' / 'Motion' / 'Creditos-Movimento.txt')
-    return '\n\n'.join(part.read_text(encoding='utf-8').strip() for part in parts if part.is_file()) + '\n'
 
 
 def _data(game, source, target):
@@ -95,19 +100,34 @@ def _data(game, source, target):
         row['manifesto'] = manifest
     for name in ('audio.pack', 'elenco.vig', 'movimento.vig'):
         _copy(project.BUILD / name, target / name)
+    import cast_store
+    for block in cast_store.files(target / 'elenco.vig'):
+        _copy(source / block, target / block)
     # O manifesto procura as fichas em ../criaturas; rascunhos ficam de fora.
     for path in sorted(project.CREATURES.glob('*.json')):
         if json.loads(path.read_text(encoding='utf-8')).get('publicada'):
             _copy(path, target / 'criaturas' / path.name)
     for path in sorted((project.BUILD / 'especies').glob('*.vig')):
         _copy(path, target / 'especies' / path.name)
-    (target / 'creditos.txt').write_text(_credits(), encoding='utf-8')
-    game['creditos'] = 'creditos.txt'
+    if project.world_path() is not None:
+        # A partida livre lê a campanha ao lado do pacote principal.
+        _copy(project.BUILD / 'campanha.json', target / 'campanha.json')
+    if 'creditos' in game:
+        _copy(source / game['creditos'], target / 'creditos.txt')
+        game['creditos'] = 'creditos.txt'
     play.write_game(target / 'jogo.json', game)
 
 
 def _prepare(report):
-    """Prepara as ocorrências que estão atrasadas em relação à cena."""
+    """Prepara as ocorrências que estão atrasadas em relação à cena.
+
+    No mundo único o pacote já está preparado; uma ocorrência fora da campanha impede a exportação."""
+    if project.world_path() is not None:
+        import campaign
+        _, warnings = campaign.compose()
+        if warnings:
+            raise Invalid('export', 'ocorrencias', warnings[0], 'Corrija a ocorrência no editor e exporte de novo.')
+        return
     for path in sorted(project.OCCURRENCES.glob('*.json')):
         if play.stale(path):
             report(f'Preparando {path.stem}')
@@ -139,13 +159,24 @@ def export(folder=None, *, quiet=False):
         source = project.BUILD.resolve()
         game, warnings = play.build_game(source / 'jogo.json')
         _motor(fresh)
+        if module := project.native_module():
+            import native_module
+            native_module.verify(module)
+            _copy(module, fresh / 'motor' / ('modulo.dll' if WINDOWS else 'modulo.so'))
         _data(game, source, fresh / 'dados')
-        start = fresh / target.name
-        start.write_text(_START, encoding='utf-8')
-        start.chmod(0o755)
+        for name in ('cover.png', 'logo.png', 'portrait.png', 'devices.png', 'serif.ttf', 'mono.ttf', 'OFL.txt'):
+            asset = project.ROOT / 'interface' / name
+            if asset.is_file():
+                _copy(asset, fresh / 'interface' / name)
+        start = fresh / (target.name + '.exe' if WINDOWS else target.name)
+        if WINDOWS:
+            _copy(BUILD / 'baraggan-game.exe', start)
+        else:
+            start.write_text(_START, encoding='utf-8')
+            start.chmod(0o755)
         if target.exists():
             os.replace(target, Path(work) / 'anterior')
         os.replace(fresh, target)
     size = sum(p.stat().st_size for p in target.rglob('*') if p.is_file())
-    return dict(ok=True, pasta=str(target), abrir=str(target / target.name),
+    return dict(ok=True, pasta=str(target), abrir=str(target / start.name),
                 ocorrencias=len(game['ocorrencias']), bytes=size, avisos=warnings)

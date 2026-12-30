@@ -1,0 +1,10 @@
+# Resumo dos cabeçalhos do motor e do compilador. cmake -DSOURCE= -DCOMPILER= -DOUTPUT= -P build_stamp.cmake
+file(GLOB_RECURSE headers RELATIVE "${SOURCE}" "${SOURCE}/*.hpp" "${SOURCE}/*.inc")
+list(SORT headers)
+set(all "${COMPILER}")
+foreach(header IN LISTS headers)
+    file(SHA256 "${SOURCE}/${header}" sum)
+    string(APPEND all "|${header}=${sum}")
+endforeach()
+string(SHA256 stamp "${all}")
+file(CONFIGURE OUTPUT "${OUTPUT}" CONTENT "#pragma once\n#define BARAGGAN_BUILD \"@stamp@\"\n" @ONLY)

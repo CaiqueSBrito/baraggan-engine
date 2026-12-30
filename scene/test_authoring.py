@@ -1,20 +1,151 @@
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 from math import sqrt
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import authoring
+import dev
 import district
 import house
 import project
 from structure import Invalid
+import studio
+import tutorials
 
 
 NEIGHBORHOOD = project.DISTRICT
 
 
+class ChangeCliTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.plan = self.root / 'plan.json'
+        template = Path(dev.ENGINE) / 'templates' / 'casa' / 'cenas' / 'plan.json'
+        self.plan.write_bytes(template.read_bytes())
+
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys, 'argv', ['dev.py', 'change', *argv, '--json']), redirect_stdout(out), redirect_stderr(err):
+            code = dev.main()
+        self.assertEqual((out if code else err).getvalue(), '')
+        return code, json.loads((err if code else out).getvalue())
+
+    def test_operation_catalog_example_round_trips_through_compact_preview_and_apply(self):
+        code, entry = self.cli('catalog', '--section', 'content', '--op', 'create_light')
+        self.assertEqual(code, 0)
+        self.assertEqual(set(entry['fields']), {'house', 'position'})
+        self.assertEqual(entry['fields']['position'], dict(type='array', required=False, axes='XYZ', unit='m'))
+        changes, proposal = self.root / 'light.json', self.root / 'proposal.json'
+        changes.write_text(json.dumps(entry['example']), encoding='utf-8')
+        before = self.plan.read_bytes()
+        source = ['--plan', str(self.plan)]
+        cli = ['preview', *source, '--changes', str(changes), '--output', str(proposal), '--summary']
+        code, summary = self.cli(*cli)
+        self.assertEqual(code, 0, summary)
+        self.assertEqual(set(summary), {'ok', 'proposal', 'revision', 'affected', 'created', 'warnings'})
+        self.assertEqual(summary['proposal'], str(proposal))
+        self.assertEqual(self.plan.read_bytes(), before)
+        owner, = summary['created']
+        self.assertIn(owner, summary['affected'])
+        original = proposal.read_bytes()
+        code, refusal = self.cli(*cli)
+        self.assertEqual((code, refusal['detail']['code']), (1, 'output_exists'))
+        self.assertEqual(proposal.read_bytes(), original)
+        code, receipt = self.cli('apply', *source, '--proposal', str(proposal))
+        self.assertEqual(code, 0, receipt)
+        self.assertIn(owner, studio.contents(house.read_json(self.plan))['lights'])
+        code, receipt = self.cli('undo', *source)
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(self.plan.read_bytes(), before)
+
+    def test_district_preview_summary_identifies_new_lot(self):
+        path, changes, proposal = (self.root / name for name in ('district.json', 'lot.json', 'proposal.json'))
+        path.write_text(json.dumps(dict(format=1, buildings=[
+            dict(id='A', classification='playable', position=[0, 0, 0], plan='plan.json')
+        ])), encoding='utf-8')
+        code, entry = self.cli('catalog', '--section', 'district', '--op', 'create')
+        self.assertEqual(code, 0, entry)
+        changes.write_text(json.dumps(entry['example']), encoding='utf-8')
+        code, summary = self.cli('preview', '--district', str(path), '--changes', str(changes),
+                                 '--output', str(proposal), '--summary')
+        self.assertEqual(code, 0, summary)
+        lot, = summary['created']
+        self.assertIn(lot, summary['affected'])
+        self.assertNotIn(lot, {row['id'] for row in house.read_json(path)['buildings']})
+
+    def test_catalog_scope_and_action_errors_have_stable_codes(self):
+        for argv, error in (
+            (['--section', 'district', '--op', 'create_light'], 'unknown_operation'),
+            (['--op', 'create_light'], 'invalid_arguments'),
+        ):
+            code, result = self.cli('catalog', *argv)
+            self.assertEqual((code, result['detail']['code']), (1, error))
+        changes = self.root / 'missing-field.json'
+        changes.write_text('{"content":[{"op":"create_light"}]}', encoding='utf-8')
+        cli = ['preview', '--plan', str(self.plan), '--changes', str(changes)]
+        code, result = self.cli(*cli, '--summary')
+        self.assertEqual((code, result['detail']['field']), (1, 'output'))
+        code, result = self.cli(*cli)
+        detail = result['detail']
+        self.assertEqual((code, detail['code'], detail['path']), (1, 'missing_field', 'content[0].house'))
+        self.assertEqual(detail['target'], dict(entity='create_light', field='house'))
+        code, result = self.cli(*cli, '--revision', 'antiga')
+        self.assertEqual((code, result['detail']['code']), (1, 'stale_revision'))
+
+
 class AuthoringTests(unittest.TestCase):
+    def test_compact_query_filters_and_pages_in_id_order(self):
+        opts = dict(district=NEIGHBORHOOD, house='A', room='Cozinha', kind='wall', fields='id,name', limit=1)
+        first = authoring.execute('query', **opts)
+        self.assertGreater(first['total'], 1)
+        second = authoring.execute('query', **opts, skip=first['next_offset'])
+        a, b = first['entities'][0], second['entities'][0]
+        self.assertEqual(set(a), {'id', 'name'})
+        self.assertLess(a['id'], b['id'])
+        self.assertNotIn('dependencies', second)
+        match = authoring.execute('query', **opts, name='SÓUTH')
+        self.assertEqual(match['entities'], [dict(id='A/wall/cozinha/south', name='south')])
+        self.assertIsNone(match['next_offset'])
+        empty = authoring.execute('query', **opts, skip=first['total'])
+        self.assertEqual((empty['entities'], empty['next_offset']), ([], None))
+
+    def test_query_cli_returns_field_error_and_accepts_offset(self):
+        def run(*args):
+            out, err = io.StringIO(), io.StringIO()
+            argv = ['scene', 'query', '--plan', str(project.PLAN), '--json', *args]
+            with patch.object(sys, 'argv', argv), redirect_stdout(out), redirect_stderr(err):
+                code = authoring.main()
+            return code, json.loads((out if code == 0 else err).getvalue())
+
+        code, page = run('--kind', 'wall', '--fields', 'id', '--offset', '1', '--limit', '1')
+        self.assertEqual((code, page['offset'], page['next_offset']), (0, 1, 2))
+        for options, field in ((('--fields', 'id,id'), 'fields'), (('--limit', '0'), 'limit'),
+                               (('--offset', '-1'), 'offset')):
+            code, result = run(*options)
+            self.assertEqual((code, result['error']['code'], result['error']['field']), (1, 'invalid_value', field))
+
+    def test_help_search_returns_bounded_index_and_id_opens_full_entry(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = tutorials.main(['--search', 'luz', '--ids-only', '--limit', '1', '--json'])
+        self.assertEqual(code, 0)
+        row, = json.loads(out.getvalue())
+        self.assertEqual(set(row), {'id', 'title'})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = tutorials.main([row['id'], '--json'])
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out.getvalue())['steps'])
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(tutorials.main(['--search', 'luz', '--limit', '0']), 2)
+
     def test_same_plan_does_not_share_damage_or_supports(self):
         buildings = district.load(NEIGHBORHOOD)
         a = buildings['A'].entities['A/wall/cozinha/south'].components
@@ -30,7 +161,7 @@ class AuthoringTests(unittest.TestCase):
         self.assertEqual(error.exception.detail['field'], 'supports')
 
     def test_scenery_needs_a_plan_to_become_playable(self):
-        data = house.read_json(NEIGHBORHOOD)
+        data = house.read_json(Path(__file__).resolve().parents[1] / 'tests' / 'district.json')
         shell = next(b for b in data['buildings'] if b['id'] == 'C')
         with TemporaryDirectory() as temp:
             path = Path(temp) / 'neighborhood.json'

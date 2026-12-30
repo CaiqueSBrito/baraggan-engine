@@ -1,7 +1,9 @@
 """Pacotes guardados entre sessões do editor: reuso, validade e limite."""
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -49,6 +51,16 @@ class PantryTests(unittest.TestCase):
             before = self.pantry.name('vila')
             file.write_bytes(b'mudou de tamanho')
             self.assertNotEqual(self.pantry.name('vila'), before)
+
+    def test_gameplay_in_a_plan_keeps_the_area(self):
+        plan = self.root / 'casa.json'
+        doc = SimpleNamespace(path=self.root / 'bairro.json', data=dict(buildings=[dict(plan='casa.json')]))
+        plan.write_text(json.dumps(dict(rooms={'sala': 1}, studio=dict(rules=1))))
+        before = pantry.plan_signatures(doc)
+        plan.write_text(json.dumps(dict(rooms={'sala': 1}, studio=dict(rules=2))))
+        self.assertEqual(pantry.plan_signatures(doc), before)
+        plan.write_text(json.dumps(dict(rooms={'sala': 2}, studio=dict(rules=2))))
+        self.assertNotEqual(pantry.plan_signatures(doc), before)
 
     def test_only_the_last_used_stay(self):
         names = [self.store(str(n)) for n in range(pantry.KEEP)]

@@ -66,16 +66,17 @@ def along(size, face, grain):
 class _Builder:
     def __init__(self, size, pattern, grain):
         self.size, self.pattern, self.grain = size, pattern, grain
-        self.parts, self.count = [], 0
+        self.parts, self.anchors, self.count = [], [], 0
 
-    def add(self, points, normals, faces, worn=False, uv=None, face=None):
+    def add(self, points, normals, faces, worn=False, uv=None, face=None, anchor=None):
         points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         normals = np.broadcast_to(np.asarray(normals, dtype=np.float64), points.shape)
         if uv is None:
             u, _, v = _FRAME[face]
             uv = np.column_stack((points[:, u], -points[:, v]))
+            anchor = u + 1, -(v + 1)
             if self.pattern == 'wood' and along(self.size, face, self.grain):
-                uv = uv[:, ::-1]
+                uv, anchor = uv[:, ::-1], anchor[::-1]
         faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
         # O sentido sai da própria normal: nenhuma orientação de parede precisa de caso à parte.
         a, b, c = (points[faces[:, i]] for i in range(3))
@@ -87,15 +88,16 @@ class _Builder:
         back = np.einsum('ij,ij->i', cross, normals[faces].sum(axis=1)) < 0
         faces = np.where(back[:, None], faces[:, ::-1], faces)
         self.parts.append((points, normals, uv, np.full(len(points), worn), faces + self.count))
+        self.anchors.append((anchor, len(points)))
         self.count += len(points)
 
-    def strip(self, first, last, n0, n1, worn, uv=None, face=None):
+    def strip(self, first, last, n0, n1, worn, uv=None, face=None, anchor=None):
         """Faixa entre duas fileiras de pontos emparelhados."""
         n = len(first)
         i = np.arange(n - 1)
         faces = np.concatenate((np.column_stack((i, i + 1, i + n + 1)), np.column_stack((i, i + n + 1, i + n))))
         self.add(np.concatenate((first, last)), np.concatenate((np.tile(n0, (n, 1)), np.tile(n1, (n, 1)))),
-                 faces, worn, uv, face)
+                 faces, worn, uv, face, anchor)
 
     def plane(self, center, face, side, extent):
         """Retângulo subdividido; `extent` traz as medidas nos três eixos."""
@@ -168,7 +170,7 @@ def _moulding(box, build):
     for i in range(len(length)):
         a, b = row(points[i]), row(points[i + 1])
         uv = np.column_stack((np.concatenate((a[:, run], b[:, run])), np.repeat(arc[i:i + 2], len(steps))))
-        build.strip(a, b, world(first[i]), world(last[i]), length[i] < _ARRIS, uv)
+        build.strip(a, b, world(first[i]), world(last[i]), length[i] < _ARRIS, uv, anchor=(run + 1, 0))
     for end, at, side in ((ends[0], 0, -1), (ends[1], -1, 1)):
         if any(end):
             continue
@@ -240,10 +242,15 @@ def _chamfer(box, build):
     return True
 
 
-def shape(box, pattern):
-    """Malha da peça moldada, ou None quando ela é uma caixa comum."""
+def shape(box, pattern, anchors=None):
+    """Malha da peça moldada, ou None quando ela é uma caixa comum.
+
+    Em `anchors` entra um (n, 2) com o eixo do mundo que move cada UV com a peça: ±(eixo+1), 0 se ela não se move."""
     build = _Builder(box['size'], pattern, box.get('grain'))
     if ('profile' in box and _moulding(box, build) or 'panel' in box and _panel(box, build) or
             box.get('bevel') and _chamfer(box, build)):
+        if anchors is not None:
+            codes, counts = zip(*build.anchors)
+            anchors.append(np.repeat(np.array(codes, dtype=np.int8), counts, axis=0))
         return build.result()
     return None

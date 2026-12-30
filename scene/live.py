@@ -1,16 +1,18 @@
 """Uma janela de desenvolvimento por projeto e usuário, sem porta de rede."""
-import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 
+from host import ENGINE_EXE, lock_file, unlock_file
+import ipc
 import project
 import render
 
@@ -18,9 +20,10 @@ BUILD = Path(__file__).resolve().parents[1] / 'build'
 UPSCALE = ('off', 'native', 'quality', 'balanced', 'performance')
 WEATHER = ('dry', 'rain', 'storm')
 SECTIONS = ('residents', 'inventory', 'contract', 'evidence', 'player', 'dialogue', 'doors', 'npcs', 'creatures',
-            'hint', 'message', 'clock', 'power', 'interface')
+            'hint', 'message', 'clock', 'power', 'interface', 'vehicle')
 ITEM = ('take', 'store', 'equip', 'stow', 'carry')
-CASE = ('state', 'act', 'wait', 'why')  # respondem com a falha estruturada em vez de lançar
+CASE = ('state', 'act', 'wait', 'why', 'journey')  # falha estruturada em vez de lançar
+CONTRACT_ACTIONS = ('accept', 'travel', 'mark', 'start', 'suspend', 'conclude', 'abandon')
 
 
 def _dev():
@@ -28,11 +31,13 @@ def _dev():
 
 
 def _token():
-    return hashlib.sha256(f'{BUILD}\0{project.ROOT}'.encode('utf-8')).hexdigest()[:16]
+    paths = (os.path.normcase(BUILD), os.path.normcase(project.ROOT)) if ipc.WINDOWS else (BUILD, project.ROOT)
+    return hashlib.sha256(f'{paths[0]}\0{paths[1]}'.encode('utf-8')).hexdigest()[:16]
 
 
 def _runtime():
-    return Path(os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir()) / f'vigilia-{os.getuid()}-{_token()}'
+    root = os.environ.get('LOCALAPPDATA' if ipc.WINDOWS else 'XDG_RUNTIME_DIR') or tempfile.gettempdir()
+    return Path(root) / f'vigilia-{ipc.user_key()}-{_token()}'
 
 
 def _address():
@@ -43,21 +48,27 @@ def request(command, *, optional=False, address=None, wait=0, **values):
     """Envia um comando. `wait` soma ao limite os segundos de simulação que ele pode consumir."""
     if address is None:
         address = _address()
-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
-        client.settimeout(45 + 4 * wait)
-        try:
-            client.connect(address)
-        except (FileNotFoundError, ConnectionRefusedError) as exc:
-            if optional:
-                return None
-            raise RuntimeError('Sem janela de desenvolvimento. Use ./engine/run live connect.') from exc
-        client.sendall(json.dumps(dict(command=command, **values)).encode())
-        data = client.recv(131072)
+    packet = json.dumps(dict(command=command, **values)).encode()
+    try:
+        data = ipc.exchange(address, packet, 45 + 4 * wait)
+    except ipc.EndpointAbsent as error:
+        if optional:
+            return None
+        raise RuntimeError('Sem janela de desenvolvimento. Use ./engine/run live connect.') from error
+    return _reply(command, data)
+
+
+def _reply(command, data):
     if not data:
         raise RuntimeError(f'A janela encerrou a conexão. Consulte {_dev() / "last-live.log"}.')
-    result = json.loads(data)
-    if not result.get('ok') and command not in CASE:
-        raise ValueError(result['error'])
+    try:
+        result = json.loads(data)
+    except ValueError as error:
+        raise ValueError('Resposta inválida do canal de desenvolvimento') from error
+    if not isinstance(result, dict) or not isinstance(result.get('ok'), bool):
+        raise ValueError('Resposta inválida do canal de desenvolvimento')
+    if not result['ok'] and command not in CASE:
+        raise ValueError(result.get('error') or 'A janela recusou o pedido de desenvolvimento')
     return result
 
 
@@ -65,28 +76,43 @@ def runtime():
     folder = _runtime()
     folder.mkdir(mode=0o700, exist_ok=True)
     info = folder.lstat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077 or folder.is_symlink():
+    if ipc.WINDOWS:
+        unsafe = info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    else:
+        unsafe = info.st_uid != os.getuid() or info.st_mode & 0o077
+    if unsafe or not stat.S_ISDIR(info.st_mode):
         raise RuntimeError('Diretório do canal local inseguro')
     return folder
 
 
 def close(process):
     """Encerra a sessão privada mesmo se a janela não atender ao pedido de saída."""
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-        process.wait(timeout=3)
-        return
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    process.wait()
+    ipc.close_tree(process)
+
+
+def _initial_request(process, address, command):
+    if not ipc.WINDOWS:
+        return request(command, address=address)
+    packet = json.dumps(dict(command=command)).encode()
+    deadline = time.monotonic() + 45
+    while (remaining := deadline - time.monotonic()) > 0:
+        if process.poll() is not None:
+            raise RuntimeError('A janela encerrou antes de abrir o canal de desenvolvimento')
+        try:
+            return _reply(command, ipc.exchange(address, packet, remaining, process=process))
+        except ipc.EndpointAbsent:
+            time.sleep(min(0.05, remaining))
+    raise TimeoutError('Tempo esgotado aguardando o canal de desenvolvimento')
 
 
 def launch(address, log, *, validation=False, case=None, jogo=None, weather=None, headless=False, data=None, size=None, first='status'):
     """Abre uma janela com o canal em `address` e devolve o processo e a resposta ao comando `first`."""
-    Path(address).unlink(missing_ok=True)
+    address = str(address)
     environment = os.environ.copy()
+    if ipc.WINDOWS:
+        environment[ipc.LIVE_PIPE_ENV] = ipc.live_pipe_name(address)
+    else:
+        Path(address).unlink(missing_ok=True)
     if data is not None:
         data_dir = Path(data).resolve()
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -94,12 +120,15 @@ def launch(address, log, *, validation=False, case=None, jogo=None, weather=None
     if case:
         command = [sys.executable, Path(__file__).with_name('incident.py'), '--ocorrencia', case]
     elif jogo:
-        command = [BUILD / 'vigilia-engine', '--jogo', str(Path(jogo).resolve())]
+        import native_module
+        command = [BUILD / ENGINE_EXE, *native_module.arguments(), '--jogo', str(Path(jogo).resolve())]
     else:
+        import native_module
         import pack
 
         pack.ensure()
-        command = [BUILD / 'vigilia-engine', '--packages', str(project.BUILD), '--no-hud']
+        module = native_module.arguments() if project.world_path() is not None else []
+        command = [BUILD / ENGINE_EXE, *module, '--packages', str(project.BUILD), '--no-hud']
     if size and not case:
         command += '--size', size
     if weather:
@@ -108,18 +137,34 @@ def launch(address, log, *, validation=False, case=None, jogo=None, weather=None
         command.append('--headless')
     if validation:
         command.append('--validation')
-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener, log.open('wb') as output:
-        listener.bind(str(address))
-        listener.listen(8)
-        listener.setblocking(False)
-        fd = listener.fileno()
-        process = subprocess.Popen([*command, '--live-fd', str(fd)], pass_fds=(fd,), stdin=subprocess.DEVNULL,
-                                   stdout=output, stderr=subprocess.STDOUT, start_new_session=True, env=environment)
+    process = None
     try:
-        return process, request(first, address=str(address))
-    except (OSError, RuntimeError, ValueError) as exc:
-        close(process)
-        raise RuntimeError(f'Falha iniciando o desenvolvimento: {log.read_text(errors="replace")[-1500:]}') from exc
+        with log.open('wb') as output:
+            options = dict(stdout=output, stderr=subprocess.STDOUT, env=environment)
+            if ipc.WINDOWS:
+                process = ipc.launch_tree([*command, '--live-fd', '0'], **options)
+            else:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+                    listener.bind(address)
+                    listener.listen(8)
+                    listener.setblocking(False)
+                    fd = listener.fileno()
+                    process = ipc.launch_tree([*command, '--live-fd', str(fd)], pass_fds=(fd,),
+                                              stdin=subprocess.DEVNULL, **options)
+        return process, _initial_request(process, address, first)
+    except BaseException as error:
+        if process is not None:
+            close(process)
+        if not isinstance(error, (OSError, RuntimeError, ValueError)):
+            raise
+        try:
+            with log.open('rb') as output:
+                length = output.seek(0, os.SEEK_END)
+                output.seek(max(0, length - 6000))
+                diagnostic = output.read().decode(errors='replace')[-1500:]
+        except OSError:
+            diagnostic = ''
+        raise RuntimeError(f'Falha iniciando o desenvolvimento ({log}): {diagnostic or error}') from error
 
 
 def start(validation, case=None, weather=None, *, jogo=None, headless=False, data=None, size=None):
@@ -131,18 +176,27 @@ def start(validation, case=None, weather=None, *, jogo=None, headless=False, dat
     dev_dir = _dev()
     dev_dir.mkdir(parents=True, exist_ok=True)
     with (rt / 'start.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if status := request('status', optional=True):
-            if case and status.get('case') != case:
-                current = f'a ocorrência {status["case"]}' if 'case' in status else 'a exploração da casa'
-                raise ValueError(f'A janela aberta mostra {current}. Use ./engine/run live stop antes de abrir {case}.')
+        lock_file(lock)
+        try:
+            if status := request('status', optional=True):
+                if case and status.get('case') != case:
+                    current = f'a ocorrência {status["case"]}' if 'case' in status else 'a exploração da casa'
+                    raise ValueError(f'A janela aberta mostra {current}. Use ./engine/run live stop antes de abrir {case}.')
+                return status
+            if data is None:
+                data = dev_dir / ('caso' if case else 'jogo' if jogo else 'livre')
+                if case:
+                    shutil.rmtree(data, ignore_errors=True)
+            process, status = launch(_address(), dev_dir / 'last-live.log', validation=validation, case=case, jogo=jogo,
+                                     weather=weather, headless=headless, data=data, size=size)
+            try:
+                ipc.detach_tree(process)
+            except BaseException:
+                close(process)
+                raise
             return status
-        if data is None:
-            data = dev_dir / ('caso' if case else 'jogo' if jogo else 'livre')
-            if case:
-                shutil.rmtree(data, ignore_errors=True)
-        return launch(_address(), dev_dir / 'last-live.log', validation=validation, case=case, jogo=jogo,
-                      weather=weather, headless=headless, data=data, size=size)[1]
+        finally:
+            unlock_file(lock)
 
 
 def literal(text):
@@ -156,6 +210,14 @@ def literal(text):
 def play(args):
     """Comandos que consultam ou jogam a partida aberta."""
     action = args.action
+    if action == 'journey':
+        if args.operation in CONTRACT_ACTIONS:
+            if not args.id:
+                raise ValueError('Informe o ID do contrato.')
+            return request('journey', action=args.operation, id=args.id)
+        if args.id is not None:
+            raise ValueError('A consulta e a abertura ou fechamento do painel não recebem ID.')
+        return request('journey', **({'action': args.operation} if args.operation else {}))
     if action == 'state':
         return request('state', **({'section': args.section} if args.section else {}))
     if action == 'why':
@@ -301,11 +363,14 @@ def register(commands):
     graphics.add_argument('setting', choices=('shadows', 'ao', 'reflections', 'rays', 'indirect', 'temporal', 'atmosphere', 'autoExposure', 'depthOfField', 'upscale'))
     graphics.add_argument('value', help=f"on ou off; em upscale, {', '.join(UPSCALE)}")
 
+    journey = actions.add_parser('journey', help='Consultar a campanha ou agir sobre um contrato')
+    journey.add_argument('operation', nargs='?', choices=('open', 'close', *CONTRACT_ACTIONS))
+    journey.add_argument('id', nargs='?', metavar='ID')
     actions.add_parser('state', help='Estado da partida aberta').add_argument('--section', choices=SECTIONS)
     why = actions.add_parser('why', help='O que falta para uma fala, ação ou desfecho')
     why.add_argument('target', help='line/ID, action/AÇÃO ou outcome/success')
     wait = actions.add_parser('wait', help='Avançar a simulação até uma condição do estado')
-    wait.add_argument('--path', required=True, help='Caminho em live state, como residents.mara.speaking')
+    wait.add_argument('--path', required=True, help='Caminho em live state, como residents.npc.speaking')
     wait.add_argument('--timeout', type=float, default=10, help='Limite em segundos de simulação')
     condition = wait.add_mutually_exclusive_group(required=True)
     condition.add_argument('--equals', metavar='V')

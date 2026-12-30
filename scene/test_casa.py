@@ -1,4 +1,4 @@
-"""Domínio casa (venn/domains/casa.cpp) e os blueprints prontos dele, na sala sintética de `targets_probe.cpp`, com a
+"""Domínio casa (src/blueprint/domains/casa.cpp) e os blueprints prontos dele, na sala sintética de `targets_probe.cpp`, com a
 demolição e o Jolt de verdade e sem GPU. A sala tem uma parede de madeira em x = 0, a única que `casa.estrutura` descreve.
 
 Cada `play` é uma execução do jogo. Rodar: `python3 -m unittest test_casa`. Compila com a build existente (ver
@@ -16,9 +16,9 @@ from test_blueprint_machine import graph, warn
 from test_creature import ENGINE
 from test_targets import ANA, BOX, DOOR, PICTURE, RUG, SWITCH, TABLE, scene
 
-PHYSICS = ('venn/rubble.cpp', 'venn/solids.cpp')
-SOURCES = (*(s for s in test_targets.SOURCES if s != 'scene/targets_probe.cpp'), *PHYSICS, 'venn/domains/casa.cpp', 'venn/ruins.cpp',
-           'venn/demolition.cpp', 'venn/dust.cpp', 'scene/casa_probe.cpp')
+PHYSICS = ('src/physics/rubble.cpp', 'src/physics/solids.cpp')
+SOURCES = (*(s for s in test_targets.SOURCES if s != 'tests/native/targets_probe.cpp'), *PHYSICS, 'src/blueprint/domains/casa.cpp', 'src/physics/ruins.cpp',
+           'src/physics/demolition.cpp', 'src/render/dust.cpp', 'tests/native/casa_probe.cpp')
 WALL = 5  # Corpo da parede em x = 0, de z = -3 a z = 1.
 EYE = [-2, 1.6, 0]
 AT_DOOR = (('ficar', [[-1.2, 0, 1.45], [0, 1.2, 1.45]]),)
@@ -60,7 +60,7 @@ class Walls(test_targets.Bench):
         folder = TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
-        cls.probe = test_ragdoll.compile_probe(cls.folder, cls.SOURCES, PHYSICS, ('-iquote', ENGINE / 'venn', '-Wl,--wrap=_Znwm'))
+        cls.probe = test_ragdoll.compile_probe(cls.folder, cls.SOURCES, PHYSICS, ('-iquote', ENGINE / 'src', '-Wl,--wrap=_Znwm'))
         cls.package = cls.folder / 'casa.vig'
         cls.package.write_bytes(b'sala')
         wood = dict(name='madeira', layer=0, meters=1., family=0, pattern=1)

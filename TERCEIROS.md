@@ -19,8 +19,9 @@ O código da engine usa a licença MIT (`LICENSE`). Os componentes abaixo mantê
 | [IBM Plex](https://github.com/IBM/plex) Sans e Mono | Fontes do editor | SIL OFL 1.1 (`assets/Fonts/IBMPlex.txt`) |
 | [Oxanium](https://github.com/sevmeyer/oxanium) | Fonte da assinatura | SIL OFL 1.1 (`assets/Fonts/Oxanium.txt`) |
 | [Lucide](https://lucide.dev) | Ícones do editor (`assets/Fonts/Icones.ttf`) | ISC (`assets/Fonts/Lucide.txt`) |
-| [DejaVu](https://dejavu-fonts.github.io) | Fonte de rótulos de objetos | Bitstream Vera (`assets/Fonts/DejaVu.txt`) |
+| [DejaVu](https://dejavu-fonts.github.io) | Fontes de rótulos de objetos e da interface em jogo | Bitstream Vera (`assets/Fonts/DejaVu.txt`) |
 | [100STYLE](https://zenodo.org/records/8127870) | Movimento de pessoas | CC BY 4.0 (`assets/Motion/Creditos-Movimento.txt`) |
+| [HOLD](https://github.com/rai-opensource/hold), RAI Institute e Boston Dynamics (adaptado) | Movimento de pessoas: andar, trotar e correr | CC BY 4.0 (`assets/Motion/Creditos-Movimento.txt`) |
 | Corpo livre da personagem jogável, feito com MPFB (MakeHuman Plugin for Blender) | Corpo e roupa | CC0 (`assets/Elenco/Corpo/Creditos.txt`) |
 | Móveis da [Poly Haven](https://polyhaven.com) | Projeto de exemplo | CC0 (`templates/exemplo/Creditos.txt`) |
 | Sons livres: Kenney, rubberduck (OpenGameArt), [Freesound](https://freesound.org) e síntese própria | Efeitos sonoros | CC0 1.0 (`assets/Sounds/sons.json`) |

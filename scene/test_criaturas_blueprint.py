@@ -21,13 +21,13 @@ from test_blueprint_machine import graph
 from test_creature import ENGINE, acts, attack, compile_probe, needs, part, sense
 import test_targets
 
-SOURCES = tuple('venn/nodes/energia.cpp' if s == 'scene/blueprint_probe_park.cpp' else s
-                for s in test_targets.SOURCES if s != 'scene/targets_probe.cpp') + (
-    'venn/creature.cpp',
-    'venn/creature_species.cpp',
-    'venn/habitat.cpp',
-    'venn/domains/criaturas.cpp',
-    'scene/criaturas_probe.cpp',
+SOURCES = tuple('src/blueprint/nodes/energia.cpp' if s == 'tests/native/blueprint_probe_park.cpp' else s
+                for s in test_targets.SOURCES if s != 'tests/native/targets_probe.cpp') + (
+    'src/actors/creature.cpp',
+    'src/actors/creature_species.cpp',
+    'src/actors/habitat.cpp',
+    'src/blueprint/domains/criaturas.cpp',
+    'tests/native/criaturas_probe.cpp',
 )
 
 
@@ -151,7 +151,7 @@ class CriaturasBlueprintTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
-        cls.probe = compile_probe(Path(cls.tmp.name) / 'probe_build', SOURCES, ('-iquote', ENGINE / 'venn'))
+        cls.probe = compile_probe(Path(cls.tmp.name) / 'probe_build', SOURCES, ('-iquote', ENGINE / 'src'))
         cls.spec = test_species()
 
     def run_plan(self, cena, steps, **extra):

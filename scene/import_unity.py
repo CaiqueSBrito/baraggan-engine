@@ -1,4 +1,4 @@
-"""Publica os modelos originais da Casa dos Venn na biblioteca do Editor 3D."""
+"""Publica modelos do projeto Unity na biblioteca do Editor 3D."""
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -121,7 +121,7 @@ def extract(source, room, identifier, target):
             NORMAL=add(normals, 'VEC3', 5126, 34962), TEXCOORD_0=add(uv.astype('<f4'), 'VEC2', 5126, 34962)),
             indices=add(faces, 'SCALAR', 5125, 34963), material=len(materials)-1))
 
-    document = json.dumps(dict(asset=dict(version='2.0', generator='UmbraCore import'), scene=0, scenes=[dict(nodes=[0])],
+    document = json.dumps(dict(asset=dict(version='2.0', generator='Baraggan Engine'), scene=0, scenes=[dict(nodes=[0])],
                                nodes=[dict(name=identifier, mesh=0)], meshes=[dict(name=identifier, primitives=primitives)],
                                materials=materials, accessors=accessors, bufferViews=views,
                                buffers=[dict(byteLength=len(blob))]), ensure_ascii=False).encode()

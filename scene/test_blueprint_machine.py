@@ -93,8 +93,8 @@ class BlueprintMachine(unittest.TestCase):
     def setUpClass(cls):
         folder = TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
-        sources = ['scene/blueprint_probe_park.cpp' if s == 'venn/nodes/energia.cpp' else s for s in SOURCES]
-        cls.probe = compile_probe(Path(folder.name) / 'agora', sources, ('-iquote', ENGINE / 'venn'))
+        sources = ['tests/native/blueprint_probe_park.cpp' if s == 'src/blueprint/nodes/energia.cpp' else s for s in SOURCES]
+        cls.probe = compile_probe(Path(folder.name) / 'agora', sources, ('-iquote', ENGINE / 'src'))
 
     def play(self, data, steps=(), mundo=None, **extra):
         shown = subprocess.run([str(self.probe)], capture_output=True, text=True, input=json.dumps(
@@ -449,7 +449,11 @@ class BlueprintMachine(unittest.TestCase):
                 'bindings': {'casa/asset/a': {'graph': 'g', 'refs': {}}}}
         steps = [{'acionar': 'casa/asset/a'}, {'quadros': 30}]
         now = self.play(data, steps)['salvo']
-        self.assertEqual(now['versao'], 2)
+        self.assertEqual(now['versao'], 3)
+        previous = self.play(data, restaurar=now | {'versao': 2}, passos_depois=[{'quadros': 40}])
+        self.assertEqual(previous['textos'], ['fim'])
+        future = self.play(data, restaurar=now | {'versao': 4})
+        self.assertIn('versão desconhecida', future['erro_restauracao'])
         # A versão 1 só não tem os campos novos.
         old = {'versao': 1, 'objetos': {'casa/asset/a': {key: now['objetos']['casa/asset/a'][key] for key in (
             'grafo', 'impressao', 'iniciado', 'parado', 'variaveis', 'fios', 'uma_vez')}}}

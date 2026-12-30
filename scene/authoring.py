@@ -13,6 +13,7 @@ import house
 import project
 import studio
 from structure import Invalid, RESISTANCE, STRUCTURAL
+from tutorials import normalize
 
 
 SOURCES = ('plan', 'district')
@@ -20,8 +21,8 @@ FILTERS = ('house', 'room', 'entity', 'resource', 'kind')
 CATEGORIES = ('npc', *studio.DEVICE_KINDS)
 PROPOSALS = ('preview', 'add', 'duplicate', 'remove', 'dialogue', 'category')
 OPTIONS = {
-    'plan': ('path', 'Planta individual, como instância A (padrão: a do projeto).'),
-    'district': ('path', 'Bairro; caminhos das plantas são relativos a este arquivo.'),
+    'plan': ('path', 'Planta individual, como instância A.'),
+    'district': ('path', 'Bairro ou mundo; sem fonte explícita usa o mundo do projeto ou, na ausência dele, a planta.'),
     'house': ('id', 'ID da construção.'),
     'room': ('string', 'Nome ou ID do cômodo, incluindo suas paredes compartilhadas.'),
     'entity': ('id', 'ID completo de uma entidade.'),
@@ -37,15 +38,19 @@ OPTIONS = {
     'name': ('string', 'Nome do objeto ou NPC.'),
     'category': ('enum', 'Categoria: npc, tv, amplificador, gravador ou nenhuma (remove a categoria).'),
     'model': ('id', 'Modelo de personagem do catálogo; exige --category npc.'),
-    'offset': ('vec3', 'Deslocamento XYZ em metros da cópia em relação ao original.'),
     'lines': ('path', 'Objeto JSON {categories, uncategorized?} com as falas do NPC; - para stdin.'),
+    'fields': ('list', 'Campos separados por vírgula: id, name, kind, rooms, components, revision.'),
+    'limit': ('int', 'Máximo de entidades; padrão da consulta compacta: 25.'),
+    'offset': ('vec3', 'Deslocamento XYZ em metros da cópia em relação ao original.'),
+    'skip': ('int', 'Número de resultados a pular, começando em zero; use next_offset.'),
 }
 COMMANDS = {
     'catalog': ('Listar comandos, componentes, tipos e limites.', (), 'catalog --json'),
-    'query': ('Consultar entidades e dependências. Sem filtros, listar construções.', SOURCES+FILTERS,
-              'query --house A --room Cozinha --kind wall'),
+    'query': ('Consultar entidades. --name, --fields, --limit e --offset retornam páginas sem dependências.',
+              SOURCES+FILTERS+('name', 'fields', 'limit', 'skip'),
+              'query --house A --room Cozinha --kind door --fields id,name --limit 10 --json'),
     'validate': ('Validar identidades, vãos, dano e caminhos de sustentação.', SOURCES,
-                 'validate --district projeto/cenas/district.json'),
+                 'validate --json'),
     'preview': ('Validar transformações sem gravar.', SOURCES+('entity', 'position', 'yaw', 'scale', 'revision', 'changes'),
                 'preview --entity A/room/sala/asset/coffee --yaw 15 --json'),
     'apply': ('Salvar uma prévia inteira sob controle de revisão.', SOURCES+('proposal',), 'apply --proposal -'),
@@ -132,25 +137,73 @@ def _uses(entity, resource):
             any(box['material'] == resource for box in entity.boxes))
 
 
+def _name(item):
+    return item.components.get('name') or item.id.rsplit('/', 1)[-1]
+
+
+def _matches(building, house, room, entity, resource, kind, name, roots_only):
+    if house and house != building.id:
+        return
+    items = building.entities
+    rooms = {r.id for r in items.values() if r.kind == 'room' and room in
+             (r.id, r.id.split('/')[-1], r.components['name'])} if room else set()
+    for item in items.values():
+        if roots_only and item.kind != 'building':
+            continue
+        if entity and entity != item.id or kind and kind != item.kind:
+            continue
+        if room and item.id not in rooms and rooms.isdisjoint(item.rooms):
+            continue
+        if resource and not _uses(item, resource):
+            continue
+        if name is not None and name not in normalize(_name(item)) and name not in normalize(item.id):
+            continue
+        yield item
+
+
+def _page(buildings, *, house=None, room=None, entity=None, resource=None, kind=None,
+          name=None, fields='id,name,kind', limit=25, skip=0):
+    fields = tuple(part.strip() for part in fields.split(','))
+    allowed = ('id', 'name', 'kind', 'rooms', 'components', 'revision')
+    if set(fields) - set(allowed) or len(fields) != len(set(fields)):
+        raise Invalid('query', 'fields', 'campos inválidos ou repetidos', f'Use {", ".join(allowed)}')
+    if type(limit) is not int or limit < 1:
+        raise Invalid('query', 'limit', 'limite inválido', 'Use um inteiro positivo')
+    if type(skip) is not int or skip < 0:
+        raise Invalid('query', 'offset', 'deslocamento inválido', 'Use um inteiro a partir de zero')
+    if name is not None:
+        name = normalize(name.strip())
+        if not name:
+            raise Invalid('query', 'name', 'busca vazia', 'Informe parte do nome ou ID')
+    matches = []
+    for building in buildings.values():
+        matches.extend((item.id, building, item)
+                       for item in _matches(building, house, room, entity, resource, kind, name, False))
+    matches.sort(key=lambda match: match[0])
+    rows = []
+    for _, building, item in matches[skip:skip + limit]:
+        row = {}
+        for field in fields:
+            if field == 'name':
+                row[field] = _name(item)
+            elif field == 'components':
+                row[field] = item.describe()['components']
+            elif field == 'revision':
+                row[field] = editing.revision(building, item) if item.kind == 'asset' else None
+            else:
+                row[field] = getattr(item, field)
+        rows.append(row)
+    return dict(entities=rows, total=len(matches), offset=skip,
+                next_offset=skip + limit if skip + limit < len(matches) else None)
+
+
 def select(buildings, *, house=None, room=None, entity=None, resource=None, kind=None):
     selected, dependencies = [], []
     roots_only = not any((house, room, entity, resource, kind))
     for building in buildings.values():
-        if house and house != building.id:
-            continue
         items = building.entities
-        rooms = {r.id for r in items.values() if r.kind == 'room' and room in
-                 (r.id, r.id.split('/')[-1], r.components['name'])} if room else set()
         matches = set()
-        for item in items.values():
-            if roots_only and item.kind != 'building':
-                continue
-            if entity and entity != item.id or kind and kind != item.kind:
-                continue
-            if room and item.id not in rooms and rooms.isdisjoint(item.rooms):
-                continue
-            if resource and not _uses(item, resource):
-                continue
+        for item in _matches(building, house, room, entity, resource, kind, None, roots_only):
             matches.add(item.id)
             selected.append(item.describe())
             if item.kind == 'asset':
@@ -207,11 +260,14 @@ def execute(command, **options):
     plan = options.pop('plan', None)
     if source is not None and plan is not None:
         raise Invalid('scene', 'source', 'duas fontes de dados', 'Use plan ou district')
+    if source is None and plan is None:
+        source = project.world_path()
     document = editing.Document(source if source is not None else plan or project.PLAN, source is not None)
     if command in ('add', 'duplicate', 'remove', 'dialogue', 'category'):
         return result | _draft(command, document, options)
     if command == 'query':
-        return result | select(document.buildings, **options)
+        query = _page if options.keys() & {'name', 'fields', 'limit', 'skip'} else select
+        return result | query(document.buildings, **options)
     if command == 'validate':
         return result | _summary(document.buildings)
     if command == 'preview':
@@ -351,11 +407,11 @@ def _preview(document, data, token, entity):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise Invalid('scene', 'arguments', message, 'Consulte ./engine/run scene --help')
+        raise Invalid('scene', 'arguments', message, 'Consulte ./engine/run scene --help', code='invalid_arguments')
 
 
 def _parser():
-    parser = Parser(prog='./engine/run scene', description='Autoria sem janela ou GPU · VIGÍLIA')
+    parser = Parser(prog='./engine/run scene', description='Baraggan Engine · Edição de cenas sem janela ou GPU')
     sub = parser.add_subparsers(dest='command', required=True)
     for name, (text, args, example) in COMMANDS.items():
         cmd = sub.add_parser(name, description=text, help=text, epilog='Exemplo: ./engine/run scene '+example)
@@ -371,12 +427,17 @@ def _parser():
                 kwargs.update(nargs=3, type=float, metavar=('X', 'Y', 'Z'))
             elif arg in ('yaw', 'scale'):
                 kwargs['type'] = float
-            target.add_argument('--'+arg, help=OPTIONS[arg][1], **kwargs)
+            elif arg in ('limit', 'skip'):
+                kwargs['type'] = int
+            if arg == 'skip':
+                target.add_argument('--skip', '--offset', dest=arg, help=OPTIONS[arg][1], **kwargs)
+            else:
+                target.add_argument('--'+arg, help=OPTIONS[arg][1], **kwargs)
     return parser
 
 
 def _print(result):
-    print(f"VIGÍLIA · {result['command']} · formato {result['format']} · metros e graus")
+    print(f"Baraggan Engine · {result['command']} · formato {result['format']} · metros e graus")
     if 'commands' in result:
         for name, cmd in result['commands'].items():
             print(f"{name}: {cmd['description']}\n  {cmd['example']}")
@@ -409,6 +470,10 @@ def _print(result):
         print('Regenerar:', ', '.join(result['regenerate']))
         if result.get('created'):
             print('Criados:', ', '.join(result['created']))
+    elif 'total' in result:
+        for row in result['entities']:
+            print(json.dumps(row, ensure_ascii=False))
+        print(f"{result['total']} entidades; próximo offset: {result['next_offset']}")
     else:
         for row in result['entities']:
             print(f"{row['id']} · {row['kind']}  {', '.join(row['rooms'])}")
@@ -432,7 +497,8 @@ def main():
         return 0
     except (OSError, ValueError, OverflowError) as error:
         if not isinstance(error, Invalid):
-            error = Invalid('scene', 'source', str(error), 'Verifique o caminho e o formato JSON')
+            error = Invalid('scene', 'source', str(error), 'Verifique o caminho e o formato JSON',
+                            code='file_error' if isinstance(error, OSError) else 'invalid_value')
         if as_json:
             print(json.dumps(dict(format=district.FORMAT, error=error.detail), ensure_ascii=False), file=sys.stderr)
         else:

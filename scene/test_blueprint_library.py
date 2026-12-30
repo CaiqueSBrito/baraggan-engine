@@ -184,6 +184,34 @@ class LibraryCopyTest(unittest.TestCase):
         d = json.loads(json.dumps(d, sort_keys=True))
         doc.publish('apply', doc.preview([], studio=d, token=token))
 
+    def test_texto_compartilha_grafo_e_preserva_edicao_visual(self):
+        plan = self._plan('compacto')
+        _, entities, _ = studio_module.load(plan)
+        owners = [k for k, v in entities.items() if v['kind'] == 'switch'][:2]
+        lights = [k for k, v in entities.items() if v['kind'] == 'light'][:2]
+        self.assertEqual((len(owners), len(lights)), (2, 2))
+        source = plan.parent / 'luz.bp'
+        source.write_text(f'''blueprint Interruptor(luz)
+  ao iniciar:
+    acender(luz)
+  ao acionar:
+    alternar(luz)
+{owners[0]} → Interruptor({lights[0]})
+{owners[1]} -> Interruptor({lights[1]})
+''', encoding='utf-8')
+        preview = ['preview', '--plan', str(plan), '--text', str(source), '--json']
+        self._apply(plan, self._terminal(preview))
+        data, _, _ = studio_module.load(plan)
+        graph = data['graphs']['Interruptor']
+        self.assertEqual([n['type'] for n in graph['nodes']],
+                         ['evento.inicio', 'luz.acender', 'interruptor.acionado', 'luz.alternar'])
+        for owner, light in zip(owners, lights):
+            self.assertEqual(data['bindings'][owner], {'graph': 'Interruptor', 'refs': {'luz': light}})
+        text = self._terminal(['query', '--plan', str(plan), '--id', 'Interruptor', '--compact'])
+        source.write_text(text.replace('luz.alternar', 'luz.apagar'), encoding='utf-8')
+        graph['nodes'][-1]['type'] = 'luz.apagar'
+        self.assertEqual(json.loads(self._terminal(preview))['data']['graphs']['Interruptor'], graph)
+
     def test_terminal_e_janela_gravam_os_mesmos_bytes(self):
         terminal, window = self._plan('terminal'), self._plan('janela')
         owner = self._owner(terminal)
@@ -229,8 +257,9 @@ class LibraryCopyTest(unittest.TestCase):
 
     def test_diff_original_e_modificado_depois_de_editar_variavel(self):
         plan = self._plan('diff')
-        self._insert_by_terminal(plan, self._owner(plan))
-        graph = next(iter(studio_module.load(plan)[0]['origins']))
+        owner = self._owner(plan)
+        self._insert_by_terminal(plan, owner)
+        graph = studio_module.load(plan)[0]['bindings'][owner]['graph']
         status = json.loads(self._terminal(['library', 'diff', graph, '--plan', str(plan), '--json']))
         self.assertEqual(status['situacao'], 'original')
         graph_data = studio_module.load(plan)[0]['graphs'][graph]

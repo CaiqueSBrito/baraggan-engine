@@ -2,18 +2,18 @@
 
 A mecânica segue o jogo: caminhada em grade de 0,10 m, degraus de 0,17 m, queda livre,
 disco de colisão de 0,25 m, linha de visão contra caixas sólidas e alcance de interação.
-O que é próprio de cada elenco (hospedeiro e catálogo de provas) fica em occurrence.CAST_RULES.
+O que é próprio de cada elenco (hospedeiro e catálogo de provas) vem de elencos.json do projeto.
 """
 from collections import deque
 from copy import deepcopy
 import math
-import re
 import struct
 from types import SimpleNamespace
 
 import numpy as np
 
 import bake
+import casts
 import construction
 import editing
 import house
@@ -30,6 +30,7 @@ HEAD = .12             # folga acima dos olhos antes de contar como teto
 RAMP_RISE = 3.0        # desnível de uma rampa: apoio = pés + 3 m * fração do comprimento
 CELL = .10             # passo da grade de caminhada
 MARGIN = .5            # área de busca além da planta e dos alvos
+AREA_MARGIN = 6.       # folga em volta da área de um caso no mundo, para contornar o que a corta
 SHRINK = .05           # o segmento de visão termina a este recuo do alvo
 EPS = 1e-4
 PLAYER_REACH = 1.85    # alcance de interação do jogador na exploração
@@ -133,12 +134,19 @@ def _bounds(slabs, flights, lo, hi, points):
 class Walkspace:
     """Estados (célula, altura do pé) alcançáveis a partir do início, com visão até os alvos."""
 
-    def __init__(self, plan, points):
+    def __init__(self, plan, points, *, limit=None):
+        """`limit` (x0, z0, x1, z1) confina a busca: num mundo inteiro, só a área do caso interessa."""
         slabs, flights = _navigation(plan)
         self.lo, self.hi = _boxes(plan)
+        if limit is not None:
+            x0, z0, x1, z1 = limit
+            near = ((self.hi[:, 0] >= x0 - RADIUS) & (self.lo[:, 0] <= x1 + RADIUS)
+                    & (self.hi[:, 2] >= z0 - RADIUS) & (self.lo[:, 2] <= z1 + RADIUS))
+            self.lo, self.hi = self.lo[near], self.hi[near]
         self.near = _obstacles(self.lo, self.hi)
         self.supports = _supports(slabs, flights)
-        self.bounds = _bounds(slabs, flights, self.lo, self.hi, points)
+        self.bounds = (_bounds(slabs, flights, self.lo, self.hi, points) if limit is None else
+                       (*_cell(x0, z0), *_cell(x1, z1)))
         self.eye = 0.0
         self.states = []
 
@@ -216,47 +224,11 @@ class Walkspace:
         return not bool(((near <= far) & (far > EPS) & (near < t_end)).any())
 
 
-def _snake(name):
-    return re.sub(r'(?<!^)(?=[A-Z])', '_', name).lower()
-
-
-def _catalog_error(header, detail):
-    return Invalid(str(header), 'catálogo de provas', f'formato de {detail} não reconhecido',
-                   'Ajuste o leitor em occurrence_check.py ao novo formato de case.hpp')
-
-
-def _strings(text, name, header, count):
-    """Textos da tabela `name` (inicializador com chaves) do cabeçalho C++."""
-    head = re.search(rf'\b{name}\b\s*=?\s*\{{', text)
-    if head is None:
-        raise _catalog_error(header, name)
-    end = text.find('}', head.end())
-    if end < 0:
-        raise _catalog_error(header, name)
-    values = [m.group(1) for m in re.finditer(r'"((?:[^"\\]|\\.)*)"', text[head.end():end])]
-    if len(values) != count:
-        raise Invalid(str(header), 'catálogo de provas', f'{name} tem {len(values)} textos para {count} provas',
-                      'Mantenha um texto por prova em case.hpp')
-    return values
-
-
-def _catalog(rule):
-    """Nomes (snake_case) e textos das provas, lidos do enum e das tabelas do cabeçalho C++."""
-    if rule is None:
-        return dict(names=(), titles={}, notes={})
-    header = rule['header']
-    text = header.read_text(encoding='utf-8')
-    found = re.search(r'enum\s+class\s+' + re.escape(rule['enum']) + r'\s*:\s*\w+\s*\{([^}]*)\}', text)
-    if found is None:
-        raise _catalog_error(header, rule['enum'])
-    body = re.sub(r'//[^\n]*', '', found.group(1))
-    names = re.findall(r'[A-Z][A-Za-z0-9]*', body)
-    if not names or names[-1] != 'Count':
-        raise _catalog_error(header, rule['enum'])
-    snake = tuple(_snake(name) for name in names[:-1])
-    titles = _strings(text, rule['titles'], header, len(snake))
-    notes = _strings(text, rule['notes'], header, len(snake))
-    return dict(names=snake, titles=dict(zip(snake, titles)), notes=dict(zip(snake, notes)))
+def _catalog(cast):
+    """Nomes e textos das provas do elenco."""
+    evidence = cast['provas'] if cast else ()
+    return dict(names=tuple(row['id'] for row in evidence), titles={row['id']: row['titulo'] for row in evidence},
+                notes={row['id']: row['nota'] for row in evidence})
 
 
 def _terms_match(terms, texts):
@@ -389,11 +361,9 @@ def check(identifier, manifest=None):
     manifest = resolved['manifest']
     owner = f'occurrence/{occ_id}'
     cast = manifest['elenco']
-    rule = occurrence.CAST_RULES.get(cast)
-    if rule is None:
-        raise Invalid(owner, 'elenco', f'elenco sem regras: {cast}', 'Cadastre o elenco em occurrence.CAST_RULES')
-    catalog = _catalog(rule['catalog'])
-    host = rule['host']
+    rule = casts.load()[cast] if cast else None
+    catalog = _catalog(rule)
+    host = rule['hospedeiro'] if rule else None
     doc, plan, building = _load(resolved)
     if any(resolved['offset']):
         plan = occurrence.shift_plan(deepcopy(plan), resolved['offset'])
@@ -435,13 +405,20 @@ def check(identifier, manifest=None):
     targets = [t['posicao'] for t in traces] + ([deposit['posicao']] if deposit else []) \
         + ([disjuntor] if disjuntor else []) + vigilia
 
+    limit = None
     if building is None:
         # O jogador anda por todo o terreno; um ponto perdido fora dele não aumenta a busca.
         x0, z0, x1, z1 = neighborhood.ground(doc)
         reach = [(x0, 0, z0), (x1, 0, z1)]
+        if resolved['world']:
+            # Num mundo, a busca fica na área de interesse ou, sem ela, em volta dos pontos do caso.
+            xs, zs = zip(*((point[0], point[2]) for point in (start, olho, *targets)))
+            area = manifest['local'].get('area') or (min(xs), min(zs), max(xs), max(zs))
+            limit = (min(area[0], *xs) - AREA_MARGIN, min(area[1], *zs) - AREA_MARGIN,
+                     max(area[2], *xs) + AREA_MARGIN, max(area[3], *zs) + AREA_MARGIN)
     else:
         reach = [start, olho] + targets
-    walk = Walkspace(plan, reach)
+    walk = Walkspace(plan, reach, limit=limit)
     cell = _cell(start[0], start[2])
     floor = walk.surface(cell, start[1])
     if floor is None:

@@ -59,7 +59,7 @@ class ProjectsTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _config_file(self):
-        return self.config_home / 'vigilia' / 'projetos.json'
+        return self.config_home / 'baraggan' / 'projetos.json'
 
     def _run_dev(self, *argv):
         out = io.StringIO()
@@ -606,74 +606,9 @@ class ProjectsTests(unittest.TestCase):
         projects.set_preference(False)
         self.assertIsNone(projects.last_opened())
 
-    def test_socket_prepare_progress_error_and_cancel(self):
+    def test_cancelled_preparation_leaves_no_partial_package(self):
         proj = self.root / 'Preparo'
-        projects.create('Preparo', self.root, 'casa', register=True, opened=False)
-        proj_id = str(proj.resolve())
-
-        def fake_progress(folder, name, channel):
-            projects._send_line(channel, {
-                'preparando': {'nome': name, 'pasta': folder, 'etapa': 'Calculando a luz', 'progresso': 0.5}
-            })
-            return {'ok': True}
-
-        server, client = socket.socketpair()
-        outcome = {}
-        thread = threading.Thread(
-            target=lambda: (outcome.setdefault('res', projects.serve(server, prepare=fake_progress)), server.close()),
-            daemon=True,
-        )
-        thread.start()
-        try:
-            with client.makefile('r', encoding='utf-8', newline='\n') as reader:
-                client.sendall((json.dumps({'op': 'abrir', 'id': proj_id}) + '\n').encode('utf-8'))
-                first = json.loads(reader.readline())
-                second = json.loads(reader.readline())
-                final = json.loads(reader.readline())
-                self.assertEqual(first['preparando']['etapa'], 'Verificando pacotes')
-                self.assertIsNone(first['preparando']['progresso'])
-                self.assertEqual(second['preparando']['etapa'], 'Calculando a luz')
-                self.assertEqual(second['preparando']['progresso'], 0.5)
-                self.assertEqual(final['aberto'], proj_id)
-        finally:
-            client.close()
-            thread.join(timeout=5)
-        self.assertEqual(outcome['res'], proj_id)
-
-        # Erro no preparo volta à lista com preparando: null, aberto: null e erro.campo == 'pacotes'.
-        proj2 = self.root / 'ErroPreparo'
-        projects.create('ErroPreparo', self.root, 'casa', register=True, opened=False)
-        proj2_id = str(proj2.resolve())
-
-        def fake_fail(_folder, _name, _channel):
-            return {'erro': {'campo': 'pacotes', 'causa': 'falha simulada', 'correcao': 'Tente de novo.'}}
-
-        server, client = socket.socketpair()
-        outcome = {}
-        thread = threading.Thread(
-            target=lambda: (outcome.setdefault('res', projects.serve(server, prepare=fake_fail)), server.close()),
-            daemon=True,
-        )
-        thread.start()
-        try:
-            with client.makefile('r', encoding='utf-8', newline='\n') as reader:
-                client.sendall((json.dumps({'op': 'abrir', 'id': proj2_id}) + '\n').encode('utf-8'))
-                msg1 = json.loads(reader.readline())
-                msg2 = json.loads(reader.readline())
-                self.assertIn('preparando', msg1)
-                self.assertIsNone(msg2['preparando'])
-                self.assertIsNone(msg2['aberto'])
-                self.assertEqual(msg2['erro']['campo'], 'pacotes')
-                self.assertEqual(msg2['erro']['causa'], 'falha simulada')
-        finally:
-            client.close()
-            thread.join(timeout=5)
-        self.assertIsNone(outcome['res'])
-        # Erro no preparo não grava ultima_abertura.
-        row2 = next(p for p in projects.list_state()['projetos'] if p['id'] == proj2_id)
-        self.assertIsNone(row2['ultima_abertura'])
-
-        # Cancelamento durante preparo real em subprocesso limpa .build-* sem deixar pacote parcial.
+        projects.create('Preparo', self.root, 'casa')
         slow_script = self.root / 'slow_pack.py'
         slow_script.write_text(
             'import json, os, pathlib, signal, sys, time\n'
@@ -692,28 +627,35 @@ class ProjectsTests(unittest.TestCase):
 
         server, client = socket.socketpair()
         outcome = {}
-        with mock.patch.object(projects, 'ENGINE', fake_engine):
+        with server, client, mock.patch.object(projects, 'ENGINE', fake_engine):
             thread = threading.Thread(
-                target=lambda: (outcome.setdefault('res', projects.serve(server, prepare=projects.prepare_project)), server.close()),
+                target=lambda: outcome.setdefault('res', projects.prepare_project(str(proj), 'Preparo', server)),
                 daemon=True,
             )
             thread.start()
-            try:
-                with client.makefile('r', encoding='utf-8', newline='\n') as reader:
-                    client.sendall((json.dumps({'op': 'abrir', 'id': proj2_id}) + '\n').encode('utf-8'))
-                    first = json.loads(reader.readline())
-                    second = json.loads(reader.readline())
-                    self.assertIn('preparando', first)
-                    self.assertEqual(second['preparando']['etapa'], 'Esperando')
-                    client.sendall((json.dumps({'op': 'cancelar'}) + '\n').encode('utf-8'))
-                    cancelled = json.loads(reader.readline())
-                    self.assertIsNone(cancelled['preparando'])
-                    self.assertIsNone(cancelled['aberto'])
-                    self.assertIsNone(cancelled['erro'])
-            finally:
-                client.close()
+            with client.makefile('r', encoding='utf-8', newline='\n') as reader:
+                shown = json.loads(reader.readline())['preparando']
+                self.assertEqual(shown, {'nome': 'Preparo', 'pasta': str(proj), 'etapa': 'Esperando', 'progresso': 0.1})
+                client.sendall((json.dumps({'op': 'cancelar'}) + '\n').encode('utf-8'))
                 thread.join(timeout=5)
-        self.assertEqual(list((proj2 / '.umbra').glob('.build-*')), [])
+        self.assertEqual(outcome.get('res'), 'cancelado')
+        self.assertEqual(list((proj / '.umbra').glob('.build-*')), [])
+
+    def test_editor_ignores_truncated_order(self):
+        import editor
+
+        for order in (b'apply 0 2\n0 - - - - -\n', b'apply 0 2\n0 - - - - -\n{"studio":{}}'):
+            with self.subTest(order=order):
+                session = editor.Session.__new__(editor.Session)
+                session.request = mock.Mock(side_effect=AssertionError('O editor executou uma ordem truncada'))
+                server, client = socket.socketpair()
+                with server, client:
+                    client.sendall(order)
+                    client.shutdown(socket.SHUT_WR)
+                    session.serve(server, b'pacote inicial')
+                    server.shutdown(socket.SHUT_WR)
+                    with client.makefile('rb') as reader:
+                        self.assertEqual(reader.read(), b'pacote inicial')
 
     def test_editor_reopen_projects_loop(self):
         import editor

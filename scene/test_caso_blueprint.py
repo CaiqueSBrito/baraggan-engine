@@ -1,4 +1,4 @@
-"""Domínio caso (venn/domains/caso*.cpp) e os blueprints prontos dele, na sala sintética de `targets_probe.cpp`, sem GPU.
+"""Domínio caso (src/blueprint/domains/caso*.cpp) e os blueprints prontos dele, na sala sintética de `targets_probe.cpp`, sem GPU.
 
 Cada `play` é uma execução do jogo: salvar numa e carregar noutra é fechar e abrir. Rodar:
 `python3 -m unittest test_caso_blueprint`. Compila com a build existente (ver test_creature.compile_probe).
@@ -17,10 +17,10 @@ from test_creature import ENGINE, compile_probe
 from test_targets import ANA, BOX, PICTURE, being
 
 IMGUI = 'build/_deps/imgui-src/'
-SOURCES = (*(s for s in test_targets.SOURCES if s != 'scene/targets_probe.cpp'), 'venn/domains/caso.cpp', 'venn/domains/caso_partida.cpp',
-           'venn/notebook.cpp', 'venn/tutorial.cpp', 'venn/player_actions.cpp',
+SOURCES = (*(s for s in test_targets.SOURCES if s != 'tests/native/targets_probe.cpp'), 'src/blueprint/domains/caso.cpp', 'src/blueprint/domains/caso_partida.cpp',
+           'src/ui/notebook.cpp', 'src/ui/tutorial.cpp', 'src/gameplay/player_actions.cpp',
            *(f'{IMGUI}{name}.cpp' for name in ('imgui', 'imgui_draw', 'imgui_tables', 'imgui_widgets', 'misc/cpp/imgui_stdlib')),
-           'scene/caso_probe.cpp')
+           'tests/native/caso_probe.cpp')
 AT_BOX, AT_PICTURE = ('ficar', [[-2, 0, .2], [-3, .5, 1]]), ('ficar', [[-2, 0, -1.2], [-2, 1.4, -2.5]])
 AT_ANA, AWAY = ('ficar', [[-1.5, 0, 1], [-1.5, 1.1, 2.3]]), ('ficar', [[-2, 0, 0], [-4.9, 1.6, 0]])
 COLLECT, TALK, SAVE, LOAD = (('apertar', name) for name in ('collect', 'talk', 'save', 'load'))
@@ -71,7 +71,7 @@ class Story(test_targets.Bench):
         folder = TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
-        cls.probe = compile_probe(cls.folder / 'agora', SOURCES, ('-iquote', ENGINE / 'venn'))
+        cls.probe = compile_probe(cls.folder / 'agora', SOURCES, ('-iquote', ENGINE / 'src'))
 
     def setUp(self):
         self.file = self.folder / 'livre.json'

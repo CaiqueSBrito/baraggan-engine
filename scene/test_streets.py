@@ -18,6 +18,7 @@ import scenery
 import sectors
 import streets
 import studio
+import terrain_grid
 
 
 def road(identifier, x, z, w, d, **fields):
@@ -139,11 +140,63 @@ class StreetTests(unittest.TestCase):
         blocked = streets.furniture(plan.streets[0], plan, [(-60, -20, 60, 20)])
         self.assertEqual((blocked.poles, blocked.trees, blocked.cars), ([], [], []))
 
+    def test_wires_hang_from_the_insulators_when_the_street_turns(self):
+        posts, model = ((0., 0., 0.), (18., 7., .5)), scenery.Model()
+        furniture.wires(model, *posts, furniture.Random(1))
+        points = np.array([p for surface in model.surfaces.values() for p in surface.positions])
+        for x, z, turn in posts:
+            pole = scenery.Model()
+            furniture.pole(pole, furniture.Random(1))
+            placed = scenery.Model()
+            scenery.place(placed, pole, x, z, turn)
+            tops = np.array([p for p in placed.surfaces[0, 'electrical_ivory'].positions if p[1] > 8.9])
+            self.assertTrue(len(tops))
+            for top in tops:
+                self.assertLess(np.linalg.norm(points-top, axis=1).min(), .06)
+        middle = points[np.hypot(points[:, 0]-9, points[:, 2]-3.5) < 1.5]
+        self.assertLess(middle[:, 1].max(), 8.93-.15)
+
+    def test_curves_keep_wires_off_the_lots_and_cars_on_the_road(self):
+        for bend in (1, -1):
+            plan = build(('C', dict(position=[0, 0, 0], kind='residencial', width=8, spacing=40, crossings=False,
+                                    path=[[-60, 0], [-15, 0], [0, 6*bend], [6, 20*bend], [6, 70*bend]])))
+            road, items = plan.streets[0], furnish(plan)['C']
+            self.assertTrue(items.cars)
+            posts = streets.posts(road, items)
+            for (x, z, _), (u, v, _) in zip(posts, posts[1:]):
+                if np.hypot(u-x, v-z) > 10:
+                    self.assertLess(road.line.nearest(((x+u)/2, (z+v)/2))[0], road.edge+1.7)
+            for solid in streets.solids(road, items):
+                if solid['sound'] == 'metal' and solid['size'][0] > 4:
+                    for corner in box_corners(solid):
+                        self.assertLess(road.line.nearest(corner)[0], road.edge)
+
+    def test_drops_reach_the_front_without_crossing_another_building(self):
+        rows = lot('N', -20, -12), lot('S', -20, 12, w=40), lot('T', -20, 24, h=6), road('R1', 0, 0, 100, 6)
+        outdoors = self.outdoors(*rows)
+        self.assertEqual(set(outdoors.drops), {'N', 'S'})  # T fica atrás de S.
+        for key, drop in outdoors.drops.items():
+            points = np.array([p for surface in furniture.drop(drop).surfaces.values() for p in surface.positions])
+            # Nenhum cabo entra na própria casa.
+            x, _, z = outdoors.fields[key]['position']
+            wide = outdoors.fields[key]['size'][0]/2
+            inside = (np.abs(points[:, 0]-x) < wide-.01) & (np.abs(points[:, 2]-z) < 3.99)
+            self.assertFalse(inside.any(), key)
+
+    def test_street_furniture_leaves_the_doors_free(self):
+        plan = build(('R', dict(position=[0, 0, 0], path=[[-50, 0], [50, 0]], kind='residencial', bins=6)))
+        street = plan.streets[0]
+        doors = [(float(x), side*street.reach) for x in range(-48, 49, 6) for side in (-1, 1)]
+        placed = [item for item in streets.furniture(street, plan, (), doors).items if item[0] in ('lixeira', 'saco', 'proibido')]
+        self.assertTrue(placed)
+        for kind, x, z, *_ in placed:
+            self.assertGreater(min(abs(x-u) for u, v in doors if (v > 0) == (z > 0)), furniture.SIZE[kind][0]+.7)
+
     def test_hole_bottoms_sit_between_the_curb_levels(self):
         plan = build(('R1', dict(position=[0, 0, 0], path=[[-50, 0], [50, 0]], kind='beco', width=12, holes=12)))
         sectors_ = paving.build(plan, furnish(plan), sectors.SIZE)
-        depths = [y for model in sectors_.values() for surface in model.surfaces.values()
-                  for _, y, _ in surface.positions if y < -.0505]
+        depths = [y for model in sectors_.values() for (flags, _), surface in model.surfaces.items() if not flags
+                  for _, y, _ in surface.positions if y < -.0505]  # Sem a brita solta, que é detalhe.
         self.assertTrue(depths)
         self.assertTrue(all(-.088 <= y <= -.056 for y in depths), (min(depths), max(depths)))
 
@@ -180,6 +233,45 @@ class StreetTests(unittest.TestCase):
         bare, lamps = items(lamps=False, trees=False, cars=False)
         self.assertEqual((bare.poles, bare.trees, bare.cars, lamps), ([], [], [], {}))
 
+    def test_canopy_changes_only_the_near_leaves(self):
+        def meshes(canopy):
+            plan = build(('R', dict(position=[0, 0, 0], path=[[-40, 0], [40, 0]], kind='residencial', planting=8, canopy=canopy)))
+            yield from paving.build(plan, furnish(plan), sectors.SIZE).items()
+            yield 'praca', scenery.build('P', 'praca', None, 24, 1, 24, canopy=canopy)
+
+        def split(canopy):
+            leaves, rest = {}, {}
+            for place, model in meshes(canopy):
+                for key, s in model.surfaces.items():
+                    if key == (scenery.DETAIL, scenery.TREE_LEAF):
+                        leaves[place] = len(s.faces)
+                    else:
+                        rest[place, key] = s.positions, s.normals, s.uv, s.ao, s.faces
+            return leaves, rest
+
+        sparse, plain, dense = split(.25), split(1), split(2)
+        self.assertEqual(sparse[1], plain[1])
+        self.assertEqual(dense[1], plain[1])
+        self.assertGreater(len(plain[0]), 1)
+        for place, count in plain[0].items():
+            self.assertLess(sparse[0][place], count)
+            self.assertEqual(dense[0][place], 2*count)
+
+    def test_painted_ground_stays_whole_in_the_sectors_without_houses(self):
+        document = self.document()
+        document.data['world'] = dict(
+            format=1, id='mundo', enabled=True, grid=dict(origin=[-32, -32], size=[64, 64], spacing=1, region=32),
+            material='grounds_earth', spawn=[0, 20], base=dict(kind='flat', height=3), layers=[])
+        place = neighborhood._Neighborhood(document, [], None)
+        with TemporaryDirectory() as folder, mock.patch.object(bake, 'CACHE_DIR', Path(folder)):
+            chunks, _ = place.chunks(bake.Cache(), lambda material: 5, reduce_hlod=None)
+        ground = {chunk.sector for chunk in chunks if chunk.domain == sectors.TERRAIN}
+        grid = document.data['world']['grid']
+        self.assertEqual(ground, {terrain_grid.region_key(grid, rx, rz) for rx in (0, 1) for rz in (0, 1)})
+        anchor = place.anchor(bake.make_mesh, 5)
+        self.assertEqual(anchor.indices.size, 3)
+        self.assertLess(anchor.vertices[:, 1].max(), 3)
+
     def test_building_faces_the_nearest_street_unless_told(self):
         rows = lot('N', -20, -12), lot('S', -20, 12), lot('W', 0, -25), lot('L', 20, -25), lot('F', -35, 12, turn=1)
         sites = self.outdoors(*rows, *CROSS).sites
@@ -203,6 +295,29 @@ class StreetTests(unittest.TestCase):
                     self.assertLess(np.abs(points[:, 2]).max(), d/2+2.5)
                     normals = np.array([n for surface in model.surfaces.values() for n in surface.normals])
                     np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1, atol=1e-3)
+
+    def test_each_window_light_faces_a_lit_pane_set_back_in_the_wall(self):
+        seen = 0
+        for kind, shape in dict(casa=(13, 6, 12), predio=(14, 12, 12), comercio=(14, 7, 13), galpao=(16, 6, 20),
+                                igreja=(14, 8, 22), praca=(14, 1, 14)).items():
+            for identifier in 'ABC':
+                with self.subTest(kind=kind, identifier=identifier):
+                    model = scenery.build(identifier, kind, None, *shape, lamp=False)
+                    glow = model.surfaces.get((0, 'window_glow'))
+                    points = np.array(glow.positions if glow else []).reshape(-1, 3)
+                    lights = dict(scenery.window_lights(identifier, kind, *shape, 0., 0., 0))
+                    for light in lights.values():
+                        x, y, z = light['position']
+                        out = np.sign(light['direction'])*(1, 0, 1)
+                        # Do bulbo para dentro: 30 cm até a parede e mais a profundidade do vão.
+                        gap = ((x, y, z)-points) @ out
+                        near = points[(gap > .42) & (gap < .6) & (np.abs(points[:, 1]-y) < 3.5)]
+                        near = near[np.abs((near-(x, y, z)) @ (abs(out[2]), 0, abs(out[0]))) < 1.8]
+                        self.assertGreaterEqual(len(near), 4)
+                        seen += 1
+                    if kind != 'igreja':  # A rosácea também acende.
+                        self.assertEqual(bool(lights), bool(len(points)))
+        self.assertGreater(seen, 20)
 
     def test_construction_over_a_street_and_overlapping_streets_are_refused(self):
         for rows in ((lot('A', 0, 5), *CROSS), (CROSS[0], road('R3', 20, 3, 60, 6))):

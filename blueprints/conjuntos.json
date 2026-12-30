@@ -140,9 +140,9 @@
         "tempo_aviso": 6
       },
       "inventario-e-deposito": {
-        "nome": "a caçamba",
+        "nome": "o depósito",
         "alcance": 2.2,
-        "dica": "Para retirar ou pôr na caçamba, vá até a caçamba, do outro lado da rua.",
+        "dica": "Aproxime-se do depósito para retirar ou guardar equipamento.",
         "estoque_camera": 3,
         "estoque_armadilha": 0,
         "estoque_martelo": 0,
@@ -159,9 +159,9 @@
         "leva_armadilha": 0,
         "aviso_retirou": "Espingarda descarregada, cartuchos, material de socorro, câmeras e sensores na mão.",
         "aviso_sem_arma": "Material de socorro, câmeras e sensores na mão.",
-        "aviso_armadilha": " A armadilha segue na caçamba.",
+        "aviso_armadilha": " A armadilha segue no depósito.",
         "aviso_vazio": "O equipamento do contrato já foi retirado.",
-        "aviso_longe": "O equipamento está na caçamba, do outro lado da rua.",
+        "aviso_longe": "O equipamento está no depósito.",
         "aviso_sem_deposito": "Esta ocorrência não tem depósito.",
         "tempo_aviso": 6
       },
@@ -215,7 +215,7 @@
         "ruido": 0,
         "tempo_presa": 4.8,
         "tempo_aviso": 6,
-        "aviso_sem": "Não há armadilha na caçamba.",
+        "aviso_sem": "Não há armadilha no depósito.",
         "aviso_armou": "Armadilha armada. Só dispara se a criatura passar pelo dispositivo.",
         "aviso_disparou": ""
       },
@@ -303,7 +303,7 @@
         "dica_entrar": "[{a}] Reembarcar",
         "dica_saida": "[{a}] Desembarcar   [X] Vigiar",
         "aviso_entrou": "Na cabine, continue a vigília ou ajuste o horário. [X]",
-        "aviso_saiu": "Na calçada, contorne o canteiro. A caçamba fica na outra ponta da F-1000.",
+        "aviso_saiu": "Você saiu do veículo.",
         "tempo_aviso": 6
       },
       "vigilia": {
@@ -319,8 +319,8 @@
         "aviso_comecou": "Vigília em curso. [V] muda a velocidade; [ ] mudam o horário alvo.",
         "aviso_hora": "",
         "aviso_velocidade": "",
-        "aviso_sem_vigilia": "Comece uma vigília junto ao sofá ou à F-1000. [X]",
-        "aviso_longe": "Para vigiar, pare junto ao sofá da sala ou volte à F-1000.",
+        "aviso_sem_vigilia": "Comece uma vigília em um ponto de espera. [X]",
+        "aviso_longe": "Para vigiar, volte a um ponto de espera.",
         "aviso_fim": "Chegou o horário de encerramento da vigília.",
         "aviso_parou": "Vigília encerrada; tempo normal.",
         "aviso_saiu": "",
@@ -377,7 +377,7 @@
         "dica_carregar": "",
         "dica_carregando": "",
         "aviso_nao_pega": "Essa pessoa não pode ser carregada agora.",
-        "aviso_retirou": "Ocupante retirado da F-1000.",
+        "aviso_retirou": "Ocupante retirado do veículo.",
         "tempo_aviso": 6
       },
       "saude-do-jogador": {

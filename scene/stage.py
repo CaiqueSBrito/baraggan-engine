@@ -7,6 +7,7 @@ import sys
 
 import acoustics
 import bake
+import bar_cmd_space
 import blueprint
 import cast
 import editing
@@ -16,6 +17,8 @@ import models
 import project
 import seats
 import studio
+import vehicle
+import vehicle_visual
 
 
 def block(value):
@@ -50,6 +53,12 @@ def describe(d, entities, index, prefix=''):
     for obj in index['objects']:
         if obj['bodies'] and (item := entities.get(prefix+obj['path'])):
             item['bodies'] = [obj['body'], obj['bodies']]
+    # As peças da planta saem no preparo; as instâncias do Studio o motor é que deixa de desenhar.
+    hidden = bar_cmd_space.concealed(d)
+    for layer, names in (('objects', d['instances']), ('gameplay', d.get('npcs', {}))):
+        if layer in hidden:
+            for name in names.keys() & entities.keys():
+                entities[name]['concealed'] = True
 
 
 def doors(building):
@@ -102,11 +111,14 @@ def species(creatures, ready):
     return species_map
 
 
-def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
+def prepare(doc, d, root, entities, index, previous=None, *, ready=True, packed=None):
     if ready:
         studio.validate_finishes(doc, d, entities, layers=index['layers'], root=root)
     key = model_key(d, root)
-    if previous and previous[0] == key:
+    if packed is not None:
+        geometry, payload = packed
+        names = geometry['names']
+    elif previous and previous[0] == key:
         names, payload = previous[1], b''
     else:
         names, payload = models.pack(doc.path, d, root)
@@ -141,18 +153,20 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
                 ambients=ambients)
     if ready:  # Antes disso, o pacote ainda tem as portas da planta anterior.
         data['doors'] = doors(doc.buildings[root])
-    seated = seats.find(doc.path.parent, d, entities)
-    if seated:
-        data['seats'] = seated
-    rests = seats.rests(doc.path.parent, d, local)
-    if rests:
-        data['rests'] = rests
-    mirrored = mirrors.find(doc.path.parent, d, entities)
-    if mirrored:
-        data['mirrors'] = mirrored
+    if packed is None:
+        geometry = dict(seats=seats.find(doc.path.parent, d, entities),
+                        rests=seats.rests(doc.path.parent, d, local),
+                        mirrors=mirrors.find(doc.path.parent, d, entities))
+    for field in ('seats', 'rests', 'mirrors'):
+        if geometry.get(field):
+            data[field] = geometry[field]
+    if 'echo' in d.get('exterior', {}):  # Distâncias e memória só valem no bairro.
+        data['exterior'] = dict(echo=d['exterior']['echo'])
     slip = acoustics.slips(d, index, root)
     if any(slip):
         data['slips'] = slip
+    if (truck := vehicle.load()) is not None:
+        data.update(vehicle_visual.package(truck, (0., 0., 0.)))
     if root in d.get('start', {}):
         data['start'] = d['start'][root]
     if table:

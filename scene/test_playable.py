@@ -1,4 +1,4 @@
-"""Personagem jogável (venn/playable.cpp) e a Exploration que o anda, no banco de prova `playable_probe.cpp`.
+"""Personagem jogável (src/gameplay/playable.cpp) e a Exploration que o anda, no banco de prova `playable_probe.cpp`.
 
 Rodar: `python3 -m unittest test_playable`. Compila com a build existente (ver test_creature.compile_probe).
 Os números saem em float32 da engine; as comparações usam tolerância. Os olhos têm .03 m de folga: o balanço da cabeça
@@ -14,9 +14,9 @@ import unittest
 
 from test_creature import BLUEPRINT, ENGINE, compile_probe
 
-SOURCES = ('venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp',
-           *BLUEPRINT, 'venn/dialogue.cpp', 'venn/mark.cpp', 'scene/playable_probe.cpp')
-GEAR = re.findall(r'VENN_GEAR\("([^"]+)"', (ENGINE / 'venn' / 'gear.inc').read_text(encoding='utf-8'))
+SOURCES = ('src/gameplay/exploration.cpp', 'src/gameplay/playable.cpp', 'src/gameplay/footing.cpp', 'src/world/navigation.cpp', 'src/audio/acoustics.cpp',
+           *BLUEPRINT, 'src/case/dialogue.cpp', 'src/gameplay/mark.cpp', 'tests/native/playable_probe.cpp')
+GEAR = re.findall(r'VENN_GEAR\("([^"]+)"', (ENGINE / 'src/catalog/gear.inc').read_text(encoding='utf-8'))
 DT = 1 / 60
 SECOND = round(1 / DT)  # quadros de 1 s
 
@@ -77,7 +77,7 @@ class Playable(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = TemporaryDirectory()
-        cls.probe = compile_probe(Path(cls.tmp.name) / 'playable', SOURCES, ('-iquote', ENGINE / 'venn'))
+        cls.probe = compile_probe(Path(cls.tmp.name) / 'playable', SOURCES, ('-iquote', ENGINE / 'src'))
 
     @classmethod
     def tearDownClass(cls):

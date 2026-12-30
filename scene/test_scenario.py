@@ -1,3 +1,4 @@
+import argparse
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -5,6 +6,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
+import project
+import replay
 import scenario
 from structure import Invalid
 
@@ -91,9 +94,16 @@ class ScenarioTests(unittest.TestCase):
 
     def test_shipped_scenarios_name_existing_actions(self):
         self.assertIn('cab', scenario.actions())
-        for path in sorted((scenario.ENGINE / 'scene' / 'scenarios').glob('*.json')):
+        examples = scenario.ENGINE / 'tests' / 'scenarios'
+        self.assertTrue((examples / 'casa-de-exemplo.json').is_file())
+        for path in sorted(examples.glob('*.json')):
             with self.subTest(path=path.name):
-                scenario.validate(json.loads(path.read_text(encoding='utf-8')))
+                self.assertNotIn('case', scenario.load(path))
+
+    def test_project_walkthroughs(self):
+        for path in sorted((project.ROOT / 'cenarios' / 'percursos').glob('*.json')):
+            with self.subTest(path=path.name):
+                scenario.load(path)
 
 
 class ReopenTests(unittest.TestCase):
@@ -140,6 +150,30 @@ class ReopenTests(unittest.TestCase):
                 options = self.sessions[0][1]
                 self.assertEqual(options['data'], self.directory / 'dados')
                 self.assertEqual((options['case'], options['weather']), (header.get('case'), header.get('weather')))
+
+    def test_compact_scenario_keeps_first_failure_and_writes_full_report(self):
+        path = self.directory / 'check.json'
+        path.write_text(json.dumps(dict(format=1, id='check', steps=[
+            {'expect': {'path': 'doors.0.state', 'equals': 'open'}}, {'reopen': True}])), encoding='utf-8')
+
+        def request(command, **values):
+            if command == 'wait':
+                return dict(ok=False, expected='open', actual='closed')
+            self.assertEqual(command, 'state')
+            raise RuntimeError('sessão encerrou antes de enviar o estado')
+
+        parser = argparse.ArgumentParser()
+        replay.register(parser.add_subparsers(required=True))
+        args = parser.parse_args(['test', 'scenario', str(path), '--summary'])
+        with mock.patch.object(replay, '_root', return_value=self.directory), \
+                mock.patch.multiple(scenario.live, launch=self.launch, close=self.close, request=request):
+            result = args.handler(args)
+        self.assertEqual(result, dict(ok=False, scenario='check', report=result['report'],
+                                      step=1, expected='open', actual='closed'))
+        report = json.loads(Path(result['report']).read_text(encoding='utf-8'))
+        self.assertEqual(report['steps'][0]['expect']['path'], 'doors.0.state')
+        self.assertIn('estado', report['state_error'])
+        self.assertEqual(self.events, ['abre', 'fecha'])
 
     def test_failed_reopen_reports_the_step(self):
         def launch(*args, **options):

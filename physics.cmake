@@ -24,11 +24,15 @@ venn_fetch_jolt()
 
 # Os requisitos de compilação do Jolt (inclusive SIMD) só chegam à ponte.
 add_library(venn_rubble STATIC
-    "${CMAKE_CURRENT_LIST_DIR}/venn/rubble.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/venn/solids.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/venn/ragdoll.cpp")
+    "${CMAKE_CURRENT_LIST_DIR}/src/physics/rubble.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/physics/solids.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/physics/vehicle.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/physics/ragdoll.cpp")
 target_compile_features(venn_rubble PRIVATE cxx_std_23)
 target_compile_definitions(venn_rubble PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE)
+if(VIGILIA_DEVELOPMENT)
+    target_compile_definitions(venn_rubble PRIVATE VIGILIA_DEVELOPMENT)
+endif()
 target_include_directories(venn_rubble SYSTEM PRIVATE ${GLM_INCLUDE_DIR})
 target_link_libraries(venn_rubble PRIVATE Jolt::Jolt nlohmann_json::nlohmann_json)
 target_link_libraries(vigilia-engine PRIVATE venn_rubble)

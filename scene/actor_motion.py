@@ -1,7 +1,7 @@
 """Amostra o movimento do elenco a partir dos .anim exportados pelo Unity.
 
 Os clipes de cada personagem são lidos da pasta que o elenco indica, em .anim.xz. Os
-clipes do Bane usam motion.bin como pose base e sobrepõem as curvas específicas
+clipes do jogador usam motion.bin como pose base e sobrepõem as curvas específicas
 exportadas pelo Unity. As poses devolvidas estão em coordenadas nativas do GLB
 (Y para cima, +Z para frente), na ordem de juntas do rig.
 
@@ -545,9 +545,9 @@ def _prepare_rig(joint_names, parents, rest):
 
 def _require_bane_pump(parents, joint_index):
     if 'PumpSlide' not in joint_index:
-        raise ValueError('rig Bane sem a junta PumpSlide')
+        raise ValueError('rig do jogador sem a junta PumpSlide')
     if 'Gun' not in joint_index:
-        raise ValueError('rig Bane sem a junta Gun')
+        raise ValueError('rig do jogador sem a junta Gun')
     if parents[joint_index['PumpSlide']] != joint_index['Gun']:
         raise ValueError('PumpSlide deve ser filho de Gun')
 

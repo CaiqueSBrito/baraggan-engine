@@ -17,23 +17,23 @@ import species_schema as schema
 
 SCENE = Path(__file__).resolve().parent
 ENGINE = SCENE.parent
-SOURCES = ('venn/creature.cpp', 'venn/creature_species.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp',
-           'venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'scene/creature_probe.cpp')
-# Fontes do blueprint: venn/blueprint*.cpp e os nós venn/nodes/*.cpp, em ordem e relativas à engine.
+SOURCES = ('src/actors/creature.cpp', 'src/actors/creature_species.cpp', 'src/world/navigation.cpp', 'src/audio/acoustics.cpp',
+           'src/gameplay/exploration.cpp', 'src/gameplay/playable.cpp', 'src/gameplay/footing.cpp', 'tests/native/creature_probe.cpp')
+# Fontes do blueprint: src/blueprint/blueprint*.cpp e os nós src/blueprint/nodes/*.cpp, em ordem e relativas à engine.
 BLUEPRINT = tuple(sorted(
-    [*(p.relative_to(ENGINE).as_posix() for p in (ENGINE / 'venn').glob('blueprint*.cpp')),
-     *(p.relative_to(ENGINE).as_posix() for p in (ENGINE / 'venn' / 'nodes').glob('*.cpp'))]))
+    [*(p.relative_to(ENGINE).as_posix() for p in (ENGINE / 'src/blueprint').glob('blueprint*.cpp')),
+     *(p.relative_to(ENGINE).as_posix() for p in (ENGINE / 'src/blueprint/nodes').glob('*.cpp'))]))
 
 
-def compile_probe(folder, sources=SOURCES, flags=()):
+def compile_probe(folder, sources=SOURCES, flags=(), libraries=()):
     """Compila o banco de prova; pula se não há build de onde tirar o comando."""
     env = probes.environment()
-    command = probes.template('CMakeFiles/vigilia-engine.dir/venn/main.cpp.o', env)
+    command = probes.template('CMakeFiles/vigilia-engine.dir/src/app/main.cpp.o', env)
     command.remove('-O3')
     command += [*flags, '-O1', '-ffunction-sections', '-fdata-sections']
     objects = probes.compile_all(folder, [(command, source) for source in sources], env)
     # Da exploração só entra a consulta de cômodo: o ligador descarta o resto e o que ele pediria.
-    subprocess.run([command[0], '-Wl,--gc-sections', '-Wl,--wrap=_Znwm', *objects, '-o', folder / 'probe'],
+    subprocess.run([command[0], '-Wl,--gc-sections', '-Wl,--wrap=_Znwm', *objects, *libraries, '-o', folder / 'probe'],
                    env=env, check=True)
     return folder / 'probe'
 

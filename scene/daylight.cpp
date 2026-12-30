@@ -2,12 +2,15 @@
 #include <embree4/rtcore.h>
 #include <glm/glm.hpp>
 #include <glm/packing.hpp>
+#include <meshoptimizer.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <numbers>
+#include <omp.h>
+#include <string>
 #include <span>
 #include <vector>
 
@@ -212,7 +215,8 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, uint32_t yard,
                              const Lamp* lamp, uint32_t lamps, uint32_t posts, const vec3* reflectance,
                              const glm::uvec3* grid, uint32_t* field, const Volume* places, uint32_t placeCount,
                              const uint8_t* vertexMask, const uint8_t* cellMask, void (*progress)(float)) {
-    auto device = rtcNewDevice(nullptr);
+    const auto budget = "threads=" + std::to_string(omp_get_max_threads());
+    auto device = rtcNewDevice(budget.c_str());
     if (!device) return -1;
     auto scene = rtcNewScene(device);
     auto mesh = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_TRIANGLE);
@@ -404,7 +408,7 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, uint32_t yard,
     unbury(vertices,count,indices,triangles,buried.get(),vertexMask);
     #pragma omp parallel for schedule(dynamic,256)
     for (uint32_t i = 0; i < count; ++i) {
-        if (group[i] < groups) continue;
+        if (group[i] < groups || (vertexMask && !vertexMask[i])) continue;
         auto& v = vertices[i];
         const vec3 n = v.normal, p = v.position + n*.001f;
         const vec3 u = glm::normalize(glm::cross(std::abs(n.y) < .95f ? vec3(0,1,0) : vec3(1,0,0), n));
@@ -437,6 +441,16 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, uint32_t yard,
     rtcReleaseScene(scene);
     rtcReleaseDevice(device);
     return 0;
+}
+
+extern "C" size_t simplify_hlod(uint32_t* destination, const uint32_t* indices, size_t count,
+                                const Vertex* vertices, size_t vertexCount) {
+    const float weights[] = {1.f, 1.f, 1.f, .15f, .15f};
+    const size_t targetCount = std::max(size_t{3}, (count / 2 / 3) * 3);
+    return meshopt_simplifyWithAttributes(
+        destination, indices, count, &vertices[0].position.x, vertexCount, sizeof(Vertex),
+        &vertices[0].normal.x, sizeof(Vertex), weights, 5, nullptr, targetCount, .025f,
+        meshopt_SimplifyLockBorder | meshopt_SimplifyErrorAbsolute, nullptr);
 }
 
 // Refletância linear difusa do texel sob cada vértice. `maps` traz as cores de todas as camadas e, depois, as

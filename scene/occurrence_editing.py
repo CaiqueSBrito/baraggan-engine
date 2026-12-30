@@ -2,21 +2,25 @@
 
 Vale para todas as ocorrências, estejam ou não no lugar aberto. Os pontos são sempre de mundo.
 """
+from contextlib import contextmanager
 from copy import deepcopy
 from functools import cached_property
 from itertools import count
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 
+import casts
 import construction
 import district
 import editing
 import export
 import guide
 import house
+from host import directory_lock_fd, lock_file
 import occurrence
 import occurrence_rules
 import project
@@ -29,7 +33,10 @@ SCENE = Path(__file__).resolve().parent
 
 def template(taken):
     """Ponto de partida de uma ocorrência nova; o editor preenche o local e a abertura."""
-    identifier = next(name for name in (f'vig-{number:03d}' for number in count(1)) if name not in taken)
+    # Continua a numeração que o projeto já usa.
+    numbered = map(re.compile(r'(.{1,28})-\d{3}').fullmatch, reversed(taken))
+    prefix = next((match[1] for match in numbered if match), 'ocorrencia')
+    identifier = next(name for name in (f'{prefix}-{number:03d}' for number in count(1)) if name not in taken)
     return dict(
         formato=1, id=identifier, rotulo='OCORRÊNCIA '+identifier.upper(), titulo='',
         contrato=dict(contratante='', cliente='', endereco='', pedido='', valor=300,
@@ -59,6 +66,32 @@ def token(manifest):
     return editing.digest(dict(
         manifest, abertura=dict(opening, frente=[round(v, 9) for v in opening['frente']]),
         local={k: v for k, v in manifest['local'].items() if k != 'revisao'}))
+
+
+@contextmanager
+def manifest_lock(path):
+    # O arquivo muda de inode ao gravar; a trava fica no diretório dos manifestos.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = directory_lock_fd(path.parent)
+    try:
+        lock_file(fd)
+        yield
+    finally:
+        os.close(fd)
+
+
+def package_problem(package, index_path, tables, structure, layout):
+    import bake
+    try:
+        index = bake.require_base(package, index_path)
+    except ValueError:
+        return 'Falta preparar a cena desta ocorrência.'
+    for path in (tables, structure):
+        if not path.is_file():
+            return f'Falta preparar a cena desta ocorrência ({path.name}).'
+    if index.get('layout') != layout:
+        return 'A cena mudou depois do preparo.'
+    return ''
 
 
 def _target(field):
@@ -124,6 +157,7 @@ class _Scene:
             self.stamps.extend(_stamp(path.parent / plan) for plan in sorted(plans))
         self.doc = editing.Document(path, neighborhood)
         self.houses = district.homes(self.doc.buildings)
+        self.layouts = {}
 
     def current(self):
         return all(_stamp(stamp[0]) == stamp for stamp in self.stamps)
@@ -132,9 +166,14 @@ class _Scene:
     def revision(self):
         return studio.package_revision(self.doc)
 
-    @cached_property
-    def layout(self):
-        return house.layout(construction.plan(self.doc, self.houses[0], []).building)
+    def layout(self, primary):
+        if primary not in self.layouts:
+            if self.doc.neighborhood:
+                import neighborhood
+                self.layouts[primary] = neighborhood.houses(self.doc, primary)[1]
+            else:
+                self.layouts[primary] = house.layout(construction.plan(self.doc, self.houses[0], []).building)
+        return self.layouts[primary]
 
 
 def _reason(line):
@@ -152,6 +191,7 @@ class Desk:
         self.directory = Path(directory)
         self.jobs, self.scenes, self.files = {}, {}, {}
         self.problems = []
+        self.tickets = count(1)
         self.renewed = False  # A última gravação pôs regras na cena.
 
     def request(self, action):
@@ -161,10 +201,15 @@ class Desk:
             saved = self._save(action)
         elif op == 'check':
             self._check(action['manifest'])
-        elif op in ('prepare', 'play'):
-            self._start(op, action['id'])
+        elif op == 'prepare':
+            self._start(action['id'])
+        elif op == 'play':
+            self._play(action)
+            return dict(jobs=self._status())
         elif op == 'export':
             self._export()
+        elif op == 'campaign':
+            self._campaign(action)
         elif op not in ('list', 'status'):
             raise ValueError(f'Operação de ocorrência desconhecida: {op}')
         if op == 'status':
@@ -173,7 +218,11 @@ class Desk:
                     cena=op == 'save' and saved is not None and self.renewed)
 
     def prepared(self, document):
-        """Pacote pronto de uma ocorrência sem casa neste bairro como ele está no disco."""
+        """Pacote pronto de uma ocorrência sem casa neste bairro como ele está no disco.
+
+        No mundo, o pacote principal tem casa primária e não serve à vista de área."""
+        if project.world_path() is not None:
+            return None
         for _, manifest in self._manifests()[0]:
             place = manifest['local']
             if 'bairro' in place and place['casa'] is None and self._path(place) == document.path \
@@ -187,7 +236,7 @@ class Desk:
 
     @staticmethod
     def _package(manifest):
-        return occurrence.main_package() if 'planta' in manifest['local'] else \
+        return occurrence.main_package() if 'planta' in manifest['local'] or project.world_path() is not None else \
             occurrence.package_root() / manifest['id'] / 'casa.vig'
 
     def _scene(self, path):
@@ -215,14 +264,16 @@ class Desk:
         for raw, manifest in manifests:
             stale = self.stale(manifest)
             items.append(dict(id=manifest['id'], manifest=raw, token=token(manifest), ready=not stale, stale=stale))
-        casts = [dict(id=cast, label=cast.capitalize() or 'Sem elenco') for cast in occurrence.CAST_RULES]
-        return dict(items=items, errors=errors, ids=ids, template=template(ids), deposit=deposit(), casts=casts,
+        labels = [dict(id='', label='Sem elenco'),
+                  *(dict(id=ident, label=cast['rotulo']) for ident, cast in casts.load().items())]
+        return dict(items=items, errors=errors, ids=ids, template=template(ids), deposit=deposit(), casts=labels,
                     places=self._places())
 
     def _places(self):
-        """Bairros e plantas da pasta da cena."""
+        """Bairros e plantas da pasta da cena; num projeto com mundo, só ele."""
         files = {}
-        for path in sorted(project.SCENES.glob('*.json')):
+        world = project.world_path()
+        for path in sorted(project.SCENES.glob('*.json')) if world is None else (world,):
             known = self.files.get(path)
             stamp = _stamp(path)
             files[path] = known if known and known[0] == stamp else (stamp, self._place(path))
@@ -249,6 +300,7 @@ class Desk:
     def _site(self, manifest, owner):
         """Cena do local de um manifesto; recusa um local que não existe ou não tem pacote de jogo."""
         place = manifest['local']
+        occurrence.check_world(place, owner)
         field = 'planta' if 'planta' in place else 'bairro'
         path = self._path(place)
         if field == 'planta' and path != project.PLAN.resolve():
@@ -267,10 +319,14 @@ class Desk:
         if place.get('casa') is not None and place['casa'] not in scene.houses:
             raise Invalid(owner, 'local.casa', f'a casa "{place["casa"]}" não está no bairro',
                           'Escolha outra casa ou nenhuma.')
+        for index, house_id in enumerate(place.get('casas', ())):
+            if house_id not in scene.houses:
+                raise Invalid(owner, f'local.casas[{index}]', f'a casa "{house_id}" não está no bairro',
+                              'Escolha casas jogáveis do bairro.')
         return scene
 
     def stale(self, manifest):
-        """Por que a ocorrência não pode ser jogada agora; vazio se pode."""
+        """Por que o pacote precisa de preparo; vazio se parece atual."""
         try:
             scene = self._site(manifest, '')
         except Invalid as error:
@@ -278,18 +334,23 @@ class Desk:
             return f'{problem["text"]} {problem["fix"]}'
         package = self._package(manifest)
         tables = package.with_suffix('.studio')
-        import bake
-        try:
-            index = bake.require_base(package, package.with_suffix('.edit.json'))
-        except ValueError:
+        place = manifest['local']
+        world = project.world_path() is not None
+        if not package.is_file():
             return 'Falta preparar a cena desta ocorrência.'
-        if not tables.is_file():
-            return 'Falta preparar a cena desta ocorrência.'
-        if 'planta' in manifest['local']:
-            cast_mtime = project.CAST.stat().st_mtime if project.CAST.is_file() else 0
-            current = tables.stat().st_mtime >= max(scene.path.stat().st_mtime, cast_mtime) and scene.layout == index['layout']
-        else:
-            current = manifest['local']['revisao'] == scene.revision
+        if world:
+            import pack
+            if not pack.world_current():
+                return 'A cena mudou depois do preparo.'
+        elif 'bairro' in place and place['revisao'] != scene.revision:
+            return 'A cena mudou depois do preparo.'
+        primary = occurrence.primary(scene.doc) if world else place.get('casa')
+        problem = package_problem(package, package.with_suffix('.edit.json'), tables,
+                                  package.with_suffix('.estrutura'), scene.layout(primary))
+        if problem or 'bairro' in place:
+            return problem
+        cast_stamp = _stamp(project.CAST)
+        current = _stamp(tables)[1] >= max(_stamp(scene.path)[1], cast_stamp[1] or 0)
         return '' if current else 'A cena mudou depois do preparo.'
 
     def update(self, identifier, manifest, expected):
@@ -319,44 +380,56 @@ class Desk:
         self.problems = _notices(manifest, scene.doc)
         return manifest['id']
 
-    def _accept(self, manifest, expected):
+    def _accept(self, manifest, expected, preview=False):
+        """Valida e grava um manifesto. Com `preview`, confere tudo, token incluído, e não grava nada:
+        o que volta é o manifesto como seria gravado, com as regras que entrariam na casa."""
         identifier = occurrence._check_id(manifest.get('id'))
         owner, path = f'occurrence/{identifier}', occurrence._manifest_path(identifier)
-        previous = {}
-        if expected is None:
-            if path.exists():
-                raise Invalid(owner, 'id', f'ocorrência "{identifier}" já existe', 'Escolha outro identificador.')
-        else:
-            if not path.is_file():
-                raise Invalid(owner, 'arquivo', 'o manifesto foi apagado fora do editor',
-                              'Descarte as alterações do painel e crie a ocorrência de novo.')
-            stored = occurrence.load_file(path, expected_id=identifier)
-            if token(stored) != expected:
-                raise Invalid(owner, 'arquivo', 'o manifesto mudou fora do editor',
-                              'Descarte as alterações do painel para ver a versão atual.')
-            previous = stored['local']
         place = manifest.get('local')
         if isinstance(place, dict) and 'bairro' in place:
-            # Só o preparo dá uma revisão; ela vale enquanto o lugar é o mesmo.
-            same = all(place.get(field) == previous.get(field, '') for field in ('bairro', 'casa'))
-            place['revisao'] = previous['revisao'] if same else ''
+            place['revisao'] = ''
         valid = occurrence.validate(manifest, expected_id=identifier)
         scene = self._site(valid, owner)
-        occurrence._check_rules_place(valid, scene.doc, owner)
-        casa = 'A' if 'planta' in place else place['casa']
-        if casa is not None and not valid['abertura']['cabine']:
-            offset = scene.doc.buildings[casa].entities[casa].components['position'] if scene.doc.neighborhood else (0, 0, 0)
-            occurrence._require_free_start(valid['abertura']['olho'], offset, owner)
+        if project.world_path() is not None:
+            occurrence.check_place(valid, scene.doc, owner)
+        else:
+            occurrence._check_rules_place(valid, scene.doc, owner)
+            casa = 'A' if 'planta' in place else place['casa']
+            if casa is not None and not valid['abertura']['cabine']:
+                offset = scene.doc.buildings[casa].entities[casa].components['position'] \
+                    if scene.doc.neighborhood else (0, 0, 0)
+                occurrence._require_free_start(valid['abertura']['olho'], offset, owner)
         self.renewed = False
-        if expected is None:
-            data, rules, created = occurrence_rules.complete(valid, scene.doc)
-            if rules:
-                manifest['regras'] = rules
-                valid = occurrence.validate(manifest, expected_id=identifier)
-            if created:
-                occurrence_rules.publish(scene.doc, data)
-                scene, self.renewed = self._site(valid, owner), True
-        occurrence._save_manifest(path, _ordered(manifest, valid))
+        with manifest_lock(path):
+            if expected is None:
+                if path.exists():
+                    raise Invalid(owner, 'id', f'ocorrência "{identifier}" já existe', 'Escolha outro identificador.')
+                data, rules, created = occurrence_rules.complete(valid, scene.doc)
+                if rules:
+                    manifest['regras'] = rules
+                    valid = occurrence.validate(manifest, expected_id=identifier)
+                if preview:
+                    return valid, scene
+                if created:
+                    occurrence_rules.publish(scene.doc, data)
+                    scene, self.renewed = self._site(valid, owner), True
+            else:
+                if not path.is_file():
+                    raise Invalid(owner, 'arquivo', 'o manifesto foi apagado fora do editor',
+                                  'Descarte as alterações do painel e crie a ocorrência de novo.')
+                stored = occurrence.load_file(path, expected_id=identifier)
+                if token(stored) != expected:
+                    raise Invalid(owner, 'arquivo', 'o manifesto mudou fora do editor',
+                                  'Descarte as alterações do painel para ver a versão atual.')
+                previous = stored['local']
+                if 'bairro' in place and all(place.get(field) == previous.get(field, '') for field in ('bairro', 'casa')) \
+                        and place.get('casas') == previous.get('casas'):
+                    place['revisao'] = valid['local']['revisao'] = previous['revisao']
+            if not preview:
+                if valid['abertura']['cabine'] and 'estacionamento' in valid['abertura']:
+                    for key in ('olho', 'degrau'):
+                        manifest['abertura'][key] = valid['abertura'][key]
+                occurrence._save_manifest(path, _ordered(manifest, valid))
         return valid, scene
 
     def _running(self, kind):
@@ -370,29 +443,82 @@ class Desk:
                                        stdout=report or output, stderr=output)
         self.jobs[kind] = dict(job, id=identifier, process=process, log=log)
 
-    def _start(self, kind, identifier):
+    def _start(self, identifier):
+        self._require_idle()
         manifest = occurrence.load(identifier)
         scene = self._site(manifest, f'occurrence/{identifier}')
-        if self._running('prepare') or self._running('export'):
-            raise ValueError('Há um preparo ou uma exportação em andamento.')
-        if kind == 'play':
-            if self._running('play'):
-                raise ValueError('A ocorrência já está aberta em outra janela.')
-            stale = self.stale(manifest)
-            if stale:
-                raise ValueError(f'{stale} Use Preparar.')
-            command = [SCENE / 'incident.py', '--ocorrencia', identifier]
-        elif scene.doc.neighborhood:
+        if scene.doc.neighborhood:
             command = [SCENE / 'works.py', 'occurrence', 'prepare', identifier]
         else:
             # O preparo da planta monta o projeto sem ler a ocorrência; no bairro, `occurrence.prepare` confere.
             occurrence._check_rules_place(manifest, scene.doc, f'occurrence/{identifier}')
             command = [SCENE / 'dev.py', 'project', 'build', '--json']
-        self._launch(kind, identifier, command)
+        self._launch('prepare', identifier, command)
 
-    def _export(self):
+    def _campaign(self, action):
+        """Abre a campanha de teste isolada: continua a gravada ou joga o mundo, de um ponto se pedido."""
+        self._require_idle()
+        if self._running('campaign'):
+            raise ValueError('A campanha de teste já está aberta.')
+        if action.get('modo') == 'continuar':
+            options = ['--continuar-campanha']
+        else:
+            options = ['--campanha']
+            if 'inicio' in action:
+                options += ['--inicio', *map(str, action['inicio'])]
+        self._launch('campaign', project.name(), [SCENE / 'editor.py', *options],
+                     done='Campanha de teste encerrada.')
+
+    def _require_idle(self):
         if self._running('prepare') or self._running('export'):
             raise ValueError('Há um preparo ou uma exportação em andamento.')
+        job = self.jobs.get('play')
+        if job and (job['phase'] in ('checking', 'preparing', 'ready') or
+                    (job['phase'] == 'cancelled' and self._running('play'))):
+            raise ValueError('Há uma verificação ou um preparo para jogar em andamento.')
+
+    def _play(self, action):
+        phase = action['phase']
+        job = self.jobs.get('play')
+        if phase == 'start':
+            identifier = occurrence._check_id(action['id'])
+            expected = action['token']
+            if not isinstance(expected, str) or not expected:
+                raise ValueError('Salve a cena e a ocorrência antes de jogar. O preparo é automático.')
+            if job and job['id'] == identifier and job['token'] == expected and \
+                    job['phase'] in ('checking', 'preparing', 'ready'):
+                return
+            self._require_idle()
+            if self._running('play'):
+                raise ValueError('A ocorrência já está aberta ou sendo aberta.')
+            ticket = next(self.tickets)
+            result = self.directory / 'jogar.json'
+            result.unlink(missing_ok=True)
+            intent = dict(ticket=ticket, token=expected, path=result, phase='checking',
+                          title=action.get('title', identifier))
+            command = [SCENE / 'incident.py', '--ocorrencia', identifier, '--prepare-only', result,
+                       '--expected-token', expected]
+        else:
+            if not job or action['ticket'] != job['ticket']:
+                raise ValueError('O pedido de abertura não está mais ativo.')
+            if phase == 'cancel' and job['phase'] in ('checking', 'preparing', 'ready', 'failed', 'cancelled'):
+                if job['phase'] != 'failed':
+                    job['phase'] = 'cancelled'
+                return
+            if phase != 'launch' or job['phase'] != 'ready':
+                raise ValueError('O pedido de abertura não está pronto ou já foi usado.')
+            identifier = job['id']
+            intent = dict(ticket=job['ticket'], token=job['token'], path=job['path'], phase='playing', title=job['title'])
+            command = [SCENE / 'incident.py', '--ocorrencia', identifier, '--prepared-only', job['path']]
+
+        try:
+            self._launch('play', identifier, command, **intent)
+        except OSError as error:
+            self.jobs['play'] = dict(intent, id=identifier, process=None, phase='failed',
+                                     message=f'Não foi possível iniciar a operação: {error}.')
+
+    def _export(self):
+        self._require_idle()
         self._launch('export', project.name(), [SCENE / 'dev.py', 'project', 'export', '--json'],
                      done=f'Pronto em {export.destination()}.')
 
@@ -431,10 +557,46 @@ class Desk:
         return [*(_reported(issue, manifest, 'error') for issue in report['erros']),
                 *(_reported(issue, manifest, 'notice') for issue in report['avisos']), *job['notices']]
 
+    @staticmethod
+    def _failure(job, code):
+        lines = job['log'].read_text(errors='replace').strip().splitlines()
+        return _reason(lines[-1]) if lines else f'Processo encerrado com código {code}.'
+
+    def _play_status(self, job, code):
+        phase = job['phase']
+        if phase in ('checking', 'preparing'):
+            report = house.read_json(job['path']) if job['path'].is_file() else {}
+            if code is None:
+                if report.get('phase') == 'preparing':
+                    job['phase'] = 'preparing'
+            elif code:
+                job.update(phase='failed', message=self._failure(job, code))
+            elif report.get('phase') == 'ready' and report.get('token') == job['token'] and \
+                    report.get('id') == job['id'] and report.get('revision'):
+                job['phase'] = 'ready'
+            else:
+                job.update(phase='failed', message='O preparo terminou sem confirmar a ocorrência e a revisão.')
+        elif phase == 'playing' and code:
+            job.update(phase='failed', message=self._failure(job, code))
+
+        phase = job['phase']
+        message = job.get('message', {
+            'checking': 'Conferindo a ocorrência e a cena salva.',
+            'preparing': 'Gerando os pacotes de teste.',
+            'ready': 'Preparo pronto. Aguardando autorização para abrir.',
+            'playing': 'Abrindo em outra janela.' if code is None else 'Jogo encerrado.',
+            'cancelled': 'Abertura cancelada. O preparo ainda pode terminar.' if code is None else 'Abertura cancelada.',
+        }.get(phase, ''))
+        return dict(id=job['id'], title=job['title'], ticket=job['ticket'], state=phase, running=code is None,
+                    failed=phase == 'failed', message=message)
+
     def _status(self):
         result = {}
         for kind, job in self.jobs.items():
             code = 0 if job['process'] is None else job['process'].poll()
+            if kind == 'play':
+                result[kind] = self._play_status(job, code)
+                continue
             if kind == 'check' and code is not None and 'problems' not in job:
                 job['problems'] = self._findings(job)
                 self.problems = job['problems'] or []
@@ -442,8 +604,7 @@ class Desk:
             row = dict(id=job['id'], running=code is None, failed=failed,
                        message=job.get('done', '') if code is not None else '')
             if failed:
-                lines = job['log'].read_text(errors='replace').strip().splitlines()
-                row['message'] = _reason(lines[-1]) if lines else f'Processo encerrado com código {code}.'
+                row['message'] = self._failure(job, code)
             if job.get('problems') is not None:
                 row['problems'] = job['problems']
             result[kind] = row

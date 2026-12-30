@@ -6,6 +6,11 @@
   "license": "CC BY 4.0",
   "url": "https://zenodo.org/records/8127870"
  },
+ "hold_source": {
+  "authors": "RAI Institute, Boston Dynamics",
+  "license": "CC BY 4.0",
+  "url": "https://github.com/rai-opensource/hold"
+ },
  "styles": [
   {
    "id": "Neutral",
@@ -17,12 +22,12 @@
      "seconds": 15.97
     },
     "walk": {
-     "seconds": 131.03,
-     "speed": 0.735
+     "seconds": 105.03,
+     "speed": 0.763
     },
     "run": {
-     "seconds": 185.9,
-     "speed": 1.006
+     "seconds": 154.9,
+     "speed": 1.003
     }
    }
   },
@@ -33,15 +38,15 @@
    "symmetric": true,
    "gaits": {
     "idle": {
-     "seconds": 132.33
+     "seconds": 132.4
     },
     "walk": {
      "seconds": 305.3,
      "speed": 0.264
     },
     "run": {
-     "seconds": 260.7,
-     "speed": 0.437
+     "seconds": 246.63,
+     "speed": 0.425
     }
    }
   },
@@ -52,15 +57,15 @@
    "symmetric": false,
    "gaits": {
     "idle": {
-     "seconds": 13.1
+     "seconds": 12.67
     },
     "walk": {
-     "seconds": 159.53,
-     "speed": 0.817
+     "seconds": 125.63,
+     "speed": 0.879
     },
     "run": {
-     "seconds": 174.23,
-     "speed": 1.098
+     "seconds": 153.07,
+     "speed": 1.078
     }
    }
   },
@@ -71,15 +76,15 @@
    "symmetric": false,
    "gaits": {
     "idle": {
-     "seconds": 13.3
+     "seconds": 13.33
     },
     "walk": {
-     "seconds": 102.73,
-     "speed": 0.528
+     "seconds": 82.7,
+     "speed": 0.548
     },
     "run": {
-     "seconds": 201.53,
-     "speed": 0.839
+     "seconds": 177.37,
+     "speed": 0.824
     }
    }
   },
@@ -90,15 +95,15 @@
    "symmetric": false,
    "gaits": {
     "idle": {
-     "seconds": 14.27
+     "seconds": 13.97
     },
     "walk": {
-     "seconds": 78.27,
-     "speed": 0.554
+     "seconds": 66.6,
+     "speed": 0.563
     },
     "run": {
-     "seconds": 132.7,
-     "speed": 0.804
+     "seconds": 114.67,
+     "speed": 0.815
     }
    }
   },
@@ -109,15 +114,15 @@
    "symmetric": true,
    "gaits": {
     "idle": {
-     "seconds": 12.1
+     "seconds": 12.27
     },
     "walk": {
-     "seconds": 83.63,
-     "speed": 0.63
+     "seconds": 71.47,
+     "speed": 0.635
     },
     "run": {
-     "seconds": 154.63,
-     "speed": 0.97
+     "seconds": 130.63,
+     "speed": 0.946
     }
    }
   },
@@ -128,15 +133,15 @@
    "symmetric": true,
    "gaits": {
     "idle": {
-     "seconds": 6.73
+     "seconds": 6.93
     },
     "walk": {
-     "seconds": 47.53,
-     "speed": 0.584
+     "seconds": 59.53,
+     "speed": 0.569
     },
     "run": {
-     "seconds": 162.4,
-     "speed": 0.944
+     "seconds": 124.67,
+     "speed": 0.98
     }
    }
   },
@@ -154,8 +159,8 @@
      "speed": 0.249
     },
     "run": {
-     "seconds": 27.57,
-     "speed": 0.447
+     "seconds": 21.57,
+     "speed": 0.452
     }
    }
   },
@@ -166,15 +171,15 @@
    "symmetric": true,
    "gaits": {
     "idle": {
-     "seconds": 22.97
+     "seconds": 22.93
     },
     "walk": {
-     "seconds": 147.13,
-     "speed": 0.486
+     "seconds": 141.13,
+     "speed": 0.483
     },
     "run": {
-     "seconds": 158.83,
-     "speed": 0.951
+     "seconds": 130.87,
+     "speed": 0.949
     }
    }
   },
@@ -188,12 +193,12 @@
      "seconds": 20.23
     },
     "walk": {
-     "seconds": 74.0,
-     "speed": 0.685
+     "seconds": 60.0,
+     "speed": 0.706
     },
     "run": {
-     "seconds": 165.2,
-     "speed": 0.949
+     "seconds": 145.17,
+     "speed": 0.946
     }
    }
   },
@@ -204,15 +209,15 @@
    "symmetric": true,
    "gaits": {
     "idle": {
-     "seconds": 30.8
+     "seconds": 30.87
     },
     "walk": {
-     "seconds": 128.6,
-     "speed": 0.371
+     "seconds": 122.53,
+     "speed": 0.375
     },
     "run": {
-     "seconds": 202.93,
-     "speed": 0.971
+     "seconds": 163.5,
+     "speed": 0.947
     }
    }
   },
@@ -223,15 +228,15 @@
    "symmetric": true,
    "gaits": {
     "idle": {
-     "seconds": 9.0
+     "seconds": 8.8
     },
     "walk": {
-     "seconds": 40.07,
-     "speed": 0.865
+     "seconds": 38.07,
+     "speed": 0.933
     },
     "run": {
-     "seconds": 245.0,
-     "speed": 1.455
+     "seconds": 239.2,
+     "speed": 1.449
     }
    }
   },
@@ -242,15 +247,15 @@
    "symmetric": true,
    "gaits": {
     "idle": {
-     "seconds": 6.73
+     "seconds": 6.47
     },
     "walk": {
-     "seconds": 245.4,
-     "speed": 0.775
+     "seconds": 219.07,
+     "speed": 0.784
     },
     "run": {
-     "seconds": 334.43,
-     "speed": 1.095
+     "seconds": 320.57,
+     "speed": 1.106
     }
    }
   },
@@ -261,15 +266,15 @@
    "symmetric": true,
    "gaits": {
     "idle": {
-     "seconds": 21.73
+     "seconds": 21.13
     },
     "walk": {
-     "seconds": 107.87,
-     "speed": 0.516
+     "seconds": 92.47,
+     "speed": 0.517
     },
     "run": {
-     "seconds": 150.97,
-     "speed": 0.918
+     "seconds": 119.57,
+     "speed": 0.9
     }
    }
   },
@@ -280,15 +285,15 @@
    "symmetric": false,
    "gaits": {
     "idle": {
-     "seconds": 25.7
+     "seconds": 25.33
     },
     "walk": {
-     "seconds": 205.43,
-     "speed": 0.656
+     "seconds": 198.03,
+     "speed": 0.659
     },
     "run": {
-     "seconds": 215.2,
-     "speed": 1.161
+     "seconds": 185.4,
+     "speed": 1.194
     }
    }
   },
@@ -302,12 +307,12 @@
      "seconds": 17.07
     },
     "walk": {
-     "seconds": 116.97,
-     "speed": 0.537
+     "seconds": 113.13,
+     "speed": 0.538
     },
     "run": {
-     "seconds": 198.0,
-     "speed": 0.988
+     "seconds": 156.0,
+     "speed": 0.996
     }
    }
   },
@@ -321,12 +326,12 @@
      "seconds": 13.13
     },
     "walk": {
-     "seconds": 152.83,
-     "speed": 0.763
+     "seconds": 140.83,
+     "speed": 0.794
     },
     "run": {
-     "seconds": 170.3,
-     "speed": 1.044
+     "seconds": 140.03,
+     "speed": 1.012
     }
    }
   },
@@ -340,12 +345,12 @@
      "seconds": 20.3
     },
     "walk": {
-     "seconds": 144.6,
-     "speed": 0.79
+     "seconds": 125.53,
+     "speed": 0.814
     },
     "run": {
-     "seconds": 207.43,
-     "speed": 1.206
+     "seconds": 179.03,
+     "speed": 1.189
     }
    }
   },
@@ -359,12 +364,12 @@
      "seconds": 18.6
     },
     "walk": {
-     "seconds": 131.7,
-     "speed": 0.744
+     "seconds": 126.6,
+     "speed": 0.749
     },
     "run": {
-     "seconds": 175.3,
-     "speed": 1.047
+     "seconds": 129.43,
+     "speed": 1.019
     }
    }
   },
@@ -378,12 +383,12 @@
      "seconds": 15.3
     },
     "walk": {
-     "seconds": 124.3,
-     "speed": 0.933
+     "seconds": 112.3,
+     "speed": 0.957
     },
     "run": {
-     "seconds": 201.27,
-     "speed": 1.401
+     "seconds": 188.37,
+     "speed": 1.367
     }
    }
   },
@@ -397,12 +402,12 @@
      "seconds": 14.8
     },
     "walk": {
-     "seconds": 83.63,
-     "speed": 0.43
+     "seconds": 72.87,
+     "speed": 0.416
     },
     "run": {
-     "seconds": 182.47,
-     "speed": 0.74
+     "seconds": 163.2,
+     "speed": 0.703
     }
    }
   },
@@ -413,15 +418,34 @@
    "symmetric": true,
    "gaits": {
     "idle": {
-     "seconds": 26.47
+     "seconds": 25.67
     },
     "walk": {
-     "seconds": 117.2,
-     "speed": 0.44
+     "seconds": 108.0,
+     "speed": 0.454
     },
     "run": {
-     "seconds": 184.2,
-     "speed": 0.855
+     "seconds": 137.53,
+     "speed": 0.835
+    }
+   }
+  },
+  {
+   "id": "Natural",
+   "label": "Natural",
+   "description": "Andar, trotar e correr em velocidade de gente, com partidas, paradas e giros.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 510.6
+    },
+    "walk": {
+     "seconds": 410.3,
+     "speed": 0.573
+    },
+    "run": {
+     "seconds": 528.07,
+     "speed": 1.794
     }
    }
   }

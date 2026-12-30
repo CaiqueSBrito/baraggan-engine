@@ -18,13 +18,32 @@ from structure import Invalid, number, vector
 
 
 ASPHALT, WORN, COBBLE, DIRT = 'grounds_asphalt', 'rua_asfalto', 'rua_paralelepipedo', 'rua_terra'
+TAR, PALE, GUTTER, GRAVEL, FADED = 'rua_remendo_escuro', 'rua_remendo_claro', 'rua_sarjeta', 'rua_brita', 'rua_tinta'
+KERB, SLAB, SLAB_DARK = 'rua_guia', 'rua_laje', 'rua_laje_escura'
 MATERIALS = {
-    ASPHALT: {'color': [58, 60, 61], 'roughness': .9, 'metalness': 0, 'pattern': 'plaster'},
-    WORN: {'color': [66, 66, 64], 'roughness': .9, 'metalness': 0, 'pattern': 'plaster', 'scan': 'asfalto-gasto'},
-    COBBLE: {'color': [104, 99, 90], 'roughness': .78, 'metalness': 0, 'pattern': 'plaster', 'scan': 'paralelepipedo'},
-    DIRT: {'color': [98, 80, 60], 'roughness': .97, 'metalness': 0, 'pattern': 'plaster', 'scan': 'terra-batida'},
+    ASPHALT: {'color': [58, 60, 61], 'roughness': .9, 'metalness': 0, 'pattern': 'street_asphalt', 'scan': 'asfalto-grao-fino'},
+    WORN: {'color': [72, 71, 68], 'roughness': .9, 'metalness': 0, 'pattern': 'street_asphalt', 'scan': 'asfalto-grao-fino'},
+    TAR: {'color': [45, 46, 47], 'roughness': .86, 'metalness': 0, 'pattern': 'street_asphalt', 'scan': 'asfalto-grao-fino'},
+    PALE: {'color': [92, 89, 83], 'roughness': .94, 'metalness': 0, 'pattern': 'street_asphalt', 'scan': 'asfalto-grao-fino'},
+    # O mesmo grão da pista; só esta família pode acumular água.
+    GUTTER: {'color': [68, 67, 64], 'roughness': .9, 'metalness': 0, 'pattern': 'street_gutter', 'scan': 'asfalto-grao-fino'},
+    GRAVEL: {'color': [118, 110, 98], 'roughness': .96, 'metalness': 0, 'pattern': 'plaster', 'scan': 'cascalho', 'detail2k': 'grounds_gravel'},
+    FADED: {'color': [149, 147, 136], 'roughness': .89, 'metalness': 0, 'pattern': 'street_paint'},
+    KERB: {'color': [124, 119, 109], 'roughness': .92, 'metalness': 0, 'pattern': 'street_concrete'},
+    SLAB: {'color': [127, 122, 111], 'roughness': .92, 'metalness': 0, 'pattern': 'street_concrete'},
+    SLAB_DARK: {'color': [106, 102, 94], 'roughness': .94, 'metalness': 0, 'pattern': 'street_concrete'},
+    pieces.GLASS: {'color': [88, 100, 108], 'roughness': .09, 'metalness': .72},
+    COBBLE: {'color': [104, 99, 90], 'roughness': .78, 'metalness': 0, 'pattern': 'plaster', 'scan': 'paralelepipedo', 'detail2k': True},
+    DIRT: {'color': [98, 80, 60], 'roughness': .97, 'metalness': 0, 'pattern': 'plaster', 'scan': 'terra-quintal', 'detail2k': grounds._EARTH},
 }
-METERS = {WORN: 3., COBBLE: 2.4, DIRT: 3.}  # Lado do escaneamento no chão.
+# Uma só captura 2K. O shader conserva o tom e a rugosidade de cada faixa.
+for _road in (ASPHALT, WORN, TAR, PALE, GUTTER):
+    MATERIALS[_road]['detail2k'] = ASPHALT
+for _slab in (KERB, SLAB, SLAB_DARK):
+    MATERIALS[_slab]['detail2k'] = grounds._CONCRETE
+# Metros por repetição da textura no chão; pista e sarjeta usam a mesma, para o grão seguir de uma à outra.
+METERS = {ASPHALT: 3., WORN: 3., TAR: 3., PALE: 3., GUTTER: 3., GRAVEL: 1.12, FADED: 3., KERB: 2., SLAB: 2.,
+          SLAB_DARK: 2., COBBLE: 2.4, DIRT: grounds._SOIL_METERS, grounds._CONCRETE: 2., grounds._EARTH: grounds._SOIL_METERS}
 FLOORS = {'asfalto': 'Asfalto', 'asfalto_gasto': 'Asfalto gasto', 'paralelepipedo': 'Paralelepípedo', 'terra': 'Terra',
           'concreto': 'Concreto'}
 _FLOOR = {'asfalto': ASPHALT, 'asfalto_gasto': WORN, 'paralelepipedo': COBBLE, 'terra': DIRT, 'concreto': grounds._CONCRETE}
@@ -37,7 +56,7 @@ LAMP_COLOR = 1., .60, .27
 # pés de quem atravessa, porque a colisão da rua é plana.
 RANGES = {'width': (2, 24), 'sidewalk': (0, 6), 'median': (0, 8), 'corner': (0, 10), 'turnaround': (0, 16),
           'curb': (0, .05), 'wear': (0, 1), 'holes': (0, 12), 'patches': (0, 12), 'drains': (0, 80), 'spacing': (8, 80),
-          'power': (0, 200), 'range': (2, 40), 'planting': (4, 60),
+          'power': (0, 200), 'range': (2, 40), 'planting': (4, 60), 'canopy': scenery.CANOPY,
           'stops': (0, 6), 'phones': (0, 6), 'bins': (0, 20), 'kiosks': (0, 4)}
 COUNTS = 'stops', 'phones', 'bins', 'kiosks'
 TOGGLES = {'marks': 'Pintura da pista', 'crossings': 'Faixas de pedestre', 'lamps': 'Postes e luz', 'trees': 'Árvores',
@@ -45,7 +64,7 @@ TOGGLES = {'marks': 'Pintura da pista', 'crossings': 'Faixas de pedestre', 'lamp
 FIELDS = 'kind', 'path', 'name', *RANGES, 'floor', 'color', *TOGGLES
 # A rua sem tipo é a das primeiras versões: esquina reta, faixa dupla e nenhum desgaste.
 _PLAIN = dict(width=WIDTH, sidewalk=SIDEWALK, median=0, corner=0, turnaround=0, curb=.045, wear=0, holes=0, patches=0,
-              drains=0, spacing=26, power=15, range=12, planting=13, stops=0, phones=0, bins=0, kiosks=0, floor='asfalto',
+              drains=0, spacing=26, power=15, range=12, planting=13, canopy=1, stops=0, phones=0, bins=0, kiosks=0, floor='asfalto',
               color=list(LAMP_COLOR), name='', marks=True, crossings=True, lamps=True, trees=True, cars=True, signs=False)
 _STREET = _PLAIN | dict(width=7, sidewalk=1.9, corner=3, floor='asfalto_gasto', wear=.4, holes=1, patches=2.5, drains=34,
                         bins=1, signs=True)
@@ -62,7 +81,10 @@ _DEFAULTS = {
     'sem_saida': _STREET | dict(turnaround=7.5, wear=.5, holes=1.5, crossings=False, bins=0),
 }
 PAINT, STRIPE = 'paint_ochre', 'limewash'
-_CARS = 'grounds_clay', 'pickup_enamel', 'limewash', 'paint_slate', 'paint_moss'
+_CARS = 'grounds_clay', 'pickup_enamel', 'limewash', 'paint_slate', 'paint_moss', 'paint_blue', 'sage', 'paint_rose'
+_CAR = -2.14, 2.14, 0., 1.42, -.82, .82  # Colisor do carro parado, no eixo dele.
+_NO_CARS = {'ponto': 9., 'proibido': 5.}  # Distância em que ninguém estaciona perto da peça.
+_DROP = 24.  # Maior ramal entre o poste e a construção.
 _LONGEST = 1200.
 
 
@@ -583,12 +605,24 @@ def _clear(s, spans, margin):
 class Furniture(NamedTuple):
     poles: list  # Ao longo da rua.
     trees: list  # (ao longo, através, altura)
-    cars: list   # (ao longo, através, sentido, cor)
-    items: list  # (peça, x, z, giro, altura do chão, textos da placa)
+    cars: list   # (ao longo, através, sentido, cor, desvio do alinhamento em quartos de volta)
+    items: list  # (peça, x, z, giro, altura do chão, textos da placa ou semente)
 
 
-def furniture(road, plan, gates=()):
-    """O que fica na rua. `gates` são retângulos que ficam livres diante das casas jogáveis."""
+def _parked(road, s, t, way, color):
+    """Carro encostado à guia, um pouco torto; None se a curva é fechada demais para ele caber na pista."""
+    look = Random(f'vaga/{road.id}/{s:.2f}/{t > 0}')
+    skew, side = look.uniform(-.03, .03), 1 if t > 0 else -1
+    t -= side*look.uniform(0., .1)
+    x, z = road.point(s, t)
+    corners = (scenery.turned(u, v, road.heading(s)+skew) for u in _CAR[:2] for v in _CAR[4:])
+    over = max(road.line.nearest((x+u, z+v))[0] for u, v in corners)-(road.edge-.05)
+    return None if over > .5 else (s, t-side*max(0., over), way, color, skew)
+
+
+def furniture(road, plan, gates=(), doors=()):
+    """O que fica na rua. `gates` são retângulos que ficam livres diante das casas jogáveis; `doors`, os pontos (x, z)
+    das entradas de cenário na beira da calçada, diante das quais não se põe mobiliário."""
     spans = plan.spans[road.id]
     edge, half = road.edge, road.length/2
     rng = Random(f'rua/{road.id}')
@@ -606,9 +640,19 @@ def furniture(road, plan, gates=()):
     if road.lamps and (road.sidewalk >= .8 or road.kind):
         for i in range(count):
             s = -half+(i+.5)*road.length/count
-            s = next((s+shift for shift in (0., 3., -3., 6., -6., 9., -9.) if free(s+shift, -kerb, .6)), None)
+            s = next((s+shift for shift in (0., 3., -3., 6., -6., 9., -9.)
+                      if free(s+shift, -kerb, .6) and (not poles or s+shift > poles[-1]+4.)), None)
             if s is not None:
                 poles.append(s)
+        # Por dentro da curva o vão cortaria os lotes: entra mais um poste onde o fio passa da calçada.
+        i = 1
+        while i < len(poles):
+            a, b = poles[i-1], poles[i]
+            middle = [(p+q)/2 for p, q in zip(road.point(a, -kerb), road.point(b, -kerb))]
+            if b-a > 10. and road.line.nearest(middle)[0] > kerb+1.2 and free((a+b)/2, -kerb, .6):
+                poles.insert(i, (a+b)/2)
+            else:
+                i += 1
     if road.trees and road.sidewalk >= .8:
         for sign in (-1, 1):
             step = road.planting
@@ -623,14 +667,14 @@ def furniture(road, plan, gates=()):
         while s < half-6.:
             color, skip, way = rng.choice(_CARS), rng.random(), rng.choice((-1, 1))
             if skip < .42 and free(s, edge, 5.):
-                cars.append((s, edge-1.02, 1 if road.kind else way, color))
+                cars.append(_parked(road, s, edge-1.02, 1 if road.kind else way, color))
             s += 6.4+rng.uniform(0., 5.)
     if road.kind:
-        _dress(road, plan, free, kerb, poles, trees, cars, items)
-    return Furniture(poles, trees, cars, items)
+        _dress(road, plan, free, kerb, poles, trees, cars, items, doors)
+    return Furniture(poles, trees, [car for car in cars if car], items)
 
 
-def _dress(road, plan, free, kerb, poles, trees, cars, items):
+def _dress(road, plan, free, kerb, poles, trees, cars, items, doors):
     """O que só as ruas com tipo têm: canteiro plantado, a outra mão, placas, pontos, orelhões, lixeiras, bancas e bueiros."""
     rng = Random(f'mobiliário/{road.id}')
     half, edge = road.length/2, road.edge
@@ -642,9 +686,20 @@ def _dress(road, plan, free, kerb, poles, trees, cars, items):
         s = -half+8.
         while s < half-6.:
             if rng.random() < .34 and free(s, -edge, 5.):
-                cars.append((s, 1.02-edge, -1, rng.choice(_CARS)))
+                cars.append(_parked(road, s, 1.02-edge, -1, rng.choice(_CARS)))
             s += 6.4+rng.uniform(0., 6.)
     taken = [(s, -kerb, .3) for s in poles] + [(s, t, .4) for s, t, _ in trees]
+
+    # Entradas que dão para esta rua, no quadro dela.
+    entries = []
+    for door in doors:
+        away, s, i, _ = road.line.nearest(door)
+        if away < road.reach+3.:
+            (x, z), (u, v) = road.point(s), road.line.ways[i]
+            entries.append((s, (door[1]-z)*u-(door[0]-x)*v > 0))
+
+    def reachable(s, t, wide):
+        return free(s, t, wide+.6) and all(abs(s-at) > wide+.8 for at, side in entries if side == (t > 0))
 
     def set_down(kind, count, first):
         wide, deep, *_ = pieces.SIZE[kind]
@@ -656,26 +711,89 @@ def _dress(road, plan, free, kerb, poles, trees, cars, items):
             base = -half+(i+(.35 if first else .6))*road.length/max(1, count)
             for shift in (k*2.*sign for k in range(16) for sign in (1, -1)):
                 s = base+shift
-                if abs(s) < half-wide-1 and free(s, t, wide+.6) and all(
+                if abs(s) < half-wide-1 and reachable(s, t, wide) and all(
                         abs(s-p) > wide+size+.5 or abs(t-q) > deep+size+.3 for p, q, size in taken):
+                    turn = 0 if side < 0 else 2
                     taken.append((s, t, wide))
-                    items.append((kind, *road.point(s, t), road.heading(s)+(0 if side < 0 else 2), 0., None))
+                    items.append((kind, *road.point(s, t), road.heading(s)+turn, 0.,
+                                  rng.randrange(1 << 30) if kind == 'proibido' else None))
+                    if kind == 'lixeira' and i % 2 == 0:
+                        beside(s, t, turn)
                     break
 
+    def beside(s, t, turn):
+        """Saco de lixo no chão, ao lado da lixeira."""
+        wide, deep, *_ = pieces.SIZE['saco']
+        for at in (s+.68, s-.68):
+            if reachable(at, t, wide) and all(abs(at-p) > wide+size or abs(t-q) > deep+size
+                                            for p, q, size in taken if p != s):
+                taken.append((at, t, wide))
+                items.append(('saco', *road.point(at, t), road.heading(at)+turn, 0., rng.randrange(1 << 30)))
+                return
+
     for kind, count, first in (('ponto', road.stops, 1), ('banca', road.kiosks, 0), ('orelhao', road.phones, 1),
-                               ('lixeira', road.bins, 0)):
+                               ('lixeira', road.bins, 0),
+                               ('proibido', max(1, int(road.length/80)) if road.signs and road.cars else 0, 1)):
         set_down(kind, count, first)
-    # Ninguém estaciona no ponto de ônibus.
-    stops = [(x, z) for kind, x, z, *_ in items if kind == 'ponto']
-    cars[:] = [car for car in cars if all(hypot(x-u, z-v) > 9. for u, v in stops for x, z in (road.point(*car[:2]),))]
+    # Ninguém estaciona no ponto de ônibus nem diante da placa.
+    kept = [(x, z, _NO_CARS[kind]) for kind, x, z, *_ in items if kind in _NO_CARS]
+    cars[:] = [car for car in cars if car and all(hypot(x-u, z-v) > reach for u, v, reach in kept
+                                                  for x, z in (road.point(*car[:2]),))]
     if road.drains:
         for i in range(int(road.length/road.drains)):
             s, side = -half+(i+.5)*road.drains, (-1, 1)[i % 2]
             if _clear(s, plan.spans[road.id], 1.):
-                items.append(('bueiro', *road.point(s, side*(edge-.24)), road.heading(s), -road.curb, None))
+                items.append(('bueiro', *road.point(s, side*(edge-pieces.DRAIN[1]-.04)), road.heading(s), -road.curb, None))
                 s += road.drains*.4
                 if _clear(s, plan.spans[road.id], 1.) and s < half:
                     items.append(('tampa', *road.point(s, side*(road.median/2+edge)/2), road.heading(s), -road.curb, None))
+
+
+def drains(items):
+    """Recortes da pista sob as grelhas dos bueiros de uma rua."""
+    wide, deep = pieces.DRAIN
+    return [polygons.turned(polygons.rect(x-wide, z-deep, x+wide, z+deep), x, z, turn)
+            for kind, x, z, turn, *_ in items.items if kind == 'bueiro']
+
+
+def posts(road, items):
+    """Postes de uma rua: (x, z, giro)."""
+    return [(*road.point(s, -(road.edge+.36)), road.heading(s)) for s in items.poles]
+
+
+def drops(roads, furniture, houses, plots):
+    """Ramal de cada construção até o poste livre mais perto diante da fachada: {id: pieces.Drop}.
+
+    `houses` é {id: (x, z, giro, tipo, frente, altura, fundo)} e `plots`, o contorno de cada uma: o ramal não passa
+    por cima da construção de outro. Sem poste ao alcance, a construção fica sem ramal."""
+    standing = [post for road in roads for post in posts(road, furniture[road.id])]
+    masks, result = polygons.Masks(plots.values()), {}
+    for key, (x, z, turn, kind, *size) in houses.items():
+        options = []
+        for at in pieces.entries(kind, *size):
+            u, v = scenery.turned(at[0], at[2], turn)
+            u, v = x+u, z+v
+            for px, pz, _ in standing:
+                away = hypot(px-u, pz-v)
+                reach = -scenery.turned(px-u, pz-v, -turn)[1]
+                if 1. < away < _DROP and reach > .8:
+                    options.append((away, reach, at, (u, v), (px, pz)))
+        for away, reach, at, (u, v), (px, pz) in sorted(options):
+            a, b = (u-px)/away, (v-pz)/away
+            # Sai ao lado do eixo do poste, para não atravessar o braço da luminária.
+            drop = pieces.Drop(kind, x, z, turn, size[1], at, (px+.09*a-.09*b, pz+.09*b+.09*a))
+            strip = [(px-.15*b, pz+.15*a), (u-.15*b, v+.15*a), (u+.15*b, v-.15*a), (px+.15*b, pz-.15*a)]
+            if pieces.clears_eave(drop, reach) and not any(
+                    mask is not plots[key] and polygons.overlaps(strip, mask) for mask in masks.near(strip)):
+                result[key] = drop
+                break
+    return result
+
+
+def drop_solids(drops):
+    """Colisores do que os ramais põem no chão."""
+    return [dict(scenery.oriented(box, drop.x, drop.z, drop.turn), sound='alvenaria')
+            for drop in drops.values() if (box := pieces.drop_solid(drop))]
 
 
 def signs(plan, gates=()):
@@ -700,17 +818,13 @@ def signs(plan, gates=()):
     return result
 
 
-_ARM, _HEAD = 1.9, 6.1  # Braço da luminária sobre a pista e altura dela.
-_CAR = -2.08, 2.08, 0., 1.42, -.82, .82
-
-
 def lights(road, items):
     """Luzes dos postes, para a tabela de entidades da partida."""
     result = {}
     for i, s in enumerate(items.poles, 1):
-        x, z = road.point(s, -(road.edge+.36)+_ARM)
+        x, z = road.point(s, -(road.edge+.36)+pieces.ARM)
         result[f'{road.id}/light/poste-{i:02d}'] = dict(
-            kind='light', public=True, position=[x, _HEAD-.2, z], power=road.power, range=road.range, radius=.12,
+            kind='light', public=True, position=[x, pieces.HEAD-.2, z], power=road.power, range=road.range, radius=.12,
             color=list(road.color), direction=[0., -1., 0.], angle=146.)
     return result
 
@@ -718,15 +832,16 @@ def lights(road, items):
 def solids(road, items):
     """Colisores do que fica na rua: centro, medidas, eixo e som."""
     result = []
-    for s in items.poles:
-        x, z = road.point(s, -(road.edge+.36))
-        result.append(dict(scenery.oriented((-.13, .13, 0., 7.6, -.13, .13), x, z, 0), sound='madeira'))
+    radius, height = pieces.POLE
+    for x, z, _ in posts(road, items):
+        result.append(dict(scenery.oriented((-radius, radius, 0., height, -radius, radius), x, z, 0), sound='alvenaria'))
     for s, t, _ in items.trees:
         x, z = road.point(s, t)
         result.append(dict(scenery.oriented((-.18, .18, 0., 2.6, -.18, .18), x, z, 0), sound='madeira'))
-    for s, t, *_ in items.cars:
+    for s, t, _, _, skew in items.cars:
         x, z = road.point(s, t)
-        result.append(dict(scenery.oriented(_CAR, x, z, road.heading(s)), sound='metal'))
+        a,b,low,high,c,d = _CAR
+        result.append(dict(scenery.oriented((a,b,low-road.curb,high-road.curb,c,d),x,z,road.heading(s)+skew),sound='metal'))
     for kind, x, z, turn, *_ in items.items:
         if box := pieces.solid(kind):
             result.append(dict(scenery.oriented(box, x, z, turn), sound=pieces.SIZE[kind][3]))

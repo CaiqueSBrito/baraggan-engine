@@ -4,7 +4,7 @@ O objeto de cada fonte fica em `engine/build/dev/sondas` e serve a todos os test
 fonte ou o conteúdo de algum arquivo que ela inclui.
 """
 from concurrent.futures import ThreadPoolExecutor
-import fcntl
+from host import lock_file
 from functools import lru_cache
 import hashlib
 import json
@@ -76,7 +76,7 @@ def _object(command, source, target, env):
     _STORE.mkdir(parents=True, exist_ok=True)
     kept, used = slot.with_suffix('.o'), slot.with_suffix('.json')
     with slot.with_suffix('.lock').open('w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # Dois testes ao mesmo tempo compilam a mesma fonte uma vez só.
+        lock_file(lock)  # Dois testes ao mesmo tempo compilam a mesma fonte uma vez só.
         try:
             fresh = kept.exists() and all(_digest(path) == digest for path, digest in json.loads(used.read_text()).items())
         except (OSError, ValueError):

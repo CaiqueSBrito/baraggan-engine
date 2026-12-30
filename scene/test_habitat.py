@@ -14,7 +14,7 @@ import test_creature
 from test_creature import attack, being, hound, part, sense, whisper
 
 SCENE = Path(__file__).resolve().parent
-SOURCES = (*test_creature.SOURCES[:-1], 'venn/habitat.cpp', 'venn/occurrence_spec.cpp', 'scene/habitat_probe.cpp')
+SOURCES = (*test_creature.SOURCES[:-1], 'src/actors/habitat.cpp', 'src/case/occurrence_spec.cpp', 'tests/native/habitat_probe.cpp')
 CREATURE = 1 << 16  # Habitat::firstCreature
 
 

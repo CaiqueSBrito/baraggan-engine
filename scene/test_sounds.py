@@ -1,5 +1,6 @@
 """Sons e materiais acústicos do editor: criação, cópia, remoção, limites, histórico e resolução."""
 from copy import deepcopy
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -21,9 +22,11 @@ class SoundTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / 'district.json'
-        self.path.write_bytes(project.DISTRICT.read_bytes())
+        self.path.write_text(json.dumps(dict(
+            format=district.FORMAT,
+            buildings=[dict(id='B', classification='playable', position=[24, 0, 0], plan='plan.json')],
+        )), encoding='utf-8')
         self.path.with_name('plan.json').write_bytes(project.PLAN.read_bytes())
-        self.path.with_name('imports').symlink_to(project.SCENES / 'imports', target_is_directory=True)
         self.doc = editing.Document(self.path, neighborhood=True)
         self.draft = studio.contents(self.doc.data)
 
@@ -52,6 +55,20 @@ class SoundTests(unittest.TestCase):
         studio.history(self.path, True, True)
         self.assertEqual(house.read_json(self.path), after)
 
+    def test_occasional_sound_is_born_with_silence_between(self):
+        name, = self.arrange(op='create_sound', position=[1, 1, 3], clip='door_open_creak')
+        self.assertGreater(self.draft['sounds'][name]['pause'], 0)
+        self.assertEqual(self.validate()[name]['pause'], self.draft['sounds'][name]['pause'])
+
+    def test_outdoor_echo_reaches_the_package_and_has_limits(self):
+        index = dict(layers=[], lamps=[], objects=[], sound=dict(bodies=[], floors=[], panes=[]))
+        self.assertNotIn('exterior', stage.prepare(self.doc, self.draft, 'B', self.validate(), index)[0])
+        self.draft['exterior'] = dict(view=200., echo=.5)
+        self.assertEqual(stage.prepare(self.doc, self.draft, 'B', self.validate(), index)[0]['exterior'], dict(echo=.5))
+        self.draft['exterior'] = dict(echo=2.1)
+        with self.assertRaises(ValueError):
+            self.validate()
+
     def test_copy_keeps_the_settings_and_removal_leaves_no_trace(self):
         original = deepcopy(self.draft)
         name = self.create(volume=.7)
@@ -67,7 +84,7 @@ class SoundTests(unittest.TestCase):
         name = self.create()
         clean = deepcopy(self.draft)
         for case in (dict(clip='ausente'), dict(clip='ui_open'), dict(volume=1.5), dict(range=0), dict(range=64),
-                     dict(position=[0, float('nan'), 0]), dict(name=' '), dict(eco=1)):
+                     dict(position=[0, float('nan'), 0]), dict(name=' '), dict(eco=1), dict(pause=-1), dict(pause=121)):
             with self.subTest(case=case):
                 self.draft = deepcopy(clean)
                 self.draft['sounds'][name].update(case)

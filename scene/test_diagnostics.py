@@ -10,27 +10,27 @@ import unity_finishes
 
 
 ALL = SimpleNamespace(filter=None)
-CMAKE = '''project(Venn VERSION 1.0)
-add_executable(vigilia-engine venn/main.cpp venn/case.cpp venn/case_save.cpp venn/deep.cpp
-               venn/orphan.cpp venn/orphan_ui.cpp venn/allocator.cpp)
+CMAKE = '''project(Baraggan VERSION 1.0)
+add_executable(vigilia-engine src/sample/main.cpp src/sample/case.cpp src/sample/case_save.cpp src/sample/deep.cpp
+               src/sample/orphan.cpp src/sample/orphan_ui.cpp src/sample/allocator.cpp)
 include(physics.cmake)
 '''
-PHYSICS = 'target_sources(vigilia-engine PRIVATE ${CMAKE_CURRENT_LIST_DIR}/venn/rubble.cpp)\n'
+PHYSICS = 'target_sources(vigilia-engine PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src/sample/rubble.cpp)\n'
 FILES = {
-    'venn/main.cpp': '#include "case.hpp"\n#include "mid.hpp"\n#include "rubble.hpp"\n\nint main() { return 0; }\n',
-    'venn/case.hpp': '#pragma once\n',
-    'venn/case.cpp': '#include "case.hpp"\n',
-    'venn/case_save.cpp': '#include "case.hpp"\n',
-    'venn/mid.hpp': '#include "deep.hpp"\n',
-    'venn/deep.hpp': '#pragma once\n',
-    'venn/deep.cpp': '#include "deep.hpp"\n',
-    'venn/rubble.hpp': '#pragma once\n',
-    'venn/rubble.cpp': '#include "rubble.hpp"\n',
-    'venn/orphan.hpp': '#pragma once\n',
-    'venn/orphan.cpp': '#include "orphan.hpp"\n',
-    'venn/orphan_ui.cpp': '#include "orphan.hpp"\n',
-    'venn/allocator.cpp': '// Implementa a VMA, sem cabeçalho próprio.\n',
-    'venn/loose.cpp': 'int helper() { return 1; }\n',
+    'src/sample/main.cpp': '#include "case.hpp"\n#include "mid.hpp"\n#include "rubble.hpp"\n\nint main() { return 0; }\n',
+    'src/sample/case.hpp': '#pragma once\n',
+    'src/sample/case.cpp': '#include "case.hpp"\n',
+    'src/sample/case_save.cpp': '#include "case.hpp"\n',
+    'src/sample/mid.hpp': '#include "deep.hpp"\n',
+    'src/sample/deep.hpp': '#pragma once\n',
+    'src/sample/deep.cpp': '#include "deep.hpp"\n',
+    'src/sample/rubble.hpp': '#pragma once\n',
+    'src/sample/rubble.cpp': '#include "rubble.hpp"\n',
+    'src/sample/orphan.hpp': '#pragma once\n',
+    'src/sample/orphan.cpp': '#include "orphan.hpp"\n',
+    'src/sample/orphan_ui.cpp': '#include "orphan.hpp"\n',
+    'src/sample/allocator.cpp': '// Implementa a VMA, sem cabeçalho próprio.\n',
+    'src/sample/loose.cpp': 'int helper() { return 1; }\n',
 }
 
 
@@ -53,46 +53,46 @@ class WiringTests(unittest.TestCase):
         self.wiring = diagnostics._inspect_wiring(ALL)
 
     def test_unused_module_is_listed_with_all_units(self):
-        self.assertEqual([item['path'] for item in self.wiring['unused_modules']], ['engine/venn/orphan.cpp'])
+        self.assertEqual([item['path'] for item in self.wiring['unused_modules']], ['engine/src/sample/orphan.cpp'])
         unused = self.wiring['unused_modules'][0]
-        self.assertEqual(unused['header'], 'engine/venn/orphan.hpp')
-        self.assertEqual(unused['units'], ['engine/venn/orphan.cpp', 'engine/venn/orphan_ui.cpp'])
+        self.assertEqual(unused['header'], 'engine/src/sample/orphan.hpp')
+        self.assertEqual(unused['units'], ['engine/src/sample/orphan.cpp', 'engine/src/sample/orphan_ui.cpp'])
 
     def test_module_reached_through_another_header_is_used(self):
         unused = [item['path'] for item in self.wiring['unused_modules']]
-        self.assertNotIn('engine/venn/deep.cpp', unused)
-        self.assertIn('engine/venn/deep.hpp', self.wiring['reached_headers'])
+        self.assertNotIn('engine/src/sample/deep.cpp', unused)
+        self.assertIn('engine/src/sample/deep.hpp', self.wiring['reached_headers'])
 
     def test_suffixed_unit_follows_module_header(self):
         for item in self.wiring['unused_modules']:
-            self.assertNotIn('engine/venn/case_save.cpp', item['units'])
-        self.assertIn('engine/venn/case.hpp', self.wiring['reached_headers'])
+            self.assertNotIn('engine/src/sample/case_save.cpp', item['units'])
+        self.assertIn('engine/src/sample/case.hpp', self.wiring['reached_headers'])
 
     def test_unit_without_own_header_is_reported_separately(self):
-        self.assertEqual([item['path'] for item in self.wiring['without_header']], ['engine/venn/allocator.cpp'])
-        self.assertNotIn('engine/venn/allocator.cpp', [item['path'] for item in self.wiring['unused_modules']])
+        self.assertEqual([item['path'] for item in self.wiring['without_header']], ['engine/src/sample/allocator.cpp'])
+        self.assertNotIn('engine/src/sample/allocator.cpp', [item['path'] for item in self.wiring['unused_modules']])
 
     def test_source_outside_cmake_is_reported(self):
-        self.assertEqual([item['path'] for item in self.wiring['outside_build']], ['engine/venn/loose.cpp'])
+        self.assertEqual([item['path'] for item in self.wiring['outside_build']], ['engine/src/sample/loose.cpp'])
         self.assertIsNone(self.wiring['outside_build'][0]['header'])
 
     def test_source_from_included_cmake_counts_as_built(self):
         self.assertIn('engine/physics.cmake', self.wiring['manifests'])
-        self.assertNotIn('engine/venn/rubble.cpp', [item['path'] for item in self.wiring['outside_build']])
-        self.assertNotIn('engine/venn/rubble.cpp', [item['path'] for item in self.wiring['unused_modules']])
+        self.assertNotIn('engine/src/sample/rubble.cpp', [item['path'] for item in self.wiring['outside_build']])
+        self.assertNotIn('engine/src/sample/rubble.cpp', [item['path'] for item in self.wiring['unused_modules']])
 
     def test_consumers_skip_units_of_the_module(self):
-        system = dict(roots=['engine/venn/case.cpp'], modules=['case'], data=[], build=[], tests=[])
+        system = dict(roots=['engine/src/sample/case.cpp'], modules=['case'], data=[], build=[], tests=[])
         with mock.patch.dict(diagnostics._SYSTEMS, {'fixture': system}):
             dependencies = diagnostics._system_dependencies('fixture', ALL)
-        self.assertEqual(dependencies['consumers'], ['engine/venn/main.cpp'])
+        self.assertEqual(dependencies['consumers'], ['engine/src/sample/main.cpp'])
 
     def test_unused_module_has_no_consumers_and_keeps_pending(self):
-        system = dict(roots=['engine/venn/orphan.cpp'], modules=['orphan'], data=[], build=[], tests=[])
+        system = dict(roots=['engine/src/sample/orphan.cpp'], modules=['orphan'], data=[], build=[], tests=[])
         with mock.patch.dict(diagnostics._SYSTEMS, {'fixture': system}):
             dependencies = diagnostics._system_dependencies('fixture', ALL)
         self.assertEqual(dependencies['consumers'], [])
-        self.assertEqual([item.split(' ')[0] for item in dependencies['pending']], ['engine/venn/orphan.cpp'])
+        self.assertEqual([item.split(' ')[0] for item in dependencies['pending']], ['engine/src/sample/orphan.cpp'])
 
 
 class SystemContextTests(unittest.TestCase):
@@ -150,17 +150,12 @@ class AtlasLimitTests(unittest.TestCase):
     # Um número divergente entre C++, shader e Python gera textura errada sem erro; lê-se cada fonte.
     def test_layer_limit_agrees_across_cpp_shader_and_python(self):
         engine = diagnostics.ENGINE
-        scene_hpp = (engine / 'venn' / 'scene.hpp').read_text(encoding='utf-8')
-        finishes_cpp = (engine / 'venn' / 'finishes.cpp').read_text(encoding='utf-8')
-        light = (engine / 'venn' / 'light.slang').read_text(encoding='utf-8')
-        cpp = int(re.search(r'constexpr uint32_t atlasLayerLimit = (\d+);', scene_hpp).group(1))
-        finishes = int(re.search(r'\blayerLimit = (\d+)[;,]', finishes_cpp).group(1))
-        shader_pages = int(re.search(r'int4 pages\[(\d+)\];', light).group(1))
+        atlas = (engine / 'src/world/atlas.hpp').read_text(encoding='utf-8')
+        light = (engine / 'shaders/light.slang').read_text(encoding='utf-8')
+        cpp = int(re.search(r'constexpr uint32_t atlasLayerLimit = (\d+);', atlas).group(1))
         shader_layers = int(re.search(r'static const int atlasLayers = (\d+)', light).group(1))
         self.assertEqual(cpp, unity_finishes.ATLAS_LAYER_LIMIT)
-        self.assertEqual(finishes, cpp)
         self.assertEqual(shader_layers, cpp)
-        self.assertEqual(shader_pages * 4, cpp)
 
 
 if __name__ == '__main__':

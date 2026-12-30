@@ -5,10 +5,11 @@ import math
 import os
 from pathlib import Path
 import re
-from tempfile import NamedTemporaryFile
+from host import DAYLIGHT
 
-import case_pickup
+import vehicle
 import cast
+import casts
 import construction
 import editing
 import house
@@ -21,8 +22,7 @@ from structure import Invalid, bounds
 
 ENGINE_DIR = Path(__file__).resolve().parents[1]
 BUILD_DIR = ENGINE_DIR / 'build'
-VIG_ID = 'vig-001'
-LIBRARY = BUILD_DIR / 'libdaylight.so'
+LIBRARY = BUILD_DIR / DAYLIGHT
 
 
 def package_root():
@@ -46,14 +46,6 @@ CLOCK_RE = re.compile(r'^(\d{2}):(\d{2})$')
 RULE_RE = re.compile(r'[^/\s](?:[^/]*[^/\s])?/regra/[^/\s](?:[^/]*[^/\s])?')
 PLAYER_RADIUS = .25
 
-# Regras por elenco: hospedeiro (chave de morador em when) e catálogo de provas do C++.
-# Elenco vazio não tem hospedeiro nem catálogo; um elenco novo entra aqui.
-CAST_RULES = {
-    '': dict(host=None, catalog=None),
-    'venn': dict(host='daren', catalog=dict(header=ENGINE_DIR / 'venn' / 'case.hpp', enum='Evidence',
-                                            titles='evidenceTitles', notes='evidenceNotes')),
-}
-
 TOP_KEYS = (
     'formato', 'id', 'rotulo', 'titulo', 'contrato', 'relogio', 'local',
     'elenco', 'abertura', 'kit', 'deposito', 'disjuntor', 'vigilia', 'vestigios',
@@ -61,7 +53,7 @@ TOP_KEYS = (
 CONTRACT_KEYS = ('contratante', 'cliente', 'endereco', 'pedido', 'valor', 'desconto_dano')
 PLAN_PLACE_KEYS = ('planta',)
 DISTRICT_PLACE_KEYS = ('bairro', 'casa', 'revisao')
-OPENING_KEYS = ('olho', 'frente', 'cabine', 'degrau', 'aviso')
+DISTRICT_PLACE_OPTIONAL = ('area', 'casas')
 KIT_KEYS = ('socorro',)
 DEPOSIT_KEYS = ('posicao', 'alcance', 'cartuchos', 'socorro', 'cameras', 'sensores', 'armadilhas', 'aviso')
 TRACE_KEYS = ('id', 'titulo', 'nota', 'posicao', 'alcance')
@@ -71,6 +63,10 @@ CREATURE_MEMORY_KEYS = ('sentido', 'posicao')
 CREATURE_ADAPT_KEYS = ('agente', 'fator')
 CREATURE_TERRITORY_KEYS = ('centro', 'raio')
 
+# Corpo em pé na chegada: do degrau acima do piso ao alto da cabeça, medido a partir do olho.
+ARRIVAL_EYE, ARRIVAL_STEP, ARRIVAL_HEAD = 1.48, .17, .12
+# Quanto o piso da chegada pode ficar abaixo do relevo antes de contar como enterrado.
+ARRIVAL_BURIED = .3
 DEFAULT_CLOCK = 73800
 DEFAULT_DISCOUNT = 10
 DEFAULT_TRACE_REACH = 1.6
@@ -261,6 +257,170 @@ def _building_bounds(doc, casa, *, world=True):
     return limits
 
 
+def primary(doc):
+    """Casa primária do pacote do mundo: a primeira jogável com a planta do projeto, senão a primeira."""
+    rows = [row for row in doc.data['buildings'] if row.get('classification') == 'playable']
+    plan = project.PLAN.resolve()
+    for row in rows:
+        if (doc.path.parent / row['plan']).resolve() == plan:
+            return row['id']
+    return rows[0]['id'] if rows else None
+
+
+def houses_of(place):
+    """Casas de um local de bairro: a da ocorrência, se houver, e as outras que ela liga."""
+    return [house for house in (place.get('casa'), *place.get('casas', ())) if house is not None]
+
+
+def check_world(place, owner):
+    """Num projeto com mundo, nenhuma ocorrência acontece fora dele: não há uma fase por caso."""
+    world = project.world_path()
+    if world is None:
+        return
+    if 'planta' in place or _resolve_scene_path(place['bairro']) != world:
+        raise Invalid(owner, 'local.planta' if 'planta' in place else 'local.bairro',
+                      'esta ocorrência está fora do mundo do projeto',
+                      f'Use "local": {{"bairro": "{_relative_to_scene(world)}", "casa": ..., "revisao": ""}} '
+                      'com posições de mundo.')
+
+
+def _check_links(manifest, doc, owner):
+    """Casas e área citadas precisam existir no lugar."""
+    place = manifest['local']
+    for house in houses_of(place):
+        _playable_building(doc, house, owner)
+    if area := place.get('area'):
+        import neighborhood
+        x0, z0, x1, z1 = neighborhood.ground(doc)
+        if not (x0 <= area[0] and z0 <= area[1] and area[2] <= x1 and area[3] <= z1):
+            raise Invalid(owner, 'local.area', 'a área de interesse sai do terreno',
+                          f'Use um retângulo dentro de X [{x0:g}, {x1:g}] e Z [{z0:g}, {z1:g}].')
+
+
+def _park_point(spot, local):
+    a = math.radians(spot['graus'])
+    x, y, z = local
+    return _shift_point(spot['posicao'], (x*math.cos(a)-z*math.sin(a), y, x*math.sin(a)+z*math.cos(a)))
+
+
+def _check_parking(opening, doc, owner, terrain_bounds, solids):
+    """As quatro rodas precisam de apoio; teste de eixos separadores para a vaga girada."""
+    spot = opening['estacionamento']
+    field = 'abertura.estacionamento'
+    truck = vehicle.load()
+    a = math.radians(spot['graus'])
+    c, s = math.cos(a), math.sin(a)
+    cx, cz = truck.center
+    x, y, z = _park_point(spot, (cx, 0, cz))
+    hx, hz = truck.half
+    rx, rz = abs(c)*hx + abs(s)*hz, abs(s)*hx + abs(c)*hz
+    x0, z0, x1, z1 = terrain_bounds
+    if not (x0 <= x-rx and x+rx <= x1 and z0 <= z-rz and z+rz <= z1):
+        raise Invalid(owner, field, 'parte do veículo sairia do mapa', 'Mova a vaga para dentro do terreno.')
+    world = doc.data.get('world')
+    heights = [0.]
+    if world and world['enabled']:
+        import terrain_ops
+        wheels = [_park_point(spot, p) for p in truck.driving['wheels']]
+        samples = terrain_ops.sample_many(world, [(px, pz) for px, _, pz in wheels])
+        heights = [surface.height for surface in samples.values() if surface is not None]
+        if len(heights) != 4:
+            raise Invalid(owner, field, 'roda sem apoio', 'Escolha uma vaga sobre o terreno.')
+    if max(abs(h-y) for h in heights) > max(ARRIVAL_BURIED, truck.driving['suspension']):
+        raise Invalid(owner, field, 'altura ou inclinação incompatível com as rodas', 'Ajuste Y ou escolha piso mais plano.')
+
+    def overlap(px, pz, w, d):
+        dx, dz = px-x, pz-z
+        return (abs(dx) < rx+w and abs(dz) < rz+d and
+                abs(c*dx+s*dz) < hx + abs(c)*w + abs(s)*d and
+                abs(c*dz-s*dx) < hz + abs(s)*w + abs(c)*d)
+
+    def blocked(box, ox=0., oz=0.):
+        (px, py, pz), (w, h, d) = box['center'], box['size']
+        return (box.get('solid') and py-h/2 < y+truck.top and py+h/2 > y+max(truck.base, ARRIVAL_STEP)
+                and overlap(px+ox, pz+oz, w/2, d/2))
+
+    occupied = any(blocked(box) for box in solids)
+    for key, building in doc.buildings.items():
+        fields = building.entities[key].components
+        if occupied or fields['classification'] != 'playable':
+            continue
+        (left, right), _, (back, front) = _building_bounds(doc, key)
+        if not (x-rx-1 <= right and x+rx+1 >= left and z-rz-1 <= front and z+rz+1 >= back):
+            continue
+        ox, _, oz = fields['position']
+        occupied = any(blocked(box, ox, oz) for box in construction.plan(doc, key, []).boxes)
+    if not opening['cabine']:
+        px, _, pz = opening['olho']
+        occupied |= overlap(px, pz, PLAYER_RADIUS, PLAYER_RADIUS)
+    if occupied:
+        raise Invalid(owner, field, 'vaga ocupada', 'Afaste o veículo de construções, objetos e do jogador a pé.')
+
+
+def check_arrival(manifest, doc, owner):
+    """Ponto de chegada seguro no mundo: no terreno, acima do chão e fora de paredes e da picape."""
+    opening = manifest['abertura']
+    cab = opening['cabine']
+    field = 'abertura.degrau' if cab else 'abertura.olho'
+    if cab:
+        x, feet, z = opening['degrau']
+    else:
+        x, eye, z = opening['olho']
+        feet = eye - ARRIVAL_EYE
+        home = primary(doc)  # A picape do pacote único fica diante da casa primária.
+        if home is not None and 'estacionamento' not in opening:
+            _require_free_start(opening['olho'], doc.buildings[home].entities[home].components['position'], owner)
+    import neighborhood
+    x0, z0, x1, z1 = neighborhood.ground(doc)
+    if not (x0 <= x <= x1 and z0 <= z <= z1):
+        raise Invalid(owner, field, 'o ponto de chegada está fora do terreno', 'Escolha um ponto dentro do mundo.')
+    world, ground = doc.data.get('world'), 0.  # Sem relevo, o chão do bairro fica no nível da rua.
+    if world is not None and world['enabled']:
+        import terrain_ops
+        if (surface := terrain_ops.sample(world, x, z)) is not None:
+            ground = surface.height
+    if feet < ground - ARRIVAL_BURIED:
+        raise Invalid(owner, field, 'o ponto de chegada está abaixo do chão',
+                      f'O chão ali está em Y = {ground:.2f}; suba o ponto.')
+    low, high = feet + ARRIVAL_STEP, feet + ARRIVAL_EYE + ARRIVAL_HEAD
+
+    def blocks(box, dx=0., dz=0.):
+        (cx, cy, cz), (w, h, d) = box['center'], box['size']
+        return (abs(x - cx - dx) < w/2 + PLAYER_RADIUS and abs(z - cz - dz) < d/2 + PLAYER_RADIUS
+                and cy - h/2 < high and cy + h/2 > low)
+
+    solids = neighborhood.volumes(doc)
+    if 'estacionamento' in opening:
+        _check_parking(opening, doc, owner, (x0, z0, x1, z1), solids)
+    solid = any(blocks(box) for box in solids if box.get('solid'))
+    for house, building in doc.buildings.items():
+        if solid:
+            break
+        fields = building.entities[house].components
+        if fields['classification'] != 'playable':
+            continue
+        hx, _, hz = fields['position']
+        left, _, back = (lo for lo, _ in _building_bounds(doc, house))
+        right, _, front = (hi for _, hi in _building_bounds(doc, house))
+        if not (left - 1 <= x <= right + 1 and back - 1 <= z <= front + 1):
+            continue
+        solid = any(blocks(box, hx, hz) for box in construction.plan(doc, house, []).boxes
+                    if box.get('solid') and 'motion' not in box)
+    if solid:
+        raise Invalid(owner, field, 'o ponto de chegada fica dentro de um volume sólido',
+                      'Escolha um ponto livre, ao lado de paredes, móveis e construções.')
+
+
+def check_place(manifest, doc, owner):
+    """Vínculos de um manifesto válido com o bairro `doc`, e a chegada segura quando ele é o mundo."""
+    check_world(manifest['local'], owner)
+    _check_links(manifest, doc, owner)
+    _check_player_place(manifest, doc, owner)
+    _check_rules_place(manifest, doc, owner)
+    if project.world_path() is not None:
+        check_arrival(manifest, doc, owner)
+
+
 def _district(path, owner, field):
     path = _resolve_scene_path(path)
     if not path.is_file():
@@ -284,6 +444,8 @@ def points(manifest):
     yield '/abertura/olho', 'O ponto inicial', opening['olho']
     if opening['degrau'] is not None:
         yield '/abertura/degrau', 'O ponto ao descer da cabine', opening['degrau']
+    if 'estacionamento' in opening:
+        yield '/abertura/estacionamento/posicao', 'A vaga do veículo', opening['estacionamento']['posicao']
     if manifest['deposito'] is not None:
         yield '/deposito/posicao', 'O depósito', manifest['deposito']['posicao']
     if manifest['disjuntor'] is not None:
@@ -312,6 +474,9 @@ def position_notices(manifest, doc=None):
         elif target == '/disjuntor' and casa in doc.buildings and not all(
                 lo-1e-6 <= value <= hi+1e-6 for value, (lo, hi) in zip(point, _building_bounds(doc, casa))):
             text, fix = f'{label} está fora do prédio.', 'Arraste-o para dentro da casa.'
+        elif (area := place.get('area')) and target.startswith(('/vestigios/', '/vigilia/')) \
+                and not (area[0] <= point[0] <= area[2] and area[1] <= point[2] <= area[3]):
+            text, fix = f'{label} está fora da área de interesse.', 'Aumente a área ou traga o ponto para dentro.'
         else:
             continue
         notices.append(dict(level='notice', target=target, text=text, fix=fix))
@@ -320,7 +485,7 @@ def position_notices(manifest, doc=None):
 
 def _require_free_start(eye, offset, owner):
     """Quem começa a pé não pode nascer dentro da picape, que fica estacionada diante da casa."""
-    x, z, half_x, half_z, *_ = case_pickup.BODY
+    x, z, half_x, half_z, *_ = vehicle.body(vehicle.load())
     if abs(eye[0]-offset[0]-x) < half_x+PLAYER_RADIUS and abs(eye[2]-offset[2]-z) < half_z+PLAYER_RADIUS:
         raise Invalid(owner, 'abertura.olho', 'o jogador começaria preso dentro da picape',
                       f'Afaste o ponto inicial: a picape ocupa X [{x-half_x:.2f}, {x+half_x:.2f}] e '
@@ -451,6 +616,28 @@ def _items(value, owner, field):
     return value
 
 
+def _check_area(value, owner):
+    """Retângulo [x0, z0, x1, z1] de mundo."""
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        raise Invalid(owner, 'local.area', 'área inválida', 'Informe [x0, z0, x1, z1] em coordenadas de mundo.')
+    x0, z0, x1, z1 = (_require_number(item, owner, 'local.area') for item in value)
+    if not (x0 < x1 and z0 < z1):
+        raise Invalid(owner, 'local.area', 'área vazia ou invertida', 'Use x0 < x1 e z0 < z1.')
+    return [x0, z0, x1, z1]
+
+
+def _check_houses(value, casa, owner):
+    """Outras casas ligadas à ocorrência, sem repetir nem citar a dela."""
+    if not isinstance(value, list) or not value:
+        raise Invalid(owner, 'local.casas', 'lista de casas inválida',
+                      'Liste os ids das outras casas ou apague a chave "casas".')
+    for index, house in enumerate(value):
+        _require_text(house, owner, f'local.casas[{index}]')
+        if house == casa or house in value[:index]:
+            raise Invalid(owner, f'local.casas[{index}]', f'casa repetida: "{house}"', 'Cite cada casa uma vez.')
+    return list(value)
+
+
 def validate(data, *, expected_id=None):
     """Valida um manifesto no formato 1 e devolve uma cópia com frente normalizada."""
     if not isinstance(data, dict):
@@ -488,32 +675,50 @@ def validate(data, *, expected_id=None):
                       'Use {"planta": "..."} ou {"bairro": "...", "casa": "..." ou null, "revisao": "..."}.')
     if set(raw_place) == set(PLAN_PLACE_KEYS):
         place = {'planta': _check_relative_path(raw_place['planta'], owner, 'local.planta')}
-    elif set(raw_place) == set(DISTRICT_PLACE_KEYS):
+    elif set(DISTRICT_PLACE_KEYS) <= set(raw_place) <= {*DISTRICT_PLACE_KEYS, *DISTRICT_PLACE_OPTIONAL}:
         casa = raw_place['casa']
         place = {
             'bairro': _check_relative_path(raw_place['bairro'], owner, 'local.bairro'),
             'casa': None if casa is None else _require_text(casa, owner, 'local.casa'),
             'revisao': _require_text(raw_place['revisao'], owner, 'local.revisao', nonempty=False),
         }
+        if 'area' in raw_place:
+            place['area'] = _check_area(raw_place['area'], owner)
+        if 'casas' in raw_place:
+            place['casas'] = _check_houses(raw_place['casas'], place['casa'], owner)
     else:
         raise Invalid(owner, 'local', 'campos do local inválidos',
-                      'Use exclusivamente {"planta"} ou {"bairro", "casa", "revisao"}.')
+                      'Use exclusivamente {"planta"} ou {"bairro", "casa", "revisao"} com "area" e "casas" opcionais.')
 
     cast = data['elenco']
-    if cast not in ('venn', ''):
-        raise Invalid(owner, 'elenco', f'elenco inválido: {cast!r}', 'Use "venn" ou "".')
+    rules = casts.load()
+    if not isinstance(cast, str) or cast and cast not in rules:
+        options = ', '.join(json.dumps(name, ensure_ascii=False) for name in ('', *rules))
+        raise Invalid(owner, 'elenco', f'elenco inválido: {cast!r}', f'Use um destes, de elencos.json: {options}.')
 
     raw_open = _require_keys(data['abertura'], owner, 'abertura',
-                             ('olho', 'frente', 'cabine', 'aviso'), optional=('degrau',))
+                             ('olho', 'frente', 'cabine', 'aviso'), optional=('degrau', 'estacionamento'))
     eye = _require_vec3(raw_open['olho'], owner, 'abertura.olho')
     forward = _require_vec3(raw_open['frente'], owner, 'abertura.frente', normalize=True)
     cab = raw_open['cabine']
     if type(cab) is not bool:
         raise Invalid(owner, 'abertura.cabine', 'booleano inválido', 'Use true ou false.')
-    if cab and cast != 'venn':
-        raise Invalid(owner, 'abertura.cabine', 'cabine exige elenco "venn"',
-                      'Use "cabine": false para ocorrências sem elenco.')
+    if cab and not (cast and rules[cast]['cabine']):
+        raise Invalid(owner, 'abertura.cabine', 'o elenco desta ocorrência não começa na cabine',
+                      'Use "cabine": false ou escolha um elenco com cabine.')
     raw_step = raw_open.get('degrau')
+    parking = None
+    if 'estacionamento' in raw_open:
+        key = 'abertura.estacionamento'
+        raw = _require_keys(raw_open['estacionamento'], owner, key, ('posicao', 'graus'))
+        parking = dict(posicao=_require_vec3(raw['posicao'], owner, key+'.posicao'),
+                       graus=_require_number(raw['graus'], owner, key+'.graus') % 360)
+        truck = vehicle.load()
+        if not truck or not truck.driving or 'bairro' not in place or project.world_path() is None:
+            raise Invalid(owner, key, 'vaga sem mundo ou veículo dirigível', 'Configure mundo e veículo no projeto.')
+        if cab:
+            eye = _park_point(parking, truck.driving['eye'])
+            raw_step = _park_point(parking, truck.driving['exit'])
     if cab:
         if raw_step is None:
             raise Invalid(owner, 'abertura.degrau', 'degrau obrigatório quando cabine é true',
@@ -600,6 +805,7 @@ def validate(data, *, expected_id=None):
             'cabine': cab,
             'degrau': step,
             'aviso': opening_notice,
+            **({'estacionamento': parking} if parking else {}),
         },
         'kit': kit,
         'deposito': deposit,
@@ -615,16 +821,7 @@ def validate(data, *, expected_id=None):
 def _save_manifest(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
-    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as file:
-        try:
-            file.write(text)
-            file.flush()
-            if path.exists():
-                os.fchmod(file.fileno(), path.stat().st_mode & 0o777)
-            os.fsync(file.fileno())
-            os.replace(file.name, path)
-        finally:
-            Path(file.name).unlink(missing_ok=True)
+    editing._replace(path, text)
 
 
 def load_file(path, *, expected_id=None):
@@ -647,14 +844,17 @@ def load(identifier):
     return load_file(path, expected_id=occ_id)
 
 
-def resolve(identifier, manifest=None):
+def resolve(identifier, manifest=None, *, doc=None):
     """Resolve caminhos e referencial de uma ocorrência gravada ou do rascunho em `manifest`.
 
-    `is_legacy` diz só que o local é a planta principal; `casa` None num bairro é a área inteira."""
+    `is_legacy` diz só que o local é a planta principal; `casa` None num bairro é a área inteira.
+    No mundo (`world`), o pacote é o principal do projeto, o mesmo para todas. `doc` evita remontá-lo."""
     manifest = load(identifier) if manifest is None else validate(manifest, expected_id=_check_id(identifier))
     occ_id = manifest['id']
     manifest_path = _manifest_path(occ_id).resolve()
     place = manifest['local']
+    check_world(place, f'occurrence/{occ_id}')
+    world = project.world_path() is not None
     if 'planta' in place:
         plan_path = _resolve_scene_path(place['planta'])
         return {
@@ -662,6 +862,7 @@ def resolve(identifier, manifest=None):
             'manifest': manifest,
             'manifest_path': manifest_path,
             'is_legacy': True,
+            'world': False,
             'district_path': None,
             'casa': None,
             'plan_path': plan_path,
@@ -673,16 +874,19 @@ def resolve(identifier, manifest=None):
             'offset': (0.0, 0.0, 0.0),
         }
 
-    doc = _district(place['bairro'], f'occurrence/{occ_id}', 'local.bairro')
+    if doc is None:
+        doc = _district(place['bairro'], f'occurrence/{occ_id}', 'local.bairro')
+    _check_links(manifest, doc, f'occurrence/{occ_id}')
     _check_player_place(manifest, doc, f'occurrence/{occ_id}')
     casa = place['casa']
     plan_path, offset = _site(doc, casa, f'occurrence/{occ_id}')
-    package_dir = (package_root() / occ_id).resolve()
+    package_dir = project.BUILD if world else (package_root() / occ_id).resolve()
     return {
         'id': occ_id,
         'manifest': manifest,
         'manifest_path': manifest_path,
         'is_legacy': False,
+        'world': world,
         'district_path': doc.path,
         'casa': casa,
         'plan_path': plan_path,
@@ -699,12 +903,16 @@ def list_occurrences():
     items = []
     if not project.OCCURRENCES.is_dir():
         return items
+    doc = current = None
+    if project.world_path() is not None:
+        import pack
+        doc, current = editing.Document(project.WORLD, neighborhood=True), pack.world_current()
     for path in sorted(project.OCCURRENCES.glob('*.json')):
         occ_id = path.stem
-        resolved = resolve(occ_id)
+        resolved = resolve(occ_id, doc=doc)
         manifest = resolved['manifest']
         place = manifest['local']
-        prepared = all(p.is_file() for p in (resolved['package'], resolved['index'], resolved['studio'], resolved['structure']))
+        prepared = _prepared(resolved, current)
         items.append({
             'id': manifest['id'],
             'rotulo': manifest['rotulo'],
@@ -713,6 +921,8 @@ def list_occurrences():
             'casa': place.get('casa'),
             'planta': place.get('planta'),
             'bairro': place.get('bairro'),
+            'casas': place.get('casas', []),
+            'area': place.get('area'),
             'revisao': place.get('revisao'),
             'vestigios': len(manifest['vestigios']),
             'preparada': prepared,
@@ -730,24 +940,50 @@ def show(identifier):
         'indice': str(resolved['index']),
         'studio': str(resolved['studio']),
         'estrutura': str(resolved['structure']),
-        'preparada': all(p.is_file() for p in (resolved['package'], resolved['index'], resolved['studio'], resolved['structure'])),
+        'preparada': _prepared(resolved),
     }
     return result
 
 
+def _prepared(resolved, current=None):
+    """Os artefatos existem e, no mundo, correspondem a ele como está no disco."""
+    if not all(resolved[key].is_file() for key in ('package', 'index', 'studio', 'structure')):
+        return False
+    if not resolved['world']:
+        return True
+    if current is None:
+        import pack
+        current = pack.world_current()
+    return current
+
+
 def _base_defaults():
-    """Abertura da VIG-001, quando o projeto a tem: vale para outra ocorrência na mesma planta."""
-    if not _manifest_path(VIG_ID).is_file():
+    """Só herda coordenadas locais da planta principal."""
+    identifier = project.initial_occurrence()
+    if identifier is None or not _manifest_path(_check_id(identifier)).is_file():
         return None
-    base = load(VIG_ID)
+    base = load(identifier)
+    place, offset = base['local'], (0., 0., 0.)
+    if 'planta' in place:
+        plan_path = _resolve_scene_path(place['planta'])
+    elif place['casa'] is not None:
+        doc = _district(place['bairro'], f'occurrence/{identifier}', 'local.bairro')
+        plan_path, offset = _site(doc, place['casa'], f'occurrence/{identifier}')
+    else:
+        return None
+    if plan_path != project.PLAN.resolve():
+        return None
+
+    def local(point):
+        return [value - shift for value, shift in zip(point, offset)]
+
     opening = base['abertura']
-    # A ocorrência criada começa a pé: ao lado da picape, não no banco dela.
-    x, _, z = opening['degrau']
+    x, _, z = local(opening['degrau'] if opening['cabine'] else opening['olho'])
     return {
-        'olho': [x, opening['olho'][1], z],
-        'frente': list(base['abertura']['frente']),
-        'disjuntor': None if base['disjuntor'] is None else list(base['disjuntor']),
-        'vigilia': [list(p) for p in base['vigilia']],
+        'olho': [x, local(opening['olho'])[1], z],
+        'frente': list(opening['frente']),
+        'disjuntor': None if base['disjuntor'] is None else local(base['disjuntor']),
+        'vigilia': [local(p) for p in base['vigilia']],
     }
 
 
@@ -775,6 +1011,8 @@ def create(
     rotulo=None,
     regras=(),
     district=None,
+    casas=(),
+    area=None,
 ):
     occ_id = _check_id(identifier)
     owner = f'occurrence/{occ_id}'
@@ -791,6 +1029,9 @@ def create(
         if casa not in (None, 'A'):
             raise Invalid(owner, 'casa', f'este projeto não tem bairro; casa "{casa}" não existe',
                           'Omita --casa ou informe --district.')
+        if casas or area is not None:
+            raise Invalid(owner, 'local', 'este projeto não tem bairro: não há outras casas nem área',
+                          'Omita --casa-extra e --area.')
         plan_path, offset = project.PLAN.resolve(), (0.0, 0.0, 0.0)
         doc = editing.Document(plan_path)
         local = {'planta': _relative_to_scene(plan_path)}
@@ -798,6 +1039,12 @@ def create(
         doc = _district(project.DISTRICT if district is None else district, owner, 'district')
         plan_path, offset = _site(doc, casa, owner)
         local = {'bairro': _relative_to_scene(doc.path), 'casa': casa, 'revisao': ''}
+        if casas:
+            local['casas'] = list(casas)
+        if area is not None:
+            local['area'] = list(area)
+        check_world(local, owner)
+    world = project.world_path() is not None
     defaults = _base_defaults() if plan_path == project.PLAN.resolve() else None
 
     if olho is not None:
@@ -807,7 +1054,7 @@ def create(
     else:
         raise Invalid(owner, 'abertura.olho', 'posição inicial obrigatória neste lugar',
                       'Informe --olho x,y,z.')
-    if plan_path is not None:
+    if plan_path is not None and not world:
         _require_free_start(eye, offset, owner)
 
     if frente is not None:
@@ -876,7 +1123,10 @@ def create(
         **({'regras': list(regras)} if regras else {}),
     }
     validated = validate(manifest, expected_id=occ_id)
-    _check_rules_place(validated, doc, owner)
+    if world:
+        check_place(validated, doc, owner)
+    else:
+        _check_rules_place(validated, doc, owner)
     if path.exists():
         raise Invalid(owner, 'id', f'ocorrência "{occ_id}" já existe', 'Escolha outro ID.')
     data, rules, created = occurrence_rules.complete(validated, doc)
@@ -888,15 +1138,53 @@ def create(
     return validated
 
 
+def _prepare_world(manifest, district):
+    """Prepara o pacote único do mundo e grava a revisão efetiva do caso; nada é montado por ocorrência."""
+    occ_id = manifest['id']
+    owner = f'occurrence/{occ_id}'
+    check_world(manifest['local'], owner)
+    if district is not None and _resolve_scene_path(district) != project.world_path():
+        raise Invalid(owner, 'district', 'este projeto tem um mundo único', 'Omita --district.')
+    doc = editing.Document(project.WORLD, neighborhood=True)
+    check_place(manifest, doc, owner)
+    waiting = occurrence_rules.notice(manifest, doc)
+    if waiting:
+        raise Invalid(owner, 'regras', 'faltam regras desta ocorrência', waiting)
+
+    import campaign
+    import pack
+    pack.ensure()
+    revision = campaign.revision(doc, manifest)
+    manifest_path = _manifest_path(occ_id)
+    if manifest['local']['revisao'] != revision:
+        manifest['local']['revisao'] = revision
+        _save_manifest(manifest_path, validate(manifest, expected_id=occ_id))
+    package = main_package()
+    return {
+        'id': occ_id,
+        'casa': manifest['local']['casa'],
+        'revisao': revision,
+        'pacote': str(package),
+        'indice': str(package.with_suffix('.edit.json')),
+        'studio': str(package.with_suffix('.studio')),
+        'estrutura': str(package.with_suffix('.estrutura')),
+        'relatorio': str(project.BUILD / 'dev' / 'bake-report.json'),
+        'campanha': str(campaign.path()),
+        'manifesto': str(manifest_path.resolve()),
+    }
+
+
 def prepare(identifier, *, district=None):
     """Prepara o bairro da ocorrência em <projeto>/.umbra/ocorrencias/<id>/ e grava revisao.
 
-    A casa da ocorrência, se houver, é a primária do pacote."""
+    A casa da ocorrência, se houver, é a primária do pacote. Num projeto com mundo, prepara o pacote único."""
     occ_id = _check_id(identifier)
     owner = f'occurrence/{occ_id}'
     manifest_path = _manifest_path(occ_id)
     manifest = load(occ_id)
     place = manifest['local']
+    if project.world_path() is not None:
+        return _prepare_world(manifest, district)
     if 'planta' in place:
         raise Invalid(owner, 'local', 'esta ocorrência usa a planta principal',
                       'Use ./engine/run project build para preparar o pacote principal.')

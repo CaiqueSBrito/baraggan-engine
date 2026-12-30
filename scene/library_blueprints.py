@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import blueprint
+import project
 
 FOLDER = Path(__file__).resolve().parents[1] / 'blueprints'
 SETS = 'conjuntos.json'
@@ -135,6 +136,7 @@ def all_ready():
 def sets():
     """Conjuntos de prontos que entram de uma vez, um por regra: [{id: '@nome', titulo, descricao, prontos}]."""
     result = []
+    overrides = blueprint._object(project.set_overrides(), 'conjuntos.json')
     for name, entry in json.loads((FOLDER / SETS).read_text(encoding='utf-8')).items():
         where = f'Conjunto {name}'
         blueprint._shape(entry, where, ('titulo', 'descricao', 'prontos'), ('valores', 'dados'))
@@ -145,6 +147,8 @@ def sets():
             if ready['dono'] != 'regra' or ready['refs']:
                 raise ValueError(f'{where}: {identifier} precisa de um objeto da cena e não entra num conjunto')
         chosen = entry.get('valores', {})
+        for identifier, values in blueprint._object(overrides.get(name, {}), where).items():
+            chosen.setdefault(identifier, {}).update(blueprint._object(values, f'{where}.{identifier}'))
         for identifier, values in chosen.items():
             if identifier not in entry['prontos']:
                 raise ValueError(f'{where}.valores: {identifier} não está no conjunto')

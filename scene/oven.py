@@ -7,11 +7,25 @@ import os
 import threading
 
 import guide
+import host
+
+
+def limit_workers():
+    """Só no filho de preparo, antes de carregar a biblioteca de luz. Reserve 4 GiB e um núcleo para a janela."""
+    available, _ = host.memory()
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1
+    workers = max(1, min(cpus - 1, (available >> 30) - 4))
+    for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
+        current = os.environ.get(name, '').split(',')[0].strip()
+        if not current.isdecimal() or not 0 < int(current) <= workers:
+            os.environ[name] = str(workers)
 
 
 def _work(channel, make, arguments):
-    os.nice(5)  # A janela vem primeiro.
+    if hasattr(os, 'nice'):
+        os.nice(5)  # A janela vem primeiro.
     try:
+        limit_workers()
         make(*arguments, lambda stage, share: channel.send((stage, share)))
         channel.send(None)
     except BaseException as error:

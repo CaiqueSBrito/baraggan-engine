@@ -1,3 +1,14 @@
+Poly Haven, CC0 1.0: terra, areia e cascalho (cor, normal OpenGL, rugosidade, oclusão e altura, 2K).
+Mapas de altura dos dois rebocos: Displacement 2K das mesmas fontes abaixo.
+https://polyhaven.com/a/brown_mud_02 — Rob Tuytel
+https://polyhaven.com/a/gravelly_sand — Dario Barresi
+https://polyhaven.com/a/sandy_gravel — Charlotte Baglioni
+Poly Haven: rough_plaster_03 e plastered_wall_04 (Rob Tuytel)
+Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+Fontes: https://polyhaven.com/a/rough_plaster_03 e https://polyhaven.com/a/plastered_wall_04
+Poly Haven: kloofendal_48d_partly_cloudy_puresky (Greg Zaal e Jarod Guest), hemisfério superior RGB linear do HDR 2K
+Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+Fonte: https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky
 Poly Haven: old_wooden_floor_03 (Jenelle van Heerden, processamento; Charlotte Baglioni, escaneamento)
 Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
 Fonte: https://polyhaven.com/a/old_wooden_floor_03
@@ -24,3 +35,10 @@ Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
 Fonte: https://polyhaven.com/a/brown_mud_dry
 Modificações (2026-12-25): já em 1024 px, sem reamostragem; JPEG q92 para cor, rugosidade e oclusão; normal em PNG; assoalho girado 90° para as tábuas correrem em U, com a normal transformada na mesma rotação.
 Modificações (2026-12-25), paralelepipedo, asfalto-gasto e terra-batida: já em 1024 px, sem reamostragem; JPEG q92 para cor, rugosidade e oclusão; normal em PNG com G invertido, como reboco e trama; oclusão do paralelepipedo é o canal R do arm (a Poly Haven não traz AO separado).
+
+Poly Haven — pavimentação, guias, lajes e muros (2K)
+Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+https://polyhaven.com/a/asphalt_02 — Rob Tuytel (3,00 × 3,00 m)
+https://polyhaven.com/a/cobblestone_floor_03 — Rob Tuytel (2,40 × 2,40 m)
+https://polyhaven.com/a/concrete_floor_worn_02 — Dimitrios Savva (2,00 × 2,00 m)
+Modificações: apenas nomes de arquivo. Originais 2048 × 2048, sem reamostragem, rotação ou inversão de canais: Diffuse → cor.jpg, nor_gl (OpenGL) → normal.png, Rough → rugosidade.jpg, AO → oclusao.jpg, Displacement → altura.png.

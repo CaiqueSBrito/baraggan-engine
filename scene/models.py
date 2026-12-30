@@ -1,6 +1,8 @@
 """Pacote VG10 de geometria local para os modelos instanciados pela autoria."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from functools import lru_cache
+import inspect
 import struct
 
 import numpy as np
@@ -8,6 +10,8 @@ import numpy as np
 import bake
 import library
 import project
+from stage_store import StageStore
+from structure import Invalid
 
 
 _HEADER = struct.Struct('<4I')
@@ -33,8 +37,19 @@ class _Model:
     materials: tuple[_Material, ...]
 
 
-@lru_cache(maxsize=128)
-def _prepare(file, signature):
+def _thumbnail(pixels, attr):
+    # Uma cor constante sobrevive à média em luz linear sem mudar um único canal.
+    rgba = pixels.view('<u4')
+    if np.all(rgba == rgba[0, 0, 0]):
+        return pixels[::4, ::4].copy()
+    return bake.thumbnail(pixels, attr)
+
+
+def _material(base, normal, aux, blend):
+    return _Material(bake.digest(base, normal, aux, blend), base, normal, aux, blend)
+
+
+def _build(file, signature):
     glb = bake.Glb(file)
     if tuple(glb.signature) != signature:
         raise ValueError(f'{file}: GLB mudou durante a leitura do modelo')
@@ -58,11 +73,10 @@ def _prepare(file, signature):
             if not mesh.indices.size:
                 continue
             if material is None:
-                base = bake.thumbnail(layer.base, 'base')
-                normal = bake.thumbnail(layer.normal, 'normal')
-                aux = None if layer.aux is None else bake.thumbnail(layer.aux, 'base')
-                material = _Material(bake.digest(base, normal, aux, layer.blend),
-                                     base, normal, aux, layer.blend)
+                base = _thumbnail(layer.base, 'base')
+                normal = _thumbnail(layer.normal, 'normal')
+                aux = None if layer.aux is None else _thumbnail(layer.aux, 'base')
+                material = _material(base, normal, aux, layer.blend)
             if layer.occlusion is not None:
                 mesh.vertices[:, _OCCLUSION] = bake.sample_occlusion(layer.occlusion, uv)
             mesh.vertices[:, _SKY] = 1
@@ -94,10 +108,42 @@ def _prepare(file, signature):
             view[rows, 58] = 255
         if slot in local_aux:
             view[rows, 59] = local_aux[slot] + 1
-    positions = mesh.vertices[:, :3]
-    bounds = (*positions.min(axis=0), *positions.max(axis=0))
     if tuple(library._signature(file)) != signature:
         raise ValueError(f'{file}: GLB mudou durante a leitura do modelo')
+    return mesh, materials
+
+
+def _store():
+    return StageStore(project.BUILD / 'dev' / 'modelos', bake.source(inspect.getmodule(_build), bake))
+
+
+def _warm(store, file):
+    signature = library._signature(file)
+    key = store.key('modelo', str(file), signature)
+    if store.load(key) is not None:
+        return
+    mesh, materials = _build(file, signature)
+    flags = np.asarray([(m.blend, m.aux is not None) for m in materials], dtype=np.uint8)
+    maps = [page for m in materials for page in (m.base, m.normal, m.aux) if page is not None]
+    store.save(key, (mesh.vertices, mesh.indices, flags, *maps))
+
+
+@lru_cache(maxsize=128)
+def _prepare(file, signature):
+    # O processo de geração e a janela compartilham só a geometria local. Os índices
+    # globais dependem dos outros modelos do rascunho e são atribuídos em pack.
+    store = _store()
+    cached = store.load(store.key('modelo', str(file), signature))
+    if cached is None:
+        mesh, materials = _build(file, signature)
+    else:
+        vertices, indices, flags, *maps = cached
+        mesh = bake.Mesh(vertices, indices)
+        pages = iter(maps)
+        materials = [_material(next(pages), next(pages), next(pages) if aux else None, bool(blend))
+                     for blend, aux in flags]
+    positions = mesh.vertices[:, :3]
+    bounds = (*positions.min(axis=0), *positions.max(axis=0))
     # As camadas são locais e numeradas pelo primeiro uso. Os mapas e a oclusão
     # amostrada nos vértices fazem parte da identidade; o caminho e o pacote não.
     digest = bake.digest(mesh.vertices, mesh.indices, [material.digest for material in materials])
@@ -114,27 +160,82 @@ def source(directory, imports, resource):
     return file
 
 
-def pack(path, d, root):
-    """Retorna os índices por recurso e o payload dos modelos usados na casa root."""
+def warm(directory, imports, resources, progress):
+    """Prepara os GLBs fora da janela, sem montar uma segunda cópia do pacote do Studio."""
+    files = {source(directory, imports, name) for name in resources}
+    if not files:
+        return
+    progress(0, len(files))
+    store = _store()
+    # Cada conversão mantém um atlas de 1024 e seus planos em ponto flutuante.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        jobs = [pool.submit(_warm, store, file) for file in files]
+        for done, job in enumerate(as_completed(jobs), 1):
+            job.result()
+            progress(done, len(files))
+    store.trim()
+
+
+def _resources(path, d, root):
+    """Emite (recurso, arquivo, modelo) de cada instância de root, na ordem do pacote."""
     prefix = f'{root}/instance/'
     resources = sorted({item['resource'] for name, item in d['instances'].items() if name.startswith(prefix)})
-    if not resources:
-        return {}, _HEADER.pack(0, 0, 0, 0)
-
     directory = path.resolve().parent
-    names, files, models, slots = {}, {}, {}, {}
-    records, vertices, indices, colors, normals = [], [], [], [], []
-    vertex_count = index_count = 0
+    prepared = {}
     for resource in resources:
         file = source(directory, d['imports'], resource)
-        if file in files:
-            names[resource] = files[file]
+        if file not in prepared:
+            prepared[file] = _prepare(file, tuple(library._signature(file)))
+        yield resource, file, prepared[file]
+
+
+def budget(path, d, root, count, *, cards=()):
+    """Custo do atlas Studio: camadas de modelo mais uma por textura de solo, sem montar o payload."""
+    unique = {}
+    for _, _, model in _resources(path, d, root):
+        unique.setdefault(model.digest, model)
+    materials = {}
+    for model in unique.values():
+        for material in model.materials:
+            materials.setdefault(material.digest, material)
+    models = sum(1 + int(material.aux is not None) for material in materials.values())
+    models += len(cards)
+    total = models + count
+    if total > _MAX_MATERIALS:
+        raise Invalid('world', 'palette',
+                      f'o atlas Studio teria {total} camadas ({models} de modelos e {count} de solo); o limite é {_MAX_MATERIALS}',
+                      'Reduza materiais ou modelos')
+    return dict(models=models, terrain=count, total=total, limit=_MAX_MATERIALS, main_delta=0,
+                terrain_bytes=count*2*256*256*4)
+
+
+def _tile(pixels, root):
+    if pixels.shape != (256, 256, 4) or pixels.dtype != np.uint8:
+        raise ValueError(f'{root}: textura de solo deve ser RGBA8 256x256')
+    return pixels
+
+
+def pack(path, d, root, *, terrain_tiles=(), cards=()):
+    """Retorna os índices por recurso e o payload; pares de solo entram antes dos modelos."""
+    items = list(_resources(path, d, root))
+    tiles = tuple(terrain_tiles)
+    if not items and not tiles:
+        return {}, _HEADER.pack(0, 0, 0, 0)
+    if len(tiles) > _MAX_MATERIALS:
+        raise ValueError(f'{root}: o pacote de modelos excede o limite de {_MAX_MATERIALS} camadas distintas')
+
+    names, models, slots = {}, {}, {}
+    records, vertices, indices, colors, normals = [], [], [], [], []
+    for base, normal in tiles:
+        colors.append(_tile(base, root))
+        normals.append(_tile(normal, root))
+    vertex_count = index_count = 0
+    for resource, _, model in items:
+        number = models.get(model.digest)
+        if number is not None:
+            names[resource] = number
             continue
-        model = _prepare(file, tuple(library._signature(file)))
-        number = models.setdefault(model.digest, len(records))
-        names[resource] = files[file] = number
-        if number != len(records):
-            continue
+        number = models[model.digest] = names[resource] = len(records)
 
         local_count = len(model.materials)
         base_slots = []
@@ -188,5 +289,19 @@ def pack(path, d, root):
         vertex_count += len(points)
         index_count += faces.size
 
+    if cards:
+        from plant_atlas import card
+        if len(colors) + len(cards) > _MAX_MATERIALS:
+            raise ValueError(f'{root}: atlas de impostores excede {_MAX_MATERIALS} camadas')
+        sources = {resource: model for resource, _, model in items}
+        for resource in cards:
+            mesh, bounds, color, normal = card(sources[resource], len(colors), resource)
+            records.append(_RECORD.pack(index_count, mesh.indices.size, *bounds))
+            vertices.append(mesh.vertices)
+            indices.append(mesh.indices + vertex_count)
+            vertex_count += len(mesh.vertices)
+            index_count += mesh.indices.size
+            colors.append(color)
+            normals.append(normal)
     header = _HEADER.pack(len(records), vertex_count, index_count, len(colors))
     return names, b''.join((header, *records, *vertices, *indices, *colors, *normals))

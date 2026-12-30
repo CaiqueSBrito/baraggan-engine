@@ -166,6 +166,37 @@ class MathCase(unittest.TestCase):
         np.testing.assert_array_equal(two['contact'], one['contact'][:, ::-1])
         np.testing.assert_allclose(two['root'], one['root'] * (-1, 1, -1), atol=1e-9)
 
+    def test_horizon_uses_short_interior_offsets(self):
+        self.assertEqual(base.HORIZON, (6, 12, 18))
+        offsets = np.zeros((len(JOINTS), 3))
+        offsets[[JOINTS.index(name) for name in ('LeftHip', 'LeftShoulder')], 0] = .15
+        offsets[[JOINTS.index(name) for name in ('RightHip', 'RightShoulder')], 0] = -.15
+        frames = 90
+        turns = np.broadcast_to(np.eye(3), (frames, len(JOINTS), 3, 3)).copy()
+        t = np.arange(frames) / base.FPS
+        root = np.column_stack((np.zeros(frames), np.ones(frames), t))
+        piece = base._piece(turns, root, offsets, 'FW', {base.NECK: 0., base.HEAD: 0.})
+        np.testing.assert_allclose(piece['feat'][0, 15:21], [0., .2, 0., .4, 0., .6], atol=1e-6)
+        np.testing.assert_allclose(piece['feat'][0, 21:27], [0., 1., 0., 1., 0., 1.], atol=1e-6)
+
+    def test_tr1_preserves_root_velocity_without_detrend(self):
+        self.assertNotIn('TR1', base.DRIFT)
+        self.assertIn('ID', base.DRIFT)
+        self.assertIn('TR1', base.KEEP_WHOLE)
+        offsets = np.zeros((len(JOINTS), 3))
+        offsets[[JOINTS.index(name) for name in ('LeftHip', 'LeftShoulder')], 0] = .15
+        offsets[[JOINTS.index(name) for name in ('RightHip', 'RightShoulder')], 0] = -.15
+        frames = 90
+        turns = np.broadcast_to(np.eye(3), (frames, len(JOINTS), 3, 3)).copy()
+        t = np.arange(frames) / base.FPS
+        root = np.column_stack((np.zeros(frames), np.ones(frames), t))
+        tilt = {base.NECK: 0., base.HEAD: 0.}
+        tr1 = base._piece(turns, root, offsets, 'TR1', tilt)
+        idle = base._piece(turns, root, offsets, 'ID', tilt)
+        np.testing.assert_allclose(tr1['root'][:, 1], 1.0, atol=1e-5)
+        np.testing.assert_allclose(tr1['feat'][0, 15:21], [0., .2, 0., .4, 0., .6], atol=1e-6)
+        np.testing.assert_allclose(idle['root'][:, 1], 0.0, atol=1e-5)
+
 
 class ProfileCase(unittest.TestCase):
     def setUp(self):
@@ -474,12 +505,12 @@ int main(int argc, char** argv) {
             src = tmp / 'motion_probe.cpp'
             src.write_text(probe_src, encoding='utf-8')
             env = probes.environment()
-            cmd = probes.template('CMakeFiles/vigilia-engine.dir/venn/main.cpp.o', env)
+            cmd = probes.template('CMakeFiles/vigilia-engine.dir/src/app/main.cpp.o', env)
             cmd.remove('-O3')
-            cmd += [f'-iquote', str(engine / 'venn'), '-O1', '-ffunction-sections', '-fdata-sections']
+            cmd += [f'-iquote', str(engine / 'src/animation'), '-O1', '-ffunction-sections', '-fdata-sections']
             motion_obj = tmp / 'motion.o'
             probe_obj = tmp / 'motion_probe.o'
-            subprocess.run([*cmd, '-c', str(engine / 'venn' / 'motion.cpp'), '-o', str(motion_obj)],
+            subprocess.run([*cmd, '-c', str(engine / 'src/animation/motion.cpp'), '-o', str(motion_obj)],
                            env=env, check=True)
             subprocess.run([*cmd, '-c', str(src), '-o', str(probe_obj)], env=env, check=True)
             exe = tmp / 'probe'

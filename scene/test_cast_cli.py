@@ -1,4 +1,5 @@
 """Testes do backend, CLI e empacotamento de personagens importados (`cast.py`, `cast_cli.py`)."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import numpy as np
 import actor_motion
 import actors
 import cast
+import cast_cli
 import project
 import studio
 from test_actors import BODY, Package, person
@@ -353,6 +355,42 @@ class CastCliTests(unittest.TestCase):
         )
         self.assertEqual(res_add.returncode, 0, res_add.stderr)
         self.assertTrue(json.loads(res_add.stdout)['ok'])
+
+    def _report_cli(self):
+        parser = argparse.ArgumentParser()
+        cast_cli.register(parser.add_subparsers())
+        args = parser.parse_args(['cast', 'report', '--project', str(self.proj)])
+        return args.handler(args)
+
+    def test_report_lists_slowest_first_and_explains_bad_file(self):
+        self.assertEqual(self._report_cli(), {'ok': True, 'disponivel': False})
+        path = project.BUILD / 'dev' / 'elenco-report.json'
+        path.parent.mkdir(parents=True)
+        fast = dict(id='a', name='Ana', reason='sem mudança', duration_s=0.1, bytes=10, cached=True)
+        slow = dict(id='b', name='Bia', reason='modelo alterado', duration_s=2.5, bytes=20, cached=False)
+        path.write_text(json.dumps(dict(duration_s=2.6, peak_bytes=4096, models=[fast, slow])), encoding='utf-8')
+        reply = self._report_cli()
+        self.assertEqual(reply, dict(ok=True, disponivel=True, duration_s=2.6, peak_bytes=4096, models=[slow, fast]))
+        self.assertEqual(reply, cast.Shelf(oven_rebuild=False).request({'op': 'report'}))
+        path.write_text('{', encoding='utf-8')
+        reply = self._report_cli()
+        self.assertFalse(reply['ok'])
+        self.assertIn('elenco-report.json', reply['detail']['fix'])
+
+    def test_priority_reaches_only_an_active_job(self):
+        shelf = cast.Shelf(oven_rebuild=False)
+        path = project.BUILD / 'dev' / 'elenco-priority'
+        self.assertFalse(shelf.request({'op': 'priority', 'id': 'ana'})['aplicado'])
+        self.assertFalse(path.exists())
+        shelf._job = SimpleNamespace(done=lambda: False)
+        self.assertTrue(shelf.request({'op': 'priority', 'id': 'ana'})['aplicado'])
+        self.assertTrue(shelf.request({'op': 'priority', 'id': 'bia'})['aplicado'])
+        self.assertEqual(path.read_bytes(), b'bia')
+        with self.assertRaises(cast.Invalid):
+            shelf.request({'op': 'priority', 'id': '../bia'})
+        shelf._job = SimpleNamespace(done=lambda: True)
+        self.assertFalse(shelf.request({'op': 'priority', 'id': 'ana'})['aplicado'])
+        self.assertEqual(path.read_bytes(), b'bia')
 
     def test_movements_lifecycle_and_cli(self):
         # Criar sem --name é recusado.

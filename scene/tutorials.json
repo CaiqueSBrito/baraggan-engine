@@ -1,0 +1,1733 @@
+[
+  {
+    "id": "primeiros-passos",
+    "group": "Projetos e interface V02",
+    "title": "Criar e jogar a Casa de exemplo",
+    "steps": [
+      "Na raiz da Baraggan Engine, abra ./engine/run projects. Escolha Novo projeto → Casa de exemplo, dê um nome novo e escolha uma pasta para criá-lo. Abra o projeto no editor. É a investigação curta de Tomás.",
+      "Para criar e abrir pelo terminal em vez da janela, use os comandos project new e editor abaixo com o mesmo nome e destino. Use Meu Jogo apenas se ainda não houver uma pasta com esse nome; o editor abre a pasta criada em $HOME/jogos.",
+      "Na aba Teste, escolha Começo da cena. Confira Jogar: casa na barra e aperte F5. A investigação deste exemplo usa os blueprints da própria cena. A opção Ocorrência é para projetos com uma missão separada.",
+      "Na partida, escolha 2. Use W A S D para andar e o mouse para olhar. Chegue perto de Tomás, mire nele e aperte E. Escolha o primeiro assunto com 1 e feche a conversa com Esc para voltar a andar.",
+      "Mire nos livros da sala de perto e aperte O para registrar. Use E para abrir a porta no caminho do quarto. Registre com O a cômoda do quarto e depois o armário da cozinha, também mirando de perto.",
+      "Abra o caderno com N e confira os três registros em Vestígios. Feche o caderno, volte até Tomás e aperte E novamente para receber. O percurso de referência está em engine/tests/scenarios/casa-de-exemplo.json."
+    ],
+    "result": "Pagamento recebido: 500",
+    "commands": [
+      "./engine/run projects",
+      "./engine/run project new --name \"Meu Jogo\" --dir \"$HOME/jogos\" --template exemplo",
+      "./engine/run --project \"$HOME/jogos/Meu Jogo\" editor"
+    ]
+  },
+  {
+    "id": "gerenciar-projetos",
+    "group": "Projetos e interface V02",
+    "title": "Criar, abrir, localizar e organizar projetos",
+    "steps": [
+      "Na tela Projetos, escolha Novo projeto. Use Casa de exemplo para jogar uma investigação pronta, Casa vazia para editar uma casa sem investigação pronta, ou Bairro inicial para trabalhar com lotes e ruas. Informe nome e pasta, crie e clique em Abrir projeto.",
+      "Para cadastrar um trabalho existente, use Abrir pasta e aponte para a raiz que contém projeto.json. Se uma entrada ficou indisponível porque a pasta mudou, use Localizar e selecione a raiz na nova posição.",
+      "Clique na estrela do cartão e confira o projeto em Favoritos. No menu do cartão, escolha Mostrar na pasta para abrir o gerenciador de arquivos; use Tirar da lista e confirme para perder apenas o atalho. Abrir pasta cadastra de novo.",
+      "No terminal, liste os projetos e modelos. Os IDs dos três modelos são exemplo, casa e bairro. Troque casa no comando de criação e escolha um nome livre para experimentar cada modelo. Para add ou forget, copie o caminho da raiz exibido pela listagem para PASTA; use uma entrada descartável no exercício."
+    ],
+    "result": "Os cartões aparecem em Recentes e Favoritos conforme as escolhas, e tirar da lista mantém projeto.json e o conteúdo no disco.",
+    "commands": [
+      "./engine/run projects",
+      "./engine/run project list",
+      "./engine/run project new --name \"Oficina V02\" --dir \"$HOME/jogos\" --template casa",
+      "./engine/run project add \"$PASTA\"",
+      "./engine/run project forget \"$PASTA\""
+    ]
+  },
+  {
+    "id": "abrir-lugar-e-salvar",
+    "group": "Projetos e interface V02",
+    "title": "Trocar de casa ou bairro, salvar, validar e recuperar uma edição",
+    "steps": [
+      "Use o seletor de lugar no alto da Cena: escolha Bairro inteiro, uma Casa ou outro arquivo. Também pode abrir outro arquivo em Arquivo → Abrir casa ou bairro, ou voltar ao seletor em Arquivo → Projetos. Selecione uma peça e faça uma alteração pequena em um projeto de exercício.",
+      "Em Editar, use Desfazer (Ctrl+Z) e Refazer (Ctrl+Y ou Ctrl+Shift+Z). Em Arquivo, use Validar e leia Problemas. Use Ctrl+S para salvar a cena, ocorrência e criatura alteradas; confira o estado Em disco.",
+      "Faça outra mudança que não quer conservar, escolha Arquivo → Reabrir do disco e confirme o descarte se solicitado. Compare com o que foi salvo. Use Arquivo → Sair ou Ctrl+Q; salve antes de sair se precisar manter o rascunho."
+    ],
+    "result": "A troca abre a origem escolhida; reabrir do disco recupera a versão salva, em vez de aplicar o rascunho.",
+    "commands": []
+  },
+  {
+    "id": "ajuda-paineis-e-paleta",
+    "group": "Projetos e interface V02",
+    "title": "Pesquisar na Ajuda e na paleta, ajustar os painéis e consultar a versão",
+    "steps": [
+      "Aperte F1 ou Ctrl+7 no editor para abrir a aba Ajuda. Procure por câmera vigilância ou abra Criar e jogar a Casa de exemplo. Esc volta à aba anterior. No menu Ajuda, consulte Atalhos e Sobre a engine; na ocorrência, F1 continua sendo a ação Guia quando configurada.",
+      "Na primeira visita, escolha Começar tour ou Dispensar. Para repetir, use Reabrir tour na Ajuda. Selecione uma peça na Cena, alterne a gaveta com Ctrl+B, abra Teste, jogue do começo da cena e volte com Esc. Abra a Ajuda para concluir. Pular etapa permite seguir sem fazer a ação.",
+      "Use Ctrl+1 a Ctrl+6 para Cena, Planta, Blueprint, Criaturas, Teste e Ocorrências. Em Ver, alterne Lista, Inspetor e Gaveta (Ctrl+B). Arraste as divisórias para redimensionar e use o botão de minimizar para recolher um painel. Para recuperar, marque-o em Ver ou escolha Restaurar disposição.",
+      "Use Ver → Tamanho do texto e altere a escala. Ctrl+Espaço alterna Tela limpa; aperte novamente para recuperar o arranjo. Ver também oferece Vistas de diagnóstico e, na instalação de desenvolvimento, Recarregar shaders (F8). Esc cancela primeiro a ação ou o campo ativo.",
+      "Pressione Ctrl+K, digite o nome de uma peça e escolha o resultado para localizá-la. Busque um comando pelo nome, como Objeto vazio ou Validar, selecione o resultado e confirme. A paleta também oferece Luz, Som, Regra da cena, Decalque, Mancha de água, Mancha de sangue, Casa no bairro, Construção de cenário e Rua conforme o lugar aberto. Se bloqueado, leia a condição e abra a casa ou o bairro apropriado."
+    ],
+    "result": "O mesmo manual pode ser pesquisado sem rede; a paleta localiza a peça ou dispara o comando, e os painéis podem ser recuperados sem mudar a cena.",
+    "commands": [
+      "./engine/run help",
+      "./engine/run help primeiros-passos",
+      "./engine/run help --search \"camera vigilancia\" --json"
+    ]
+  },
+  {
+    "id": "voar-e-selecionar",
+    "group": "Cena e Inspetor",
+    "title": "Voar, enquadrar e selecionar peças na Cena",
+    "steps": [
+      "Abra Cena numa casa. Segure o botão direito e mova o mouse para olhar; use W A S D, Q e E para voar e Shift para acelerar. Se perder a referência, selecione uma peça na Lista e aperte F; no bairro, sem seleção, F enquadra a área toda.",
+      "Na miniplanta da Lista, confira andar, posição e direção da câmera. Passe sobre um cômodo e clique para abri-lo na Planta.",
+      "Clique numa peça para abrir o Inspetor. Use Ctrl+clique para somar ou tirar peças da seleção, Alt+clique para escolher a que está atrás e Esc para soltar. Na Lista, use Buscar na cena para filtrar; clique no cadeado para impedir seleção e arraste na cena, ou no olho para ocultá-la só no editor. Use o mesmo botão para destravar ou mostrar. Abra Detalhes técnicos e anote o ID completo e os dados da peça; em Problemas desta peça, leia a causa e a correção antes de mexer."
+    ],
+    "result": "A vista enquadra o alvo, a miniplanta localiza a câmera e o Inspetor identifica a peça ou a seleção múltipla.",
+    "commands": []
+  },
+  {
+    "id": "transformar-e-agrupar-pecas",
+    "group": "Cena e Inspetor",
+    "title": "Mover, girar, escalar, restaurar e agrupar em prefab",
+    "steps": [
+      "Selecione um modelo solto. Aperte 1 para mover pelas setas X, Y e Z, 2 para girar pelo anel e 3 para escalar pela alça; repetir a tecla libera a ferramenta. Use o ímã da Cena para encaixar ou segure Alt durante o arraste para ignorá-lo. No Inspetor, confira a seção Posição; em grupo, some um deslocamento ou ajuste giro e escala no próprio pivô de cada peça.",
+      "Use Editar → Duplicar (Ctrl+D) e confira a cópia ao lado. Para treinar F2, use um objeto vazio ou NPC com nome editável; modelos de cenário não recebem nome de instância por esse atalho. Delete remove o selecionado quando permitido; Ctrl+Z recupera a remoção, e o modelo da Biblioteca não some. Editar → Voltar ao que foi salvo restaura uma peça já gravada; interruptores e luzes embutidos na planta têm restrições.",
+      "Com Ctrl+clique selecione os modelos do conjunto, escolha Agrupar em prefab e dê um nome único. Abra Biblioteca → Prefabs e arraste o prefab para outro ponto da casa, ou selecione e use Enter com mira válida. Compare a posição relativa das peças; salve a cena."
+    ],
+    "result": "As transformações aparecem na Cena; o prefab insere outra cópia do conjunto sem perder o arranjo das peças.",
+    "commands": []
+  },
+  {
+    "id": "criar-objetos-luzes-sons-e-manchas",
+    "group": "Cena e Inspetor",
+    "title": "Criar objeto vazio, luz, som e decalques com o Inspetor",
+    "steps": [
+      "Abra uma casa. Aponte para o chão e busque Objeto vazio com Ctrl+K. Para colocar num ponto clicado da cena, use Criar objeto vazio aqui na superfície. Se quiser colocá-lo do lado de fora, mantenha aberta a casa à qual vai pertencer.",
+      "Aponte para o piso dentro de um cômodo e insira Luz ou Som pela paleta ou pelo Inspetor sem seleção. Selecione a luz para ajustar potência, cor, alcance e facho; selecione o som, escolha um clipe e ajuste volume, alcance e intervalo entre uma vez e outra; com 0 ele repete sem parar. Compare o círculo de alcance com o que se ouve através de porta aberta e fechada.",
+      "Mire uma superfície visível e crie Decalque, Mancha de água ou Mancha de sangue. Selecione a mancha para ajustar direção de projeção, raio, cor e opacidade; no piso, compare escorregamento ao correr no teste. Há até oito decalques por casa.",
+      "Em Uso no jogo, escolha a função de um objeto, por exemplo TV, Amplificador, Gravador ou NPC sobre um objeto vazio. Ajuste colisão, material acústico e ponto de pega quando oferecidos; em Propriedades crie marcas numéricas para regras. Uma categoria não instala a regra que a usa."
+    ],
+    "result": "As novas peças aparecem na cena e seus ajustes podem ser comparados antes de salvar.",
+    "commands": []
+  },
+  {
+    "id": "editar-ambiente-e-inicio",
+    "group": "Cena e Inspetor",
+    "title": "Editar materiais, acústica, ambiente, exterior e começo da partida",
+    "steps": [
+      "Clique no piso ou parede. Em Materiais, mude a camada e teste cor, textura, relevo, rugosidade, metalicidade ou escala UV. Use Som para o abafamento e material dos passos, e Escorregamento só para pisos e corrida. Materiais de modelos podem pertencer ao recurso: abra Ver na Biblioteca quando o Inspetor indicar.",
+      "Sem seleção, abra Ambiente, escolha um cômodo e ajuste névoa, névoa baixa, luz das janelas, reverberação e desfoque; compare com outro cômodo. Em Exterior, ajuste a reverberação ao ar livre, céu, sol, umidade, contraste e, no bairro, a neblina; o tom do céu ao entardecer só aparece nessa hora. Em Distâncias, mude detalhe de fachadas e simplificação de modelos; no bairro, há ainda distância de visão, multiplicador de detalhe e orçamento de memória.",
+      "Posicione a câmera acima de um piso livre. Em Começo da partida, clique Usar esta vista, confira posição e direção e use Ver do começo. Voltar ao padrão remove a marca autoral. Para executar, escolha Teste → Começo da cena; para comparar apenas outra posição sem editar o início, use Shift+F5.",
+      "Em Vista da cena, alterne símbolos, hora, clima, adaptação ocular, sombras, luz indireta, reflexos, oclusão, atmosfera, bloom, TAA e profundidade de campo. Compare sempre da mesma posição, teste DLSS ou reflexos por raios só onde disponíveis e use Restaurar vista no fim. No bairro, ative Prévia de movimento → Ver em movimento; altere a hora para ver pedestres e carros sem gravar a simulação."
+    ],
+    "result": "O ambiente muda conforme o cômodo e a partida livre inicia na posição salva; a prévia do bairro permanece só na janela.",
+    "commands": []
+  },
+  {
+    "id": "desenhar-planta",
+    "group": "Planta e bairro",
+    "title": "Desenhar cômodos, paredes, pilares, vigas e escadas por pavimento",
+    "steps": [
+      "Abra Planta (Ctrl+2). Use a roda para zoom e segure o botão do meio para deslocar; botão direito cancela o desenho ativo, Esc cancela ou volta à Cena. Escolha o pavimento em Pavimentos. Para criar um novo, desenhe nele o primeiro cômodo usando o contorno abaixo como referência.",
+      "Escolha Cômodo, dê um nome e arraste entre cantos opostos (mínimo de 0,65 m por lado). Com Parede, informe espessura, altura e núcleo, marque se é portante e trace no eixo X ou Z. Com Pilar, clique no eixo; com Viga, arraste pelo eixo entre apoios válidos. Com Escada, arraste a caixa do lance (mínimo 0,65 m em X e 3 m em Z); sobe em +Z e substitui o lance daquele pavimento.",
+      "Use Deformar para arrastar uma parede compartilhada e mudar o tamanho do cômodo; nas peças com pontas, puxe a extremidade mais próxima. Use Mover para deslocar a peça inteira sem redimensionar o cômodo. Ligue Encaixe para a grade de 0,25 m e alinhamento aos eixos existentes. Enquadre ou dê duplo clique para foco 3D; Alt+clique escolhe sob a peça.",
+      "Inspecione a parede e aplique núcleo, espessura, altura e condição portante. No cômodo, em Lajes e acabamentos, escolha núcleo e acabamento de piso e teto e clique Aplicar lajes. Clique Prévia 3D para comparar a planta e a cena. Valide antes de salvar."
+    ],
+    "result": "A planta lista cada peça no pavimento correspondente e a prévia mostra a geometria e os acabamentos resultantes.",
+    "commands": []
+  },
+  {
+    "id": "abrir-vaos-e-testar-apoios",
+    "group": "Planta e bairro",
+    "title": "Editar portas, janelas e passagens e diagnosticar sustentação",
+    "steps": [
+      "Selecione uma parede em Paredes e vãos. Em Abertura, escolha Sem vão, Porta, Janela, Arco ou Vão total. Para um vão parcial, dê largura e centro no eixo da parede ou clique Marcar centro na planta e clique no trecho. Use Inverter porta para mudar o sentido quando for porta. Clique Aplicar vão e confira na Prévia 3D.",
+      "Ative Apoios e selecione a viga, parede ou cômodo para ver as ligações. Em Dependências estruturais, use Ver para localizar o apoio selecionável, incluindo apoios do piso e teto. Em Problemas, siga o alvo e a correção: por exemplo, reveja as duas pontas de uma viga sem sustentação.",
+      "Em Teste de dano, clique na parede ou piso, ajuste raio e, para parede, altura local e incidência. Clique Aplicar impacto; leia Impactos e Sem sustentação em Diagnóstico e veja a ruptura na prévia. Use Limpar teste de dano para comparar com a cena intacta. Para conferir dano durante uma partida, acione nela uma regra de dano configurada; não tente salvar o rombo como edição da planta."
+    ],
+    "result": "A abertura aparece no 3D; impactos e perda de apoio são diagnósticos temporários, não alterações gravadas no arquivo.",
+    "commands": []
+  },
+  {
+    "id": "criar-bairro-e-ruas",
+    "group": "Planta e bairro",
+    "title": "Criar um bairro, traçar ruas e ajustar seus lotes",
+    "steps": [
+      "Em Arquivo → Novo bairro, dê um nome livre. O arquivo nasce com uma casa jogável. No seletor de lugar, escolha Bairro inteiro e abra Planta. Com Nova casa, clique no terreno para pôr outra casa jogável; selecione o lote e use Abrir esta casa para editar seus cômodos.",
+      "Com Construção, escolha tipo e altura, arraste no chão para desenhar a base e confira a frente voltada à rua. Com Rua, escolha tipo e largura e arraste do começo ao fim. Selecione a rua e arraste pontos do traçado para ajustar a linha; arraste lotes para mover ou puxe os puxadores para redimensionar onde permitido. Confira as medidas no Inspetor; use Duplicar e clique no destino para uma cópia.",
+      "No Inspetor da rua, ajuste Pista (largura, canteiro, esquina, retorno, marcas, travessias e piso), Calçada (largura e guia) e Desgaste (buracos, remendos e bueiros). Em Postes e verde, ligue luz, ajuste intervalo, cor e alcance, e escolha árvores e carros parados. Em Mobiliário, confira placas, pontos de ônibus, orelhões, lixeiras e bancas. Para construções de cenário, ajuste tipo, cor, frente e luz da porta."
+    ],
+    "result": "A planta mostra casas que abrem para edição, construções de cenário e ruas cujo traçado, calçadas e mobiliário também aparecem em 3D.",
+    "commands": []
+  },
+  {
+    "id": "povoar-um-bairro",
+    "group": "Planta e bairro",
+    "title": "Configurar população, pedestres e tráfego",
+    "steps": [
+      "Abra Bairro inteiro e retire a seleção; no Inspetor procure Vida do bairro. Clique Dar vida ao bairro para começar. Ajuste Pessoas na rua e Carros (valores de pico), arraste as barras de Pessoas por hora e Carros por hora e confira Comércio abre/fecha. Mude a Semente ou use Sortear para variar veículos e cores sem mover lotes. Selecione uma rua para conferir ajustes locais; use zero para comparar sem o respectivo movimento.",
+      "Ative Prévia de movimento → Ver em movimento, mude a Hora e compare um horário de pico com outro vazio. Depois escolha Jogar só o bairro no menu Jogar para verificar os cruzamentos do ponto de vista do jogador. Carros estacionados são mobiliário da rua, não o tráfego que você está medindo."
+    ],
+    "result": "O número de pedestres e carros vistos muda com a rua e o horário, sem gravar a simulação da prévia.",
+    "commands": []
+  },
+  {
+    "id": "encontrar-recursos-na-biblioteca",
+    "group": "Biblioteca e personagens",
+    "title": "Buscar, filtrar e colocar recursos da Biblioteca",
+    "steps": [
+      "Abra a Gaveta com Ctrl+B → Biblioteca. Faça uma busca por nome/ID e filtre Modelos por categoria. Arraste um Modelo ou Prefab até o piso; com a cena e o alvo preparados, também pode selecionar e usar Enter para pôr na mira.",
+      "Em Materiais, arraste um acabamento até parede, piso ou teto, ou use Enter sobre a superfície escolhida. Em Sons, arraste o clipe para criar um emissor na cena, ou use Enter para pôr na mira; ajuste o clipe e o alcance do emissor no Inspetor.",
+      "Em Blueprints, use Deste projeto para grafos locais e Prontos para pesquisar por grupo e instalar uma cópia. O alvo varia: objeto, interruptor, NPC ou regra, indicados no cartão. Em Criaturas, use Enter para abrir a ficha ou arraste uma espécie publicada para a ocorrência. Em Personagens, arraste um corpo para colocar um NPC ou escolha-o no Inspetor de um NPC existente. Não trate Enter como equivalente onde o painel não o oferece."
+    ],
+    "result": "O filtro reduz a lista, e a inserção ou troca aparece no alvo; o recurso de origem permanece na Biblioteca.",
+    "commands": []
+  },
+  {
+    "id": "importar-e-reimportar-modelo",
+    "group": "Biblioteca e personagens",
+    "title": "Importar um modelo glTF e atualizar sua malha sem trocar o ID",
+    "steps": [
+      "Escolha um .glb ou .gltf próprio; para .gltf, mantenha ao lado os arquivos externos que ele referencia. Abra a casa de exercício e use Arquivo → Importar modelo. Selecione o arquivo, dê um ID livre e defina uma categoria nova ou existente.",
+      "Acompanhe em Tarefas e abra Problemas se houver aviso. Corrija o arquivo e suas dependências, escalas ou a categoria conforme o diagnóstico; procure o ID em Biblioteca → Modelos e coloque uma instância para conferir orientação, tamanho e materiais.",
+      "Atualize o arquivo que foi importado e selecione o mesmo modelo na Biblioteca. Use Reimportar, não uma nova importação com outro ID. Confirme se as instâncias existentes ainda apontam para o modelo e mostram a atualização. A extração Unity é uma ferramenta separada e não é necessária para um GLB próprio."
+    ],
+    "result": "O modelo pode ser atualizado no mesmo ID sem voltar a colocar todas as instâncias.",
+    "commands": []
+  },
+  {
+    "id": "preparar-npc-e-falas",
+    "group": "Biblioteca e personagens",
+    "title": "Importar elenco, configurar a aparência e escrever uma conversa",
+    "steps": [
+      "Abra Arquivo → Importar personagem ou Biblioteca → Personagens. Escolha um .glb, .gltf ou .fbx próprio; examine a conferência do arquivo e corrija bloqueios. Se houver arquivo de clipes separado, escolha-o na conferência; em Dados e clipes, veja os clipes detectados, associe papéis como parado, falando e sentado, dê nome e ID únicos e importe. Abra o registro de novo para mudar dados ou clipes.",
+      "Crie um Objeto vazio, selecione Uso no jogo → NPC, e em Aparência escolha o corpo importado. Ajuste a posição, Rosto e pele e Marcas no corpo. Não convirta um modelo de cenário diretamente em NPC.",
+      "Em Falas, crie categorias se quiser agrupar o diálogo e adicione uma fala com Título e texto. Selecione uma voz disponível, expressão e gesto; grave e confira no teste. Para oferecer assuntos ao interagir, instale Conversa por assuntos uma vez na casa. Chegue perto, abra a conversa com a ação indicada, selecione o assunto e feche o painel."
+    ],
+    "result": "O NPC mostra o corpo escolhido e o assunto com título; áudio, expressão e gesto configurados podem ser conferidos na conversa.",
+    "commands": []
+  },
+  {
+    "id": "montar-jogador-e-controles",
+    "group": "Biblioteca e personagens",
+    "title": "Configurar movimentos, personagem jogável, equipamento, ações e socorro",
+    "steps": [
+      "No Inspetor do NPC, abra Movimento; ou, sem seleção, escolha o alvo em Movimento dos personagens. Crie um movimento nomeado, configure estados e estilos, limiar de corrida e ritmo, e use Ver movimento para comparar antes de salvar. Escolha o movimento no personagem certo; mudar o movimento compartilhado de um corpo afeta seus usuários.",
+      "Sem seleção, abra Personagens jogáveis, clique Novo e defina nome, corpo, primeira ou terceira pessoa conforme permitido, olhos, velocidades e balanço. Em Quem joga, selecione o personagem inicial; na ocorrência, escolha O da cena ou outro personagem. Confira Carrega e Já na mão para separar permissão de uso de estoque inicial.",
+      "Em Itens do jogo, crie ou edite um ID, nome, aparência e quantidade na mão. Em Ações do jogador, crie o ID, nome, tecla, botão do controle ou roda, Shift e Segurar; use o ID no evento do blueprint. Verifique conflitos e a dica da ação na partida.",
+      "Em Socorro ao jogador, escolha o procedimento, ajuste estoques, estágios e duração; o efeito de cada procedimento não é redefinido pelo formulário. Instale as regras que abrem saúde/socorro antes de testar. Confira o personagem, equipamento e ação tanto no teste local quanto na ocorrência que sobrescreve a escolha."
+    ],
+    "result": "O jogo começa com o corpo e os itens selecionados e o evento da ação configurada dispara no contexto certo.",
+    "commands": []
+  },
+  {
+    "id": "criar-grafo-e-regra",
+    "group": "Blueprints",
+    "title": "Criar um grafo, ligar pinos e ativar uma regra",
+    "steps": [
+      "Na aba Blueprint, crie um grafo com ID único. No Inspetor do dono, abra Blueprint e escolha o grafo; para ações da casa inteira, crie Regra da cena (pela paleta ou em Regras da cena) e vincule nela. O grafo é a lógica, o vínculo escolhe o grafo e seus alvos para um dono, a propriedade é um dado numérico de uma entidade, e a regra ativa é que executa.",
+      "Clique Adicionar nó e escolha Ao iniciar. Acrescente a ação de aviso de tela (tela.avisar no catálogo) e o nó Se. Arraste a saída de Ao iniciar à entrada de Se e a saída verdadeiro à entrada do aviso; use Esc para cancelar uma ligação. Abra o Inspetor do nó e escreva o texto do aviso. Em Variáveis → Nova variável crie uma booleana com valor verdadeiro, escolha-a num nó Ler variável e conecte a saída ao pino teste. Para testar sem variável, preencha o pino com valor fixo.",
+      "Para uma ação que pede alvo, crie ou escolha uma referência no grafo e preencha o alvo no vínculo, de acordo com o tipo de dono. Nas condições que consultam uma propriedade, crie a propriedade no Inspetor do alvo e compare os valores com o que o grafo espera.",
+      "Marque Sempre ligada nas regras que devem valer na cena inteira; para limitar a uma ocorrência, desmarque e ative em Regras desta ocorrência. Salve e teste; mude a condição para falsa e repita. No catálogo de nós, pesquise pelo domínio; no terminal, leia os nomes de tipos e pinos, incluindo eventos, fluxo, variáveis, alvos, cena, NPCs, criaturas, jogador, inventário e interface."
+    ],
+    "result": "O aviso aparece apenas no ramo verdadeiro de uma regra ativa, no local escolhido.",
+    "commands": [
+      "./engine/run blueprint catalog --json"
+    ]
+  },
+  {
+    "id": "copiar-e-comparar-blueprints",
+    "group": "Blueprints",
+    "title": "Copiar um pronto, ajustar o vínculo, comparar versões e instalar conjuntos",
+    "steps": [
+      "Abra uma casa descartável com uma lâmpada ligada à energia. Crie um objeto vazio e selecione-o. Em Biblioteca → Blueprints → Prontos, arraste Quadro de luz para o objeto ou selecione o cartão e use Enter com o objeto selecionado.",
+      "Abra o Blueprint do objeto, altere o aviso de energia cortada no vínculo, salve e teste. Acione o objeto de perto duas vezes: a casa perde e recupera energia. Para comparar o grafo copiado com a versão atual da Biblioteca, use blueprint query e blueprint library diff conforme a tarefa de terminal de blueprints. A comparação lê nós, ligações e variáveis do grafo; não confunda ID do grafo com ID do pronto nem ajuste do vínculo com edição no grafo.",
+      "Para instalar vários prontos, abra os conjuntos em Prontos e aplique um à casa de exercício; não reinstale regras que já estão lá. Para a Investigação básica, configure vestígios e pagador conforme a tarefa do conjunto. Um pronto isolado no terminal usa --to com dono compatível; --house é para o conjunto @nome."
+    ],
+    "result": "O objeto corta e religa a energia com o aviso ajustado; a comparação mostra diferenças da cópia e os conjuntos instalam regras coordenadas.",
+    "commands": [
+      "./engine/run blueprint library list --group Casa",
+      "./engine/run blueprint library show quadro-de-luz"
+    ]
+  },
+  {
+    "id": "criatura-base-e-corpo",
+    "group": "Criaturas",
+    "title": "Etapas 1 e 2: montar a Base e o Corpo de uma espécie",
+    "steps": [
+      "Abra Criaturas com Ctrl+4 ou Arquivo → Nova criatura. Na etapa Base, dê um nome à espécie e descreva o que é, o indício que deixa, sua limitação e como enfrentá-la. Use os avisos da ficha para encontrar lacunas.",
+      "Em Corpo, escolha se tem corpo ou aparece em estágios. Com corpo, importe um GLB com malhas nomeadas, ajuste escala e eixo vertical, enquadre com F e confira frente, lado e cima. Use Marcar parte e clique numa malha para formar uma parte; inclua outra malha livre ou retire-a da parte anterior antes de transferir. Defina dependências entre partes e ajuste o que pode quebrar, se regenerar ou mudar.",
+      "Para espécie sem corpo, crie estágios na lista e ordene quando surgem e terminam, o meio em que são sentidos, o que afeta cada um e as habilidades disponíveis. Relacione partes ou estágios aos sentidos, ações e contramedidas das etapas seguintes. Salve a ficha como rascunho."
+    ],
+    "result": "O criador mostra partes destacáveis no modelo ou a sequência de estágios, com os vínculos inspecionáveis.",
+    "commands": []
+  },
+  {
+    "id": "criatura-movimento-e-mente",
+    "group": "Criaturas",
+    "title": "Etapas 3 e 4: configurar locomoção, sentidos, memória e rotina",
+    "steps": [
+      "Em Movimento, ajuste como a espécie se locomove, velocidade e dependências de partes. Importe GLB de animações quando necessário, escolha clipes por função e reproduza a prévia para conferir se o movimento e o corpo combinam.",
+      "Em Mente, adicione um sentido, escolha o órgão ou meio, ajuste alcance e limiar e confira suas dependências. Preencha a memória e a rotina para dizer o que ela procura, por quanto tempo lembra e como age na ausência de estímulo. Evite escolher habilidades ou partes inexistentes.",
+      "No Teste da espécie, compare o visitante parado com o visitante andando, ou faça ruído. Desative um sentido e repita nas mesmas condições; se continuar percebendo, veja se outro sentido de fato explica a decisão."
+    ],
+    "result": "A criatura se move com os clipes escolhidos e sua decisão pode ser associada a um sentido, lembrança ou rotina.",
+    "commands": []
+  },
+  {
+    "id": "criatura-habilidades-e-mundo",
+    "group": "Criaturas",
+    "title": "Etapas 5 e 6: definir habilidade, potência e contramedida",
+    "steps": [
+      "Abra Habilidades, clique + Nova e dê à habilidade um papel claro. Defina em que situação é usada, sua potência, alcance e partes ou estágios necessários. Não deixe uma ação depender de uma parte que a ficha não declara.",
+      "Em Mundo, crie uma contramedida com agente e alvo coerentes, como o efeito de luz ou som previsto para a espécie. Em Contramedida de cada habilidade, associe a defesa à habilidade que ela deve limitar. Revise a resposta a ferimento e as condições de mutação ou regeneração da ficha.",
+      "Em Teste, compare o uso da habilidade antes e depois de ferir a parte dependente ou expor a criatura ao estímulo apropriado. Ajuste e reinicie depois de mudar a ficha."
+    ],
+    "result": "A habilidade tem condição e potência observáveis, e a contramedida produz uma diferença que pode ser repetida no teste.",
+    "commands": []
+  },
+  {
+    "id": "criatura-testar-e-publicar",
+    "group": "Criaturas",
+    "title": "Etapa 7: provocar, ferir, provar coerência e publicar uma criatura",
+    "steps": [
+      "Em Criaturas → Teste, solte um exemplar na sala. Ponha Visitante andando, abra ou feche a porta, troque a luz e use Fazer ruído. Em Corpo, simule ferimento numa parte; em Sentidos, desmarque um sentido para retirá-lo desse exemplar.",
+      "Leia Agora e Linha do tempo para relacionar estímulo, percepção e decisão. Pause, avance 1 passo, 10 s ou mais e compare. Reiniciar solta outro exemplar da ficha atual: ferimentos e mudanças da sala não viram campos da espécie.",
+      "Salve a ficha e, em Prova de coerência, clique Provar. Compare o mesmo roteiro com e sem cada sentido. Age igual sem outra fonte aponta informação indevida; sem estímulo no roteiro não comprova aquele sentido. Corrija a ficha e prove de novo se o resultado venceu.",
+      "Em Publicação, clique nos itens que impedem publicar para ir aos campos e corrija-os. Avisos sem bloqueio ficam em Problemas. Use Publicar ou Salvar e publicar; depois de mudar a ficha, publique a nova versão, ou use Publicar de novo para refazer um pacote perdido. Em Ocorrências, arraste a espécie publicada da Biblioteca para a cena."
+    ],
+    "result": "A sala registra decisões e a publicação deixa a espécie disponível para inserir como indivíduo numa ocorrência.",
+    "commands": []
+  },
+  {
+    "id": "criar-e-editar-ocorrencia",
+    "group": "Ocorrências, Teste e gaveta",
+    "title": "Criar uma ocorrência, posicionar seus pontos e configurar regras e indivíduos",
+    "steps": [
+      "Abra uma planta, casa jogável ou Bairro inteiro e entre em Ocorrências (Ctrl+6). Abra uma ocorrência pelo seletor ou clique Nova ocorrência aqui. Complete Contrato com ID novo, título, contratante, cliente, endereço, pedido, pagamento e desconto por dano.",
+      "Em Local e elenco, confirme o arquivo e a casa, ou escolha Sem casa para usar o bairro inteiro. Selecione elenco e personagem quando disponíveis. Em Abertura, ajuste hora e aviso, posicione a vista na altura dos olhos e clique Usar a câmera atual; confira com Ver como o jogador. Para começar numa picape, é necessário elenco com picape e Degrau para descer.",
+      "Use + na Lista para adicionar Depósito, Quadro de luz (só com casa), Vestígio e Ponto de vigília. Aponte a câmera para a superfície antes de usar Colocar na mira; o ponto de vigília nasce na posição da câmera. Confira o estoque do depósito, o ID, nota e alcance de cada vestígio e se há espaço para chegar aos pontos.",
+      "Salve para carregar as regras do lugar. Marque as desejadas em Regras desta ocorrência; regras Sempre ligadas não dependem da marca. Arraste uma espécie publicada e edite o indivíduo: posição, ferimentos, memória, traumas, adaptações, território e ID do NPC hospedeiro quando houver. Esses dados não alteram a ficha da espécie. Salve com Ctrl+S e valide."
+    ],
+    "result": "O contrato, a câmera e os marcadores ficam na ocorrência; dois indivíduos podem usar a mesma espécie com estados iniciais diferentes.",
+    "commands": []
+  },
+  {
+    "id": "testar-e-validar-no-editor",
+    "group": "Ocorrências, Teste e gaveta",
+    "title": "Escolher origem do teste, validar, preparar e acompanhar problemas",
+    "steps": [
+      "Na aba Teste, use Validar a cena. Abra Problemas na Gaveta, escolha a linha para localizar a peça ou campo e siga a orientação. Acompanhe importação, validação, preparo, jogo e exportação em Tarefas; uma ocorrência pode continuar em outra janela.",
+      "Escolha Começo da cena em Teste ou Início da casa ou do bairro na seta ao lado de Jogar. A seta muda o destino de F5 sem iniciar o jogo. Confira o botão e aperte F5. Para partir da vista atual uma vez, use Shift+F5 sobre piso livre. O teste local inclui alterações não salvas; F6 pausa ou retoma e Esc para. Nada que acontecer nele é gravado.",
+      "Para a missão inteira, salve a cena e o manifesto, selecione a ocorrência e escolha Ocorrência em Teste. Use F5: se o pacote faltar ou estiver desatualizado, o editor prepara antes de abrir a janela de jogo. Para só gerar os arquivos, clique Preparar cena para teste. Fechar a janela do jogo volta ao editor; não confunda o salvamento de partida com Ctrl+S do editor.",
+      "Em Teste ou Ver, abra Vistas de diagnóstico e compare Cena final com Normais, Cor da superfície, Rugosidade, Profundidade, Sombras, Luz indireta, Reflexos, Pixels repetidos, Visibilidade, Nível de detalhe e Colisão. Ligue Estatísticas para ler tempos de quadro e memória; volte à Cena final depois. Diagnósticos e saídas de teste não são edições de conteúdo."
+    ],
+    "result": "É possível testar o rascunho e, separadamente, jogar a ocorrência salva e preparada, sabendo onde aparece cada erro ou tarefa.",
+    "commands": []
+  },
+  {
+    "id": "navegar-menus-e-ajustar-jogo",
+    "group": "Jogar e configurar",
+    "title": "Abrir uma partida, pausar, salvar e ajustar as opções do jogo",
+    "steps": [
+      "Na tela inicial, escolha Novo jogo e selecione a ocorrência exibida, ou Partida livre quando disponível. Use Continuar só quando houver um save oferecido; Créditos só aparece quando o jogo os fornece.",
+      "Abra Pausa com Esc fora de outros painéis, tecla Pause ou Start no controle. Se uma conversa ou exame estiver aberto, Esc primeiro fecha esse painel. Escolha Continuar, Salvar ou Carregar quando habilitados. Voltar ao título requer uma definição de jogo; ao sair ou voltar com progresso não salvo, escolha Confirmar ou Cancelar. O teste local do editor não grava partidas.",
+      "Em Opções → Vídeo, ajuste tela cheia, VSync, limite de FPS, brilho, reconstrução DLSS e raios se suportados. VSync pode ficar obrigatório em certas superfícies e DLSS/raios dependem do hardware e driver. Em Som, compare volume geral, vozes, ambiente e efeitos; em Controles ajuste sensibilidades, eixo vertical e vibração; em Conforto mude tamanho de legenda e leia a prévia. Use Restaurar padrão para a aba atual.",
+      "Separe Partida livre, com criaturas da cena, de uma Ocorrência, com contrato e blueprints sobre os indivíduos do manifesto. Uma criatura legada do elenco mantém a lógica própria do caso; não espere que a ficha nova ou todas as ações estejam presentes em qualquer partida."
+    ],
+    "result": "O menu oferece apenas as ações disponíveis à partida e ao hardware; as preferências podem ser restauradas sem editar o projeto.",
+    "commands": []
+  },
+  {
+    "id": "jogar-com-teclado-e-controle",
+    "group": "Jogar e configurar",
+    "title": "Andar, consultar o Guia e usar a roda de ações do controle",
+    "steps": [
+      "Ande com W A S D, olhe com o mouse, corra com Shift e agache com Ctrl nos perfis usuais. Com controle, use o analógico esquerdo para andar, o direito para olhar, L3 para correr e B para agachar. A para interagir e Start para pausar são referências do controle de ocorrência; no PlayStation, LB/RB equivalem a L1/R1.",
+      "Na ocorrência que oferece Guia e dificuldade, escolha uma opção no começo e depois abra Guia com a ação indicada (F1 na configuração usual da ocorrência). Aprenda o nome da ação e a tecla que esta partida exibe; o projeto pode mudar ações e o mesmo botão pode conversar, usar objeto ou socorrer conforme o alvo e o tempo pressionado.",
+      "Segure LB, escolha com o analógico direito e use A para acionar; B cancela e RB troca de página. Na roda de ocorrência, Equipamento traz inventário, kit e aparelhos; Casa e vigília traz horário, vigiar, porta, disjuntor e evacuação; Ocorrência traz guia, relatório, salvar/carregar, sair e outros comandos. O modo livre ou o projeto podem apresentar outra roda.",
+      "Abra Inventário, selecione o item e empunhe ou guarde. Perto do depósito, retire ou devolva itens compatíveis. Antes de tentar um aparelho, confira se o personagem pode carregá-lo, se está na mão e se o contexto pede mira, toque ou ação mantida."
+    ],
+    "result": "O jogador encontra a ação correta na dica, no Guia ou na página da roda e consegue alternar equipamento disponível.",
+    "commands": []
+  },
+  {
+    "id": "investigar-e-usar-o-caderno",
+    "group": "Jogar e configurar",
+    "title": "Investigar com os oito separadores do caderno",
+    "steps": [
+      "Com uma ocorrência que tenha Caderno e provas, aproxime-se, mire a pista e use a ação Registrar. Converse com um NPC que tenha assunto e permita depoimento. Abra o caderno pela ação Caderno (N na Casa de exemplo); as páginas vazias indicam que a partida não forneceu esse material ainda.",
+      "Em Caso, leia o resumo e escreva hipótese e nota. Em Vestígios e Depoimentos, escolha os registros para ler; no modo Investigador Experiente, compare os registros escolhidos com o que ainda falta registrar. Em Quadro, selecione dois cartões para ligar ou separar; acrescente uma nota.",
+      "Em Mapa, escreva uma anotação e clique na planta para marcar; use botão direito sobre a marca para remover. Em Álbum, fotografe com a câmera disponível e folheie a foto. Em Amostras, selecione uma coleta feita com o kit. Em Áudio, arquive uma fita no gravador antes de clicar para ouvir.",
+      "Se a missão fornecer câmera térmica, UV ou microfone de contato, empunhe um por vez e compare alvos válidos. Uma leitura térmica ou escuta não equivale automaticamente a uma prova: verifique a aba e o evento que o blueprint oferece."
+    ],
+    "result": "Hipótese, provas, depoimentos, ligações, marcas, fotos, amostras e fitas aparecem em suas abas quando a partida os fornece.",
+    "commands": []
+  },
+  {
+    "id": "vigiar-resgatar-e-concluir",
+    "group": "Jogar e configurar",
+    "title": "Usar aparelhos, vigiar, lidar com danos e concluir uma ocorrência",
+    "steps": [
+      "Numa ocorrência que forneça aparelhos, retire câmera ou sensor do depósito, empunhe e use a ação de instalar mirando uma superfície. Posicione para cobrir a passagem do alvo e use Monitor para ver câmeras; confira avisos e registros na faixa de horário. Perto do ponto de vigília ou sentado no abrigo configurado, ajuste hora e velocidade e inicie Vigília; pare ao afastar-se ou observe a interrupção por ameaça.",
+      "Teste portas, tranca, vedação, disjuntor, TV, gravador e amplificador apenas quando ativos: siga a dica do alvo, confirme energia e observe luz, som e registros. Para combate simulado, empunhe o equipamento configurado e observe alcance, munição e recarga pelo Guia; paredes e apoios podem romper e produzir escombro na partida, não na autoria.",
+      "Se a situação simulada gerar ferimentos, abra Saúde ou Clínica quando disponível. Aproxime-se de um NPC crítico, segure Socorro para cavar, estancar e tratar, e confira bandagem e antisséptico. Use Carregar e Acomodar perto de abrigo marcado, ou solicite Evacuação onde houver saída e pontos de reunião. Se ficar soterrado e a regra permitir, segure a ação de socorro para se soltar.",
+      "Abra o Relatório após cumprir o desfecho configurado, por exemplo com provas suficientes ou resolução da ameaça. Confira pessoas vivas, dano, sucesso/parcial/fracasso e depois recolha o pagamento de quem tem essa função. Não assuma que dano, equipamentos, ações, socorro ou pagamento estão implementados em toda partida."
+    ],
+    "result": "O relatório e o recibo, quando configurados, mostram o efeito das provas, do estado das pessoas e do dano no desfecho.",
+    "commands": []
+  },
+  {
+    "id": "exportar-jogo",
+    "group": "Entregar um jogo",
+    "title": "Preparar e exportar um jogo independente para Linux ou Windows",
+    "steps": [
+      "Salve o projeto, valide cena e ocorrências, corrija Problemas e prepare a ocorrência que deseja conferir. No terminal, copie de project list a raiz que contém projeto.json para PASTA e use project show para conferir os caminhos. O projeto autoral mantém cenas, ocorrências, criaturas, modelos e vozes; não distribua .umbra como jogo.",
+      "Use play para abrir a tela inicial e verificar as ocorrências listadas. Para apenas gerar a definição JSON do jogo, use play --output com arquivo novo em uma pasta gravável. Se quiser renovar os pacotes autorais gerados em .umbra, use project build: isso não compila a engine.",
+      "No editor, escolha Arquivo → Exportar jogo e acompanhe Tarefas. O destino padrão é exportado/ dentro do projeto. No terminal, informe com --dir uma pasta de saída separada e descartável para o exercício. A exportação cria uma subpasta com o nome do jogo e pode substituir uma exportação anterior identificada; não use uma pasta com dados autorais.",
+      "Exporte no sistema de destino. No Windows, abra o .exe com o nome do jogo; no Linux, abra o lançador de mesmo nome. O caminho aparece em abrir no recibo. Copie a pasta inteira, incluindo motor, dados, assets e licenças, para outro computador com o mesmo sistema e Vulkan 1.3. Confira Novo jogo."
+    ],
+    "result": "O lançador abre a tela inicial sem o projeto de edição, o editor ou uma instalação de Python.",
+    "commands": [
+      "./engine/run project list",
+      "./engine/run --project \"$PASTA\" project show",
+      "./engine/run --project \"$PASTA\" project build",
+      "./engine/run --project \"$PASTA\" play",
+      "./engine/run --project \"$PASTA\" play --output jogo-teste.json",
+      "./engine/run --project \"$PASTA\" project export --dir \"$HOME/jogos/exportacoes-teste\""
+    ]
+  },
+  {
+    "id": "terminal-escolher-projeto-e-lugar",
+    "group": "Terminal de autoria",
+    "title": "Selecionar a origem certa e abrir uma planta ou um bairro",
+    "steps": [
+      "Use project list ou a tela Projetos para descobrir o caminho da raiz que contém projeto.json. No shell, ponha esse caminho em PASTA, por exemplo a pasta criada em Primeiros passos. Sempre passe --project antes do subcomando. Em project show, copie arquivos.planta para PLANTA e, se não for nulo, arquivos.bairro para BAIRRO.",
+      "Abra editor --plan para editar somente a planta; use --district para trabalhar com lotes, ou confirme um ID de casa jogável via scene query --district e dê esse ID em CASA para abrir o bairro já na casa desejada. Para criar um bairro, escolha em NOVO um caminho .json inexistente sob cenas/ de um projeto descartável e use --new no lugar de --plan/--district. --projects abre o seletor; --validation liga as camadas de validação Vulkan quando instaladas.",
+      "Nos exercícios de terminal, trabalhe com uma cópia descartável do projeto, mantenha a mesma origem entre consulta, prévia, publicação e histórico e verifique IDs antes de gravar. Use arquivos novos de saída. Para comandos que pedem ARQUIVO ou '-' (stdin), gere a entrada antes; não use a saída de erro como proposta."
+    ],
+    "result": "project show identifica as fontes e os gerados, e o editor abre a origem escolhida.",
+    "commands": [
+      "./engine/run project list",
+      "./engine/run --project \"$PASTA\" project show",
+      "./engine/run --project \"$PASTA\" editor --plan \"$PLANTA\"",
+      "./engine/run --project \"$PASTA\" scene query --district \"$BAIRRO\" --json",
+      "./engine/run --project \"$PASTA\" editor --district \"$BAIRRO\" --house \"$CASA\"",
+      "./engine/run --project \"$PASTA\" editor --new \"$NOVO\"",
+      "./engine/run editor --projects"
+    ]
+  },
+  {
+    "id": "terminal-scene-consulta-e-transformacao",
+    "group": "Terminal de autoria",
+    "title": "Consultar a cena e publicar uma transformação com revisão",
+    "steps": [
+      "Em uma Casa vazia ou de exemplo descartável, obtenha PASTA e PLANTA com o exercício Selecionar a origem certa. Rode scene catalog para tipos, campos, limites e unidades e scene query para listar casas. Filtre por casa, cômodo, tipo, recurso ou entidade. Consulte --kind asset e guarde o ID completo do modelo em PECA, sua revisão em REV e seu giro atual.",
+      "Rode scene validate para conferir IDs, vãos, danos e apoios. Em scene preview, dê um giro diferente (o exemplo usa 15°), ou --position X Y Z e --scale. Para lote, use --changes com um arquivo contendo uma lista de objetos {id, after, revision}; em after informe somente campos editáveis. A prévia JSON não altera a planta.",
+      "Leia antes, depois, revisão e regeneração na proposta. Aplique o JSON inteiro na mesma PASTA e PLANTA. Se o token venceu porque alguém salvou, consulte novamente e refaça a prévia, sem editar a revisão à mão. Use scene undo e redo na mesma origem para comparar os estados. Para um bairro, substitua --plan pelo mesmo --district em cada comando."
+    ],
+    "result": "A consulta mostra a nova transformação apenas depois de apply; undo e redo a alternam.",
+    "commands": [
+      "./engine/run scene catalog --json",
+      "./engine/run --project \"$PASTA\" scene query --plan \"$PLANTA\" --kind asset --json",
+      "./engine/run --project \"$PASTA\" scene validate --plan \"$PLANTA\"",
+      "./engine/run --project \"$PASTA\" scene preview --plan \"$PLANTA\" --entity \"$PECA\" --revision \"$REV\" --yaw 15 --json > proposta-cena.json",
+      "./engine/run --project \"$PASTA\" scene apply --plan \"$PLANTA\" --proposal proposta-cena.json",
+      "./engine/run --project \"$PASTA\" scene undo --plan \"$PLANTA\"",
+      "./engine/run --project \"$PASTA\" scene redo --plan \"$PLANTA\""
+    ]
+  },
+  {
+    "id": "terminal-scene-objetos-e-falas",
+    "group": "Terminal de autoria",
+    "title": "Propor objetos, cópias, remoções, falas e categorias",
+    "steps": [
+      "Use Selecionar a origem certa para obter PASTA e PLANTA. Em scene query sem filtro, obtenha a casa em CASA. Escolha no 3D uma posição X Y Z livre em metros relativa à casa e defina as três variáveis; scene add propõe um objeto vazio ou NPC com --category npc. Se escolher --model, use um ID de cast list.",
+      "Cada comando abaixo escreve uma prévia diferente, sem publicar. Aplique uma por vez com scene apply na mesma planta e refaça as demais sobre o estado resultante. Depois de aplicar add, consulte o ID do objeto ou NPC criado. Use OBJETO para um objeto descartável e NPC para um NPC da mesma origem. Para duplicar, use um objeto solto; para remover, confirme o alvo exato e confira a proposta antes de aplicar.",
+      "Leia scene dialogue --entity sem --lines, que é consulta. Copie categories e, se houver, uncategorized da saída para falas-teste.json, sem os campos npc e revision. Edite o título e texto de uma fala da lista, mantendo o formato, e gere a prévia com --lines. Para trocar uma função, use category com npc, tv, amplificador, gravador ou nenhuma conforme o objeto; tirar a categoria de um NPC elimina suas falas, e undo recupera a última mudança aplicada."
+    ],
+    "result": "Cada prévia identifica seu alvo e a edição só aparece na cena quando aquela proposta é aplicada.",
+    "commands": [
+      "./engine/run --project \"$PASTA\" scene query --plan \"$PLANTA\" --json",
+      "./engine/run --project \"$PASTA\" scene add --plan \"$PLANTA\" --house \"$CASA\" --name Visitante --category npc --position \"$X\" \"$Y\" \"$Z\" --yaw 0 --json > proposta-npc.json",
+      "./engine/run --project \"$PASTA\" scene apply --plan \"$PLANTA\" --proposal proposta-npc.json",
+      "./engine/run --project \"$PASTA\" scene duplicate --plan \"$PLANTA\" --entity \"$OBJETO\" --offset 0.5 0 0 --json > proposta-copia.json",
+      "./engine/run --project \"$PASTA\" scene remove --plan \"$PLANTA\" --entity \"$OBJETO\" --json > proposta-retirada.json",
+      "./engine/run --project \"$PASTA\" scene dialogue --plan \"$PLANTA\" --entity \"$NPC\" --json",
+      "./engine/run --project \"$PASTA\" scene dialogue --plan \"$PLANTA\" --entity \"$NPC\" --lines falas-teste.json --json > proposta-fala.json",
+      "./engine/run --project \"$PASTA\" scene category --plan \"$PLANTA\" --entity \"$OBJETO\" --category tv --json > proposta-tv.json"
+    ]
+  },
+  {
+    "id": "terminal-works-arquitetura",
+    "group": "Terminal de autoria",
+    "title": "Propor obras, validar apoios e reconhecer o atalho kitchen",
+    "steps": [
+      "Abra um bairro de exercício; obtenha PASTA e BAIRRO com project show. Use works catalog para os campos, e scene query --district para listar IDs de casas e peças. Para arquitetura genérica, consulte change show --section construction e guarde a revisão dessa origem em REV; works query é específico da cozinha com parede sul canônica e pode falhar numa casa arbitrária.",
+      "Escreva obra-teste.json com uma operação do catálogo. Exemplo: {\"op\":\"room\",\"name\":\"Anexo\",\"floor\":0,\"rect\":[0,0,2,2]}; substitua o retângulo por quatro coordenadas X mín., Z mín., X máx., Z máx. livres e coerentes com a planta da casa cujo ID guardou em CASA. Consulte o pavimento e os apoios antes de aplicar. room desenha, slab ajusta lajes, stairs cria lance; wall/pillar/beam usam a e b em X/Z (pilar usa o mesmo ponto; viga precisa apoio nas pontas).",
+      "Para mexer em peça existente, copie o ID da consulta: move desloca, stretch muda a linha, properties ajusta núcleo, espessura, altura e condição portante, opening é para none/door/window/arch/open, switch mexe na folga do interruptor e remove tira a peça permitida. Confira operações, eixos e mínimos do catálogo antes de substituir o arquivo de entrada.",
+      "Gere a prévia works preview, leia apoios, deslocamentos e regeneração e valide a proposta inteira com works validate. Aplique e desfaça/refaça apenas na mesma origem descartável. Se a revisão mudou, gere nova prévia.",
+      "Em uma cópia específica do bairro que tenha a casa B com cozinha e parede exterior sul canônicas, defina BAIRRO_CANONICO com o caminho consultado. Use works query --house B para ver vãos, apoios e o circuito. O atalho works kitchen propõe uma entrada dessa cozinha para o quintal; use --center e --width só após consultar o eixo e os limites. Não é um assistente genérico de portas."
+    ],
+    "result": "A proposta explicita a alteração estrutural sem gravar; validate detecta problemas e apply só publica se a origem não mudou.",
+    "commands": [
+      "./engine/run works catalog",
+      "./engine/run --project \"$PASTA\" scene query --district \"$BAIRRO\" --json",
+      "./engine/run --project \"$PASTA\" change show --district \"$BAIRRO\" --section construction --json",
+      "./engine/run --project \"$PASTA\" works preview --district \"$BAIRRO\" --house \"$CASA\" --revision \"$REV\" --action obra-teste.json --json > proposta-obra.json",
+      "./engine/run --project \"$PASTA\" works validate --district \"$BAIRRO\" --proposal proposta-obra.json",
+      "./engine/run --project \"$PASTA\" works apply --district \"$BAIRRO\" --proposal proposta-obra.json",
+      "./engine/run --project \"$PASTA\" works undo --district \"$BAIRRO\"",
+      "./engine/run --project \"$PASTA\" works redo --district \"$BAIRRO\"",
+      "./engine/run --project \"$PASTA\" works query --district \"$BAIRRO_CANONICO\" --house B",
+      "./engine/run --project \"$PASTA\" works kitchen --district \"$BAIRRO_CANONICO\" --json > proposta-cozinha.json"
+    ]
+  },
+  {
+    "id": "terminal-change-lotes-e-publicacao",
+    "group": "Terminal de autoria",
+    "title": "Editar lotes e ruas numa proposta única com change",
+    "steps": [
+      "Em uma cópia descartável, obtenha PASTA e BAIRRO com project show. Use change catalog e change show --section district para ver campos, valores, IDs dos lotes e a revisão REV. Em changes-bairro.json, escreva {\"district\":{\"actions\":[{\"op\":\"fields\",\"id\":\"ID_DA_RUA\",\"fields\":{\"wear\":0.5}}]}} trocando ID_DA_RUA pelo ID de uma rua da consulta.",
+      "Para outras operações do mesmo bloco: create usa position e size para construção de cenário e kind opcional; house cria casa em position; street usa path e pode escolher kind e width. Com IDs de lotes reais, place reposiciona e pode redimensionar, fields altera os atributos disponíveis, path muda os pontos da rua, duplicate copia para a posição indicada e remove tira o alvo autorizado. Consulte limites de pista, calçada, desgaste, postes, verde e mobiliário em sections.district antes de compor cada ação.",
+      "Revise o JSON e gere a prévia. Uma proposta pode combinar district, construction, content, studio, blueprint e scene, nessa ordem. construction usa {house, actions} com as operações de works; scene usa a lista de transformações de scene. blueprint recebe mapas graphs e bindings. Aplique a saída da prévia inteira ao mesmo bairro. Se a revisão venceu, refaça show e a prévia. Use undo ou redo no mesmo arquivo.",
+      "No editor, troca de lugar, cancelar preparo e restaurar rascunho são ações da janela; no terminal escolha a fonte explícita, use prévia sem gravação e confirme o recibo síncrono. Problemas e Tarefas são painéis da janela, não comandos de bastidor."
+    ],
+    "result": "A prévia mostra a rua com desgaste ajustado sem gravar; o recibo confirma a publicação e o histórico permite alternar a transação.",
+    "commands": [
+      "./engine/run change catalog --json",
+      "./engine/run --project \"$PASTA\" change show --district \"$BAIRRO\" --section district --json",
+      "./engine/run --project \"$PASTA\" change preview --district \"$BAIRRO\" --revision \"$REV\" --changes changes-bairro.json --json > proposta-bairro.json",
+      "./engine/run --project \"$PASTA\" change apply --district \"$BAIRRO\" --proposal proposta-bairro.json",
+      "./engine/run --project \"$PASTA\" change undo --district \"$BAIRRO\"",
+      "./engine/run --project \"$PASTA\" change redo --district \"$BAIRRO\""
+    ]
+  },
+  {
+    "id": "terminal-change-conteudo-e-studio",
+    "group": "Terminal de autoria",
+    "title": "Configurar conteúdo, materiais, personagens e regras com change",
+    "steps": [
+      "Obtenha PASTA e PLANTA com project show. Consulte change catalog para required/optional e limites, change show --section studio para dados e revisão REV, e scene query para casas e IDs completos. Use a planta de exercício explicitamente em todos os comandos.",
+      "No arquivo changes-conteudo.json, comece com {\"content\":[{\"op\":\"create_object\",\"house\":\"ID_DA_CASA\",\"name\":\"Marcador\"}]}, usando a casa real. Em content: add e create_object criam objeto/NPC; dialogue edita as falas; create_light e create_sound aceitam posição e o som pode usar clip do catálogo; device e category ajustam a função; duplicate/remove usam o alvo consultado. Use import com name, source de um GLB/glTF próprio e category; reimport usa o name que já consta em imports.",
+      "Para montar e colocar recursos: prefab salva selection de IDs de modelos sob um name, place insere modelo da Biblioteca e instantiate insere prefab, ambos com name e position. create_rule cria uma regra da casa, rule ajusta nome ou auto, property grava name/value no alvo, blueprint copia library para um owner compatível com refs/values e blueprint_set instala library na casa. Consulte imports, prefabs, removed, graphs, bindings e origins com change show para conferir os IDs gerados e as referências.",
+      "Para mudar campos diretamente, acrescente um objeto studio, consultando a seção atual para copiar suas chaves. Use finishes, ambients, exterior, acoustics e motion para acabamentos, ambiente, distâncias/exterior, som e movimento; treatments para socorro, npcs/lights/sounds/objects/instances/devices para as peças; players e start para quem joga e onde começa; life para população; rules e properties para regras e marcas; items/actions para equipamento e entradas; creatures para indivíduos de cena. Use sections.studio no catálogo para formato e limites. O patch mescla objetos, substitui arrays inteiros e null remove chaves; confirme a poda e a limpeza de padrões na prévia.",
+      "Leia a lista de criações/alterações e só então aplique o JSON da prévia na mesma planta. Para uma rua ou lote escolha --district consistentemente em show, preview, apply e histórico."
+    ],
+    "result": "Uma alteração de conteúdo e seus campos podem ser conferidos numa prévia comum e gravados com a mesma revisão.",
+    "commands": [
+      "./engine/run change catalog --json",
+      "./engine/run --project \"$PASTA\" change show --plan \"$PLANTA\" --section studio --json",
+      "./engine/run --project \"$PASTA\" change show --plan \"$PLANTA\" --section imports --json",
+      "./engine/run --project \"$PASTA\" change preview --plan \"$PLANTA\" --revision \"$REV\" --changes changes-conteudo.json --json > proposta-conteudo.json",
+      "./engine/run --project \"$PASTA\" change apply --plan \"$PLANTA\" --proposal proposta-conteudo.json"
+    ]
+  },
+  {
+    "id": "terminal-blueprint-grafos-e-biblioteca",
+    "group": "Terminal de autoria",
+    "title": "Inspecionar nós, propor grafos e instalar prontos no terminal",
+    "steps": [
+      "Em uma planta descartável, obtenha PASTA e PLANTA com project show. Consulte blueprint catalog para domínios, nós, entradas/saídas e limites. Use blueprint query para obter mapas de grafos/vínculos e revisão, e scene query para o ID completo OBJETO de um objeto vazio existente. Confira a fonte com blueprint validate.",
+      "Use library list e library show quadro-de-luz para conferir dono e ajustes. Proponha o pronto isolado com --to e --set nome=valor; se o pronto exigir referências, descubra os IDs por scene query e use --ref nome=ID. Para instalar um conjunto, use --library @investigacao-basica --house com CASA obtida em scene query sem filtros. Não aplique ambas as prévias a partir de uma revisão antiga.",
+      "Para editar um grafo seu, defina GRAFO com o ID da consulta e copie o objeto desse ID de graphs para grafo-teste.json. Edite um valor no nó e use preview --id com --graph. --binding recebe um objeto {graph, refs} para o ID completo do dono; --changes aceita mapas {graphs, bindings}; --replace recebe os IDs de ação antiga e nova do catálogo. Se o programa recusar uma troca, ajuste os pinos de acordo com o catálogo e gere nova prévia.",
+      "Leia o JSON completo e publique um por vez, na mesma origem. Depois de instalar copie o ID do grafo criado da consulta e use library diff para comparar a cópia com o pronto atual. Undo e redo atuam sobre a última transação salva; se a revisão venceu, consulte e faça outra prévia."
+    ],
+    "result": "O catálogo explica os nós; validate e query identificam os vínculos, e a cópia instalada pode ser comparada com a Biblioteca.",
+    "commands": [
+      "./engine/run blueprint catalog",
+      "./engine/run blueprint library list",
+      "./engine/run blueprint library show quadro-de-luz",
+      "./engine/run --project \"$PASTA\" blueprint query --plan \"$PLANTA\" --json",
+      "./engine/run --project \"$PASTA\" blueprint validate --plan \"$PLANTA\"",
+      "./engine/run --project \"$PASTA\" blueprint preview --plan \"$PLANTA\" --library quadro-de-luz --to \"$OBJETO\" --set 'aviso_desligou=Energia cortada' --json > proposta-blueprint.json",
+      "./engine/run --project \"$PASTA\" blueprint apply --plan \"$PLANTA\" --proposal proposta-blueprint.json",
+      "./engine/run --project \"$PASTA\" blueprint preview --plan \"$PLANTA\" --id \"$GRAFO\" --graph grafo-teste.json --json > proposta-grafo.json",
+      "./engine/run --project \"$PASTA\" blueprint library diff \"$GRAFO\" --plan \"$PLANTA\"",
+      "./engine/run --project \"$PASTA\" blueprint undo --plan \"$PLANTA\"",
+      "./engine/run --project \"$PASTA\" blueprint redo --plan \"$PLANTA\""
+    ]
+  },
+  {
+    "id": "terminal-species-esboco-e-publicacao",
+    "group": "Terminal de autoria",
+    "title": "Conferir, importar, salvar e publicar a ficha de uma espécie",
+    "steps": [
+      "Defina PASTA como a raiz de um projeto descartável (project list/show). Consulte species list e escolha um nome novo, ou anote o ID de uma espécie existente em ID. species new devolve um envelope de esboço sem gravar. Copie só o objeto especie da saída para especie-teste.json; se abriu uma já salva com show, copie também o token para TOKEN.",
+      "Edite a ficha no criador ou mantenha a estrutura do esboço e consulte species check para os campos rejeitados e fatos ainda sem confirmação. Se vai importar modelo ou animações, guarde em GLB o caminho para um arquivo GLB próprio válido. species import copia o recurso e devolve nova especie: copie esse objeto para especie-teste.json antes de repetir com --target animacoes ou salvar. A ficha não é salva por import.",
+      "Use species mesh --species como prévia técnica de geometria; para uma salva, use --id no lugar de --species. Para prévia de um recurso direto, use --resource com caminho relativo às cenas, --scale, --z-up/--no-z-up e --clip com um nome que exista no recurso de animações quando necessários. Corrija escala, eixos e avisos na ficha.",
+      "Grave com species save; para editar uma espécie existente inclua --token \"$TOKEN\" do último show. Para publicar, guarde o ID salvo em ID e o token atualizado do recibo ou de novo show em TOKEN. Se as análises apontarem bloqueios, volte ao editor para preencher a ficha e rodar a prova de coerência. Publish escreve o pacote .vig da espécie em .umbra/especies; repita depois de salvar mudanças."
+    ],
+    "result": "A prateleira lista a espécie salva, a prévia identifica a malha e a publicação produz um pacote usável nas ocorrências.",
+    "commands": [
+      "./engine/run --project \"$PASTA\" species list",
+      "./engine/run --project \"$PASTA\" species new 'Criatura da oficina' --json > esboco-especie.json",
+      "./engine/run --project \"$PASTA\" species check --species especie-teste.json",
+      "./engine/run --project \"$PASTA\" species import --species especie-teste.json --target modelo --file \"$GLB\" --json > especie-com-modelo.json",
+      "./engine/run --project \"$PASTA\" species mesh --species especie-teste.json",
+      "./engine/run --project \"$PASTA\" species save --species especie-teste.json",
+      "./engine/run --project \"$PASTA\" species show \"$ID\"",
+      "./engine/run --project \"$PASTA\" species publish \"$ID\" --token \"$TOKEN\""
+    ]
+  },
+  {
+    "id": "terminal-cast-elenco-e-movimentos",
+    "group": "Terminal de autoria",
+    "title": "Conferir arquivos, editar o elenco e manter movimentos nomeados",
+    "steps": [
+      "Depois de preparar o elenco, use cast report ou abra Detalhes no painel Personagens. Compare o tempo, o pico de memória e o motivo do último preparo de cada modelo. Ao abrir o editor, a última versão disponível continua em uso até o novo elenco ficar pronto.",
+      "Escolha a raiz descartável em PASTA. Ponha em MODELO o caminho de um .glb, .gltf ou .fbx próprio e use cast check sem gravar. Para conferência de clipes externos, indique também --clips-file com o caminho de outro arquivo nesses formatos. Leia os clipes e papéis reconhecidos antes de preencher --clip PAPEL=CLIPE.",
+      "Use cast list para ver IDs de personagens e movimentos. Se visitante-teste estiver livre, importe com add e ajuste o nome com set. Para associar clipes, repita --clip com nomes vistos na conferência; com set, PAPEL= limpa a associação. Para herdar outro movimento de personagem, use --moves-like com ID da listagem; --clear-moves-like remove a herança.",
+      "Em movement-set, dê nome e ID ainda não usado e ajuste o limiar de corrida. Para preencher estados em --state NOME=ESTILO[,ESTILO][@QUANDO], consulte a lista de estilos/estados no painel Movimento e use IDs válidos. --remove-state retira estado pelo nome, --rate define intervalo, --crouch-depth ajusta a altura ao agachar, --weight muda pesos e --reset repõe campos opcionais. Veja o movimento na prévia do editor.",
+      "No projeto descartável, remova o personagem ou movimento criado somente se a listagem e a cena confirmarem que está sem uso. cast undo desfaz a última mudança de elenco; se quiser recuperar a remoção do personagem e não a do movimento, rode undo logo depois da remoção dele."
+    ],
+    "result": "O elenco lista os modelos e movimentos gravados; objetos que ainda usam o registro impedem a remoção indevida.",
+    "commands": [
+      "./engine/run --project \"$PASTA\" cast list",
+      "./engine/run --project \"$PASTA\" cast report",
+      "./engine/run --project \"$PASTA\" cast check \"$MODELO\"",
+      "./engine/run --project \"$PASTA\" cast add \"$MODELO\" --id visitante-teste --name Visitante",
+      "./engine/run --project \"$PASTA\" cast set visitante-teste --name 'Visitante da oficina'",
+      "./engine/run --project \"$PASTA\" cast remove visitante-teste",
+      "./engine/run --project \"$PASTA\" cast undo",
+      "./engine/run --project \"$PASTA\" cast movement-set andar-teste --name 'Andar de teste' --run-from 3",
+      "./engine/run --project \"$PASTA\" cast movement-remove andar-teste"
+    ]
+  },
+  {
+    "id": "terminal-importar-modelos-especificos",
+    "group": "Terminal de autoria",
+    "title": "Publicar um GLB próprio ou selecionar um nó de uma extração Unity",
+    "steps": [
+      "Escolha a raiz descartável em PASTA e a planta PLANTA com project show. Para um GLB próprio, guarde o caminho do arquivo em GLB e use import --model. O comando publica para a Biblioteca, não posiciona a peça. Para importação/reimportação comum de glTF com ID escolhido, use a Biblioteca ou change.",
+      "Só se tiver uma extração Unity compatível, coloque em EXTRACAO a pasta com room.json, room.bin e os demais arquivos referenciados. Para importar os móveis da extração use --source; para selecionar um único nó sem arquivo próprio, abra room.json, procure a entrada nodes e guarde seu id em NO. Dê um nome de recurso ainda não usado após o sinal de igual. Não misture --node e --model.",
+      "Leia os avisos e abra Biblioteca → Modelos. Busque pelo nome devolvido e arraste para o lugar de teste. Se a extração apontar que o nó tem arquivo próprio ou textura fora do formato aceito, importe o GLB original."
+    ],
+    "result": "O modelo fica disponível para inserir pela Biblioteca sem criar uma dependência da Unity no jogo.",
+    "commands": [
+      "./engine/run --project \"$PASTA\" import --plan \"$PLANTA\" --model \"$GLB\"",
+      "./engine/run --project \"$PASTA\" import --plan \"$PLANTA\" --source \"$EXTRACAO\" --node \"$NO=peca-de-teste\""
+    ]
+  },
+  {
+    "id": "terminal-manifesto-e-preparo",
+    "group": "Terminal de autoria",
+    "title": "Criar, consultar, conferir, atualizar e preparar uma ocorrência",
+    "steps": [
+      "Em PASTA, a raiz descartável de project show, use works occurrence list para ver IDs e works occurrence show para ler um manifesto. Para criar, use ID novo (o exemplo usa ronda-teste), escolha uma coordenada de vestígio no mundo pela vista do editor e guarde X,Y,Z, separados por vírgulas, em PONTO. Adapte a nota e a posição a um local acessível. A lista --vestigio é repetível; também pode informar hora, olho/frente, depósito, disjuntor e vigília. Com --casa use um ID jogável de scene query sobre o bairro; omita para área sem casa, ou planta principal quando não houver bairro.",
+      "Para editar, copie o manifesto de show do ID escolhido para manifesto-teste.json sem as chaves de relatório arquivos e token. Guarde o token retornado em TOKEN e o ID em ID. Edite o título ou outro campo e use check --manifesto para validar o rascunho. Depois use update com o token da versão aberta. Se venceu, consulte de novo e incorpore as mudanças da origem, sem trocar o token por tentativa.",
+      "Use check sem --manifesto para verificar no disco. Upgrade sem --apply só lista o que falta em regras de uma ocorrência existente; revise e só use --apply em cópia descartável. Para ocorrências em bairro, prepare gera .umbra/ocorrencias/ID/ e atualiza a revisão de preparo no manifesto; a saída mostra os caminhos. Para ocorrência na planta principal, use project build: works occurrence prepare recusa esse tipo.",
+      "Abra com case --ocorrencia depois de conferir contrato e local. O preparo depende da engine de desenvolvimento montada; se o pacote estiver ausente ou vencido, o lançamento de case pode prepará-lo. Não use o resgate automatizado como requisito para jogar."
+    ],
+    "result": "O manifesto salvo aparece na lista e, depois do preparo pertinente, a ocorrência abre com seus dados e regras.",
+    "commands": [
+      "./engine/run --project \"$PASTA\" works occurrence list --json",
+      "./engine/run --project \"$PASTA\" works occurrence create ronda-teste --titulo 'Ronda de teste' --contratante Oficina --cliente Morador --endereco 'Rua de teste' --pedido 'Verifique a marca' --valor 500 --vestigio \"marca|Marca no piso|Sinal de passagem|$PONTO\"",
+      "./engine/run --project \"$PASTA\" works occurrence show \"$ID\" --json",
+      "./engine/run --project \"$PASTA\" works occurrence check \"$ID\" --manifesto manifesto-teste.json",
+      "./engine/run --project \"$PASTA\" works occurrence update \"$ID\" --manifesto manifesto-teste.json --token \"$TOKEN\"",
+      "./engine/run --project \"$PASTA\" works occurrence check \"$ID\"",
+      "./engine/run --project \"$PASTA\" works occurrence upgrade \"$ID\"",
+      "./engine/run --project \"$PASTA\" works occurrence upgrade \"$ID\" --apply",
+      "./engine/run --project \"$PASTA\" works occurrence prepare \"$ID\"",
+      "./engine/run --project \"$PASTA\" case --ocorrencia \"$ID\""
+    ]
+  },
+  {
+    "id": "terminal-cenario-replay-e-percurso",
+    "group": "Terminal de desenvolvimento",
+    "title": "Automatizar uma investigação, gravar replay e medir o percurso de resgate",
+    "steps": [
+      "Para o teste da Casa de exemplo recém-criada, defina PASTA com sua raiz. Leia engine/tests/scenarios/casa-de-exemplo.json e execute-o com test scenario. Para adaptar, copie o arquivo para cenarios/percursos/ no seu projeto e ajuste id e steps. Use format 1, steps act/wait/expect/capture/reopen, com case opcional se precisa lançar uma ocorrência específica. Consulte IDs e caminhos com scene query e live state, e prefira wait com limite antes de um expect quando o evento for assíncrono.",
+      "O relatório em .umbra/dev/replay/execucoes traz o índice do passo que falhou, valor esperado, valor observado e logs, se disponíveis. Ajuste o cenário, não a expectativa para esconder a falha. capture gera PNG; reopen abre outra sessão com o mesmo save isolado daquela prova. Para os cenários nativos de referência compatíveis, test scenario --help lista os nomes e all.",
+      "Para um replay de exploração, use nome novo em replay record, faça o percurso pela janela e saia com Esc para gravar. Use replay play para repetir e replay verify para parar no primeiro quadro divergente; investigue nesse passo o estado da cena ou as entradas, mantendo o mesmo projeto. Use a rota JSONL e os relatórios que o comando indicar; não confunda a divergência da simulação com uma diferença de pixels.",
+      "Para a prova de resgate, escolha um projeto cujo módulo implemente esse percurso e confirme a ocorrência na lista; guarde o ID em ID e defina RESGATE como pasta nova e inexistente. O roteiro é específico desse caso, não da Casa de exemplo. O save fica em RESGATE/dados e o traço em quadros.csv (quadros-validacao.csv com validação). route repete o roteiro e compara metas em .umbra/dev/routes; use --help para ajustar pisos de FPS e tetos de tempo/memória. --sim-fps 30/60/144 é taxa de simulação, não FPS de renderização. As duas provas precisam de Vulkan mesmo sem janela."
+    ],
+    "result": "A prova de cenário indica o passo exato de uma falha, o replay indica o primeiro quadro divergente e o resgate separa save e métricas de cada rodada.",
+    "commands": [
+      "./engine/run --project \"$PASTA\" test scenario engine/tests/scenarios/casa-de-exemplo.json",
+      "./engine/run test scenario --help",
+      "./engine/run --project \"$PASTA\" replay record passeio-teste",
+      "./engine/run --project \"$PASTA\" replay play passeio-teste",
+      "./engine/run --project \"$PASTA\" replay verify passeio-teste",
+      "./engine/run --project \"$PASTA\" case --ocorrencia \"$ID\" --resgate \"$RESGATE\" --sim-fps 60 --headless",
+      "./engine/run --project \"$PASTA\" route \"$ID\" --runs 1 --sim-fps 60"
+    ]
+  },
+  {
+    "id": "terminal-diagnosticar-e-compilar",
+    "group": "Terminal de desenvolvimento",
+    "title": "Diagnosticar instalação, consultar dependências e separar build de preparo",
+    "steps": [
+      "Na árvore de desenvolvimento, use doctor para conferir SDK e Vulkan, e validate project para validar conteúdo, referências e o pacote já existente sem compilar. Se quer exigir um VG10 específico, descubra o caminho em project show e no recibo de geração e dê-o a --package. Guarde em PASTA a raiz do projeto descartável.",
+      "Use inspect engine para fontes e manifesto, module renderer para interfaces, wiring para ligações ou fontes fora do build, dependencies para requisitos e changes para mudanças desde o último build. Se houve erro, use inspect errors com --severity, --log ou --limit para localizar log, caminho e causa.",
+      "Use context module renderer para o contexto do módulo, context feature destruction para o estado do sistema e context dependencies lighting para seguir a cadeia. Em context entity, copie de scene query o ID completo para PECA e use a mesma origem (PLANTA conforme project show ou --district com o bairro).",
+      "build --engine-only compila a engine, menu e biblioteca de preparo, sem pacotes; build --affected reaproveita o grafo Ninja e pode também gerar pacotes do projeto. Para só gerar pacotes, use project build. Com uma sessão live compatível aberta, use reload shaders para publicar shaders; reload materials, textures ou models recompõe os pacotes e sinaliza a sessão. Para recalcular só a luz de um ambiente, obtenha o nome de um cômodo com scene query, guarde-o em COMODO e use rebuild lighting --room após gerar o pacote.",
+      "Use verify --affected --report numa árvore de desenvolvimento compatível para rodar a verificação integrada e ler as falhas, logs e artefatos indicados. Se usar baselines explícitos, obtenha o PNG de render e JSON de perfil antes, em condições equivalentes. Verificação com capturas/perfis requer Vulkan; autorias e consultas de fonte não exigem abrir uma janela."
+    ],
+    "result": "O diagnóstico separa erro de fonte, dependência ou pacote; os recibos dizem se a operação compilou, gerou pacotes ou recalculou luz.",
+    "commands": [
+      "./engine/run doctor",
+      "./engine/run --project \"$PASTA\" validate project",
+      "./engine/run inspect engine",
+      "./engine/run inspect module renderer",
+      "./engine/run inspect wiring",
+      "./engine/run inspect errors --severity error --limit 10",
+      "./engine/run inspect dependencies",
+      "./engine/run inspect changes",
+      "./engine/run context module renderer",
+      "./engine/run --project \"$PASTA\" context entity \"$PECA\" --plan \"$PLANTA\"",
+      "./engine/run context feature destruction",
+      "./engine/run context dependencies lighting",
+      "./engine/run build --engine-only",
+      "./engine/run --project \"$PASTA\" build --affected",
+      "./engine/run --project \"$PASTA\" reload shaders",
+      "./engine/run --project \"$PASTA\" rebuild lighting --room \"$COMODO\"",
+      "./engine/run --project \"$PASTA\" verify --affected --report"
+    ]
+  },
+  {
+    "id": "terminal-live-sessao-e-menu",
+    "group": "Terminal de desenvolvimento",
+    "title": "Abrir uma sessão live isolada, operar menus e controlar os quadros",
+    "steps": [
+      "Use uma montagem de desenvolvimento com Vulkan e um projeto descartável em PASTA. Defina DADOS como uma pasta nova para saves e preferências. Se outra sessão estiver em uso, não a interrompa sem confirmar que é sua. live connect (também start) abre sessão livre por padrão; pode usar --case com ID obtido por works occurrence list ou --jogo com a definição criada por play --output, não os dois. Para --jogo, não passe --weather. --size ajusta a janela fora do modo --case. --headless dispensa servidor gráfico, não Vulkan.",
+      "Com a sessão iniciada pela definição do jogo, use live menu sem seletor para ler tela e IDs habilitados. Escolha options se listado, leia os itens e use --set video.brightness=1.1. Use --choose back para voltar se estiver disponível; não presuma IDs do menu sem ler a tela. Use o mesmo --project nos controles seguintes.",
+      "Leia status e events, pause, avance um quadro com step, retome com resume e use reset apenas para reiniciar sua sessão de teste. Encerre com stop. Saves e ajustes da sessão ficam nos dados isolados; não são alterações na autoria."
+    ],
+    "result": "A sessão responde com tela, estados e eventos; é possível operar menus ou avançar o jogo sem misturar os dados da partida normal.",
+    "commands": [
+      "./engine/run --project \"$PASTA\" play --output jogo-live.json",
+      "./engine/run --project \"$PASTA\" live connect --jogo jogo-live.json --data \"$DADOS\"",
+      "./engine/run --project \"$PASTA\" live status",
+      "./engine/run --project \"$PASTA\" live menu",
+      "./engine/run --project \"$PASTA\" live menu --choose options",
+      "./engine/run --project \"$PASTA\" live menu --set video.brightness=1.1",
+      "./engine/run --project \"$PASTA\" live pause",
+      "./engine/run --project \"$PASTA\" live step",
+      "./engine/run --project \"$PASTA\" live resume",
+      "./engine/run --project \"$PASTA\" live events",
+      "./engine/run --project \"$PASTA\" live reset",
+      "./engine/run --project \"$PASTA\" live stop"
+    ]
+  },
+  {
+    "id": "terminal-live-vista-e-investigacao",
+    "group": "Terminal de desenvolvimento",
+    "title": "Inspecionar câmera, população, iluminação e ações com live",
+    "steps": [
+      "Siga a tarefa de sessão live para escolher PASTA e isolar DADOS. Para exercitar state, why, wait e act, obtenha ID de works occurrence list e abra essa ocorrência com live connect --case. Use state ou --section dialogue/evidence/npcs/player para descobrir IDs de fala e entidade, caminhos de estado e valores. Para wait --path clock, guarde em HORA um horário HH:MM que o relógio alcance no limite dado; --at-least compara número e --contains procura conteúdo em outros campos, em vez de --equals.",
+      "Com why, consulte action/collect, outcome/success ou line/ID da fala para entender o que falta. Para mirar uma entidade, guarde seu ID em ALVO e use act look --at, ou forneça X Y Z. act walk --to usa X Z ou X Y Z medidos na cena; press usa o ID de ação do Guia/configuração; key usa nome da SDL; click clica no centro; hold recebe ação e --seconds; say recebe ID da fala. Para item take/store/equip/stow/carry, leia o ID do item no inventário primeiro.",
+      "Em sessão de exploração, obtenha COMODO de scene query e use camera --room; ou informe --eye X Y Z e --look X Y Z juntos para uma pose medida. --room player devolve a câmera ao jogador. Use inspect player, um ID de modelo consultado ou o índice do colisor. Mude hora e clima, teste on/off em lanterna e luz de mesa, e compare debug e graphics. Em bairro com população, use population --hour e --settle para comparar estados da simulação.",
+      "Grave a imagem com live capture em caminho .png novo (sem caminho usa .umbra/dev/live.png). Desligue o modo de diagnóstico com debug off. Encerre a sessão isolada com stop."
+    ],
+    "result": "O estado e o motivo de uma ação estão visíveis no terminal e a captura registra a vista e o modo escolhidos.",
+    "commands": [
+      "./engine/run --project \"$PASTA\" live connect --case \"$ID\" --data \"$DADOS\"",
+      "./engine/run --project \"$PASTA\" live state --section clock",
+      "./engine/run --project \"$PASTA\" live why action/collect",
+      "./engine/run --project \"$PASTA\" live wait --path clock --equals \"$HORA\" --timeout 10",
+      "./engine/run --project \"$PASTA\" live act look --at \"$ALVO\"",
+      "./engine/run --project \"$PASTA\" live act press notebook",
+      "./engine/run --project \"$PASTA\" live camera --room \"$COMODO\"",
+      "./engine/run --project \"$PASTA\" live camera --room player",
+      "./engine/run --project \"$PASTA\" live time 20:30",
+      "./engine/run --project \"$PASTA\" live weather rain",
+      "./engine/run --project \"$PASTA\" live inspect player",
+      "./engine/run --project \"$PASTA\" live population --hour 18 --settle 3",
+      "./engine/run --project \"$PASTA\" live flashlight on",
+      "./engine/run --project \"$PASTA\" live lamp off",
+      "./engine/run --project \"$PASTA\" live graphics shadows off",
+      "./engine/run --project \"$PASTA\" live debug lod",
+      "./engine/run --project \"$PASTA\" live capture --output vista-live.png",
+      "./engine/run --project \"$PASTA\" live debug off",
+      "./engine/run --project \"$PASTA\" live stop"
+    ]
+  },
+  {
+    "id": "terminal-capturar-e-comparar-render",
+    "group": "Terminal de desenvolvimento",
+    "title": "Capturar passes Vulkan, comparar pixels e escolher opções nativas válidas",
+    "steps": [
+      "Com Vulkan disponível, escolha PASTA para uma cena de exercício e obtenha um nome de cômodo em COMODO usando scene query. render debug aceita off, normals, albedo, roughness, depth, shadows, indirect, reflections, overdraw, visibility, lod, collision e structure. Defina tempo, câmera e clima equivalentes para as imagens que pretende comparar; --time em capture é em segundos desde meia-noite, de 0 a 86400.",
+      "Gere um PNG de referência e outro depois da mudança planejada. render compare recebe os dois PNGs e grava um mapa de diferenças; compare imagens de mesma câmera, resolução e condições. Leia as métricas de pixels e abra o mapa para localizar as regiões que mudaram.",
+      "Para opções nativas, comece por uma entrada despachada por run, como --capture. Para criar a câmera, escolha --camera com o cômodo ou o par --eye/--look em metros, não ambos. --debug e --overlay são de captura; use --no-hud para imagem limpa e acrescente --blackout, --bloom ou --focus METROS depois da entrada válida. --period aceita day/dusk/night e --weather aceita dry/rain/storm; use --cast só em captura ou benchmark. --dlss e --raios só têm efeito onde suportados.",
+      "O executável rejeita combinar --jogo, --capture, --benchmark ou percursos na mesma execução. --benchmark faz os dois estados da lanterna: não adicione --flashlight. --headless requer execução automática compatível e não substitui Vulkan. Para definir o tamanho inicial, use --size LARGURAxALTURA; o benchmark exige 1920x1080 reais. Se quer abrir um arquivo de definição, gere com play --output como na tarefa live ou use play diretamente."
+    ],
+    "result": "Um PNG e um mapa de diferenças mostram o efeito visual isolado; a captura nativa registra seu custo e não abre a tela inicial do jogo.",
+    "commands": [
+      "./engine/run --project \"$PASTA\" render debug off --camera \"$COMODO\" --time 36000 --output referencia-render.png",
+      "./engine/run --project \"$PASTA\" render debug off --camera \"$COMODO\" --time 36000 --output atual-render.png",
+      "./engine/run --project \"$PASTA\" render compare --before referencia-render.png --after atual-render.png --output diferenca-render.png",
+      "./engine/run --project \"$PASTA\" --capture escuro-teste.png --blackout --camera \"$COMODO\" --time 36000 --weather rain --no-hud --headless",
+      "./engine/run --project \"$PASTA\" --benchmark --headless"
+    ]
+  },
+  {
+    "id": "terminal-modulo-nativo",
+    "group": "Terminal de desenvolvimento",
+    "title": "Compilar ou autorizar um módulo nativo",
+    "steps": [
+      "Use esta opção só para projetos cujo código você conhece. Um módulo nativo executa com as suas permissões. Para um projeto comum, não declare modulo em projeto.json.",
+      "Na árvore de desenvolvimento, defina PASTA como a raiz do projeto. O campo modulo indica o nome sem extensão. O CMake de nativo/ fornece o alvo modulo e escreve em .umbra/modulos/ com extensão .so no Linux ou .dll no Windows. build --module compila e autoriza o resultado.",
+      "Se recebeu um binário confiável para a mesma plataforma, compilador e versão do motor, use module-trust em vez de compilar. Repita a autorização se o binário mudar. Abra o editor normalmente e use Jogar."
+    ],
+    "result": "O editor carrega o módulo somente neste projeto. Exportar jogo inclui o binário da plataforma.",
+    "commands": [
+      "./engine/run --project \"$PASTA\" build --module",
+      "./engine/run --project \"$PASTA\" module-trust"
+    ]
+  },
+  {
+    "id": "terminal-perfis-e-regressoes",
+    "group": "Terminal de desenvolvimento",
+    "title": "Medir CPU, GPU, memória, texturas, física e shaders",
+    "steps": [
+      "Use a instalação de desenvolvimento e um projeto de referência compatível com a rota de perfil da sala. Rode profile gpu com saída de referência nova; a coleta usa 1080p nativo e mede lanterna ligada e desligada. Sem Vulkan não há medição; mantenha GPU, rota, resolução e modo de apresentação iguais.",
+      "Consulte outras seções com --input, sem medir outra vez: cpu para tempos de envio e carregamento, memory para alocações/RAM, textures para streaming, physics para colisões e shaders para passes e compilação/carregamento.",
+      "Depois da alteração sob avaliação, gere outro perfil em perfil-atual.json e use benchmark compare com --baseline e --current. Leia a regressão por métrica; --tolerance controla a piora percentual aceita. A opção nativa --profile ARQUIVO roda o benchmark e registra amostras brutas; para benchmark compare, use o JSON consolidado de profile, não confunda os dois formatos."
+    ],
+    "result": "A comparação usa perfis equivalentes e informa onde o tempo ou a memória pioraram, sem confundir com a taxa fixa da simulação.",
+    "commands": [
+      "./engine/run profile gpu --output perfil-base.json",
+      "./engine/run profile cpu --input perfil-base.json",
+      "./engine/run profile memory --input perfil-base.json",
+      "./engine/run profile textures --input perfil-base.json",
+      "./engine/run profile physics --input perfil-base.json",
+      "./engine/run profile shaders --input perfil-base.json",
+      "./engine/run profile gpu --output perfil-atual.json",
+      "./engine/run benchmark compare --baseline perfil-base.json --current perfil-atual.json --tolerance 5",
+      "./engine/run --profile amostras-nativas.txt --headless"
+    ]
+  },
+  {
+    "id": "terminal-bancada-isolada",
+    "group": "Terminal de desenvolvimento",
+    "title": "Linux: montar uma bancada, operar o editor virtual e comparar capturas e quadros",
+    "steps": [
+      "Para bench build, escolha MONTAGEM como pasta nova descartável fora de engine/build e PASTA como raiz de uma cópia do projeto em project show. A montagem isola compilação e gerados; pode referenciar o conteúdo autoral da origem. Para uma revisão existente, --commit HEAD exporta uma cópia limpa sem trocar a árvore atual; --head recebe arquivos de engine a tomar de HEAD numa montagem de trabalho.",
+      "Para ensaiar instalação, escolha DESTINO como um diretório de build existente e descartável diferente da montagem, com tudo fechado, e mantenha PASTA descartável porque os pacotes ativos também são substituídos. Rode install e leia o backup do recibo; use install --undo com o mesmo destino para restaurar antes de limpar a bancada.",
+      "Obtenha PLANTA pelo project show. Abra bench editor start --plan com a montagem escolhida; para bairro, substitua por --district com o caminho do arquivo. O editor virtual precisa de dependências GNOME/D-Bus e Vulkan. Tire um PNG inicial, use bench editor do --help para consultar ações, obtenha X e Y em pixels na captura de 1920×1080 e envie por exemplo click X Y ou key ctrl+k. Tire outro PNG e encerre a sessão virtual.",
+      "Use bench sheet para colocar as duas capturas lado a lado. Para bench frames, use o caminho CSV de quadros que saiu do resgate automatizado (variável QUADROS) ou um CSV próprio com colunas *_ms; compare p50 e p99, não só a média. Só use bench clean depois de guardar as provas e restaurar a instalação: remove os temporários da bancada ativa, inclusive backups mantidos ali."
+    ],
+    "result": "A montagem e a instalação são separadas, a prancha mostra as duas vistas e o relatório de quadros revela a cauda de latência.",
+    "commands": [
+      "./engine/run --project \"$PASTA\" bench build --out \"$MONTAGEM\"",
+      "./engine/run --project \"$PASTA\" bench install \"$MONTAGEM\" --into \"$DESTINO\"",
+      "./engine/run --project \"$PASTA\" bench install --into \"$DESTINO\" --undo",
+      "./engine/run --project \"$PASTA\" bench editor start --plan \"$PLANTA\" --build \"$MONTAGEM\"",
+      "./engine/run --project \"$PASTA\" bench editor shot antes-bancada.png",
+      "./engine/run bench editor do --help",
+      "./engine/run --project \"$PASTA\" bench editor do \"click $X $Y\" 'key ctrl+k'",
+      "./engine/run --project \"$PASTA\" bench editor shot depois-bancada.png",
+      "./engine/run --project \"$PASTA\" bench editor stop",
+      "./engine/run bench sheet prancha-bancada.png antes-bancada.png depois-bancada.png --columns 2",
+      "./engine/run bench frames \"$QUADROS\"",
+      "./engine/run --project \"$PASTA\" bench clean"
+    ]
+  },
+  {
+    "id": "amostra",
+    "group": "Prontos · Investigação",
+    "title": "Coleta de amostra",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Coleta de amostra. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Coloque na casa um modelo da Biblioteca que possa ser recolhido e marque-o com a propriedade numérica amostra = 1. Habilite o kit de amostras para o personagem jogável e deixe-o na mão no teste.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. No vínculo, defina Alcance em 2 m e dê um aviso reconhecível. Mire de perto e use Coletar; antes, tente sem o kit para comparar."
+    ],
+    "result": "O objeto é recolhido e aparece em Caderno → Amostras; o evento registrado pode alimentar outras regras.",
+    "commands": [
+      "./engine/run blueprint library show amostra"
+    ]
+  },
+  {
+    "id": "amplificador",
+    "group": "Prontos · Aparelhos",
+    "title": "Amplificador",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Amplificador. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Na casa, selecione uma caixa compatível e defina Uso no jogo → Amplificador. Garanta energia e chão livre para apoiar a caixa.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. No vínculo, ajuste Alcance e Ruído acima de zero. Use Interagir junto à caixa e abra os controles pela ação Amplificador. Ligue, pegue e apoie a caixa em outro ponto; se estiver configurada para microfonia, experimente a ação correspondente."
+    ],
+    "result": "A caixa ligada produz ruído no novo ponto; o painel e os avisos indicam se faltam energia ou condições de apoio.",
+    "commands": [
+      "./engine/run blueprint library show amplificador"
+    ]
+  },
+  {
+    "id": "apoio-que-cede",
+    "group": "Prontos · Casa",
+    "title": "Apoio que cede",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Apoio que cede. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Numa casa de teste, marque um objeto ou porta junto ao trecho com a propriedade apoio = 1, ou use um ponto de apoio da ocorrência. Habilite um emissor de golpe/rombo para a prova.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste Espera para 3 s e o alcance do apoio para incluir o ponto próximo da parede. Na partida de teste, provoque o rombo e afaste-se; compare com um impacto mais longe do apoio."
+    ],
+    "result": "O apoio próximo avisa antes de cair e emite desabou; a queda não altera a planta salva.",
+    "commands": [
+      "./engine/run blueprint library show apoio-que-cede"
+    ]
+  },
+  {
+    "id": "arma-de-fogo",
+    "group": "Prontos · Equipamento",
+    "title": "Arma de fogo",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Arma de fogo. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Num projeto de teste, configure um personagem capaz de carregar o item da arma e um modelo de equipamento quando quiser vê-lo nas mãos. Instale a regra de dano compatível com o alvo de simulação.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. No vínculo, dê ao personagem a arma ao começar e diferencie capacidade, munição carregada e reserva. No jogo, empunhe, firme a mira com a ação configurada, dispare num alvo de teste e recarregue."
+    ],
+    "result": "A munição da arma e da reserva muda separadamente; o grafo emite golpe_na_pessoa ou golpe_na_estrutura conforme o alvo virtual.",
+    "commands": [
+      "./engine/run blueprint library show arma-de-fogo"
+    ]
+  },
+  {
+    "id": "armadilha",
+    "group": "Prontos · Equipamento",
+    "title": "Armadilha",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Armadilha. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Configure o personagem para carregar armadilhas e use um alvo de simulação da espécie ou grupo escolhido. Comece com uma unidade no vínculo ou retire do depósito.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste Quem a dispara para criatura, Alcance da armadilha e Tempo presa. Empunhe o item, mire uma superfície compatível com a opção Só parede e use a ação de armar. Faça uma criatura de teste atravessar o raio; depois use recolher conforme a indicação."
+    ],
+    "result": "A armadilha dispara uma vez, avisa e segura a criatura pelo prazo configurado.",
+    "commands": [
+      "./engine/run blueprint library show armadilha"
+    ]
+  },
+  {
+    "id": "auto-resgate",
+    "group": "Prontos · Jogador",
+    "title": "Soterrado",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Soterrado. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Num teste descartável, use uma regra que emita desabou e uma ação de socorrer mantida. Configure o Raio para incluir a posição inicial do jogador no teste.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste o Tempo para se soltar para alguns segundos e reproduza um desabamento no alcance. Segure Socorrer, solte e segure de novo. Compare com um desabamento distante."
+    ],
+    "result": "O jogador fica soterrado, perde vida e preserva o progresso de escavação entre pressões; ao completar, fica livre.",
+    "commands": [
+      "./engine/run blueprint library show auto-resgate"
+    ]
+  },
+  {
+    "id": "bater-e-ser-recebido",
+    "group": "Prontos · Pessoas",
+    "title": "Bater e ser recebido",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Bater e ser recebido. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Marque uma porta encostada da casa com porta_de_visita = 1 e um NPC com recebe_visitas = 1. Deixe caminho livre entre os dois. Para fala, dê título ao assunto do NPC e ponha o mesmo título no ajuste Fala.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste Espera para 2 s. Do lado de fora, mire a porta e use Conversar/Bater. Aguarde, entre e observe o NPC. Teste primeiro sem a propriedade para conferir o que a marca muda."
+    ],
+    "result": "A porta inicia trancada; a pessoa abre depois da batida, a porta encosta após a entrada e a fala configurada pode tocar.",
+    "commands": [
+      "./engine/run blueprint library show bater-e-ser-recebido"
+    ]
+  },
+  {
+    "id": "caderno",
+    "group": "Prontos · Investigação",
+    "title": "Caderno",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Caderno. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use uma casa ou ocorrência com ao menos um Vestígio e disponibilize a ação Caderno ao personagem.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Registre a pista com Coletar e dispare Caderno. Escolha Vestígios para ler essa prova e Caso para criar uma nota."
+    ],
+    "result": "O painel abre com oito abas; a prova registrada e a nota ficam distinguíveis.",
+    "commands": [
+      "./engine/run blueprint library show caderno"
+    ]
+  },
+  {
+    "id": "camera-de-vigilancia",
+    "group": "Prontos · Aparelhos",
+    "title": "Câmera de vigilância",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Câmera de vigilância. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Dê ao jogador uma câmera inicial ou do depósito e instale Monitor se quiser acompanhar as imagens. Deixe um caminho livre para um NPC atravessar à frente do aparelho.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste Quem registra para npc, alcance e ângulo para cobrir a passagem, e o período de anotar para conter a hora inicial. Empunhe, use Instalar mirando uma superfície e faça o NPC passar dentro do campo; depois repita fora dele."
+    ],
+    "result": "A câmera de vigilância avisa e deixa nota no caderno na faixa de horário; o Monitor mostra imagens ao vivo ou gravadas.",
+    "commands": [
+      "./engine/run blueprint library show camera-de-vigilancia"
+    ]
+  },
+  {
+    "id": "camera-termica",
+    "group": "Prontos · Investigação",
+    "title": "Câmera térmica",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Câmera térmica. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Marque um objeto quente com a propriedade temperatura = 35 e deixe outro sem marca para comparar. Permita que o jogador carregue câmera térmica.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. No vínculo, defina uma câmera ao começar e alcance de 5 m. Empunhe pelo inventário, mire nos dois objetos dentro do alcance e depois se afaste."
+    ],
+    "result": "A leitura na tela varia ao mirar o objeto marcado e deixa de se aplicar fora do alcance.",
+    "commands": [
+      "./engine/run blueprint library show camera-termica"
+    ]
+  },
+  {
+    "id": "carregar-e-abrigar",
+    "group": "Prontos · Pessoas",
+    "title": "Carregar e abrigar",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Carregar e abrigar. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use uma casa de teste com um NPC ferido e uma cama ou sofá marcado com abrigo = 1. Deixe espaço ao redor; se testar com ferido leve, habilite Também quem anda.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Defina alcance de pega e de abrigo. Aproxime-se do NPC, acione Carregar, atravesse a casa e use a ação de acomodar/abrigar junto da cama. Use Interagir no abrigo ocupado para retirá-lo."
+    ],
+    "result": "O NPC passa do ombro ao abrigo, a marca abrigo_ocupado indica ocupação até a retirada e o NPC volta a ficar acessível.",
+    "commands": [
+      "./engine/run blueprint library show carregar-e-abrigar"
+    ]
+  },
+  {
+    "id": "casa-habitavel",
+    "group": "Prontos · Pessoas",
+    "title": "Casa habitável",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Casa habitável. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Marque um objeto indispensável com essencial = 1. Em uma cópia de exercício, configure parede danificável e um evento de rombo/desabamento próximo a ele.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Provoque um rombo a menos de 1 m da marca, depois compare com outro longe em partida nova. Ajuste Tempo de limpeza para um prazo curto e observe marcas em pessoas saudáveis depois do incidente."
+    ],
+    "result": "O rombo próximo torna a casa inabitável; a limpeza retira marcas de quem está bem após o prazo do relógio do jogo.",
+    "commands": [
+      "./engine/run blueprint library show casa-habitavel"
+    ]
+  },
+  {
+    "id": "clima-por-horario",
+    "group": "Prontos · Tempo",
+    "title": "Clima por horário",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Clima por horário. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Configure duas faixas: Hora 1 em 8 h com chuva e Hora 2 em 16 h com seco. Ajuste a abertura da ocorrência para perto de uma delas.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Entre pouco antes da transição, olhe para fora e acompanhe o relógio. Reabra depois da hora 2 para conferir o clima de início."
+    ],
+    "result": "A chuva entra na primeira faixa e sai na segunda; uma partida nova já começa com o clima correspondente à hora.",
+    "commands": [
+      "./engine/run blueprint library show clima-por-horario"
+    ]
+  },
+  {
+    "id": "conversa-por-assuntos",
+    "group": "Prontos · Conversa",
+    "title": "Conversa por assuntos",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Conversa por assuntos. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Instale uma vez por casa, não nos NPCs individualmente. Em Falas do NPC, dê um título a cada assunto; habilite Caderno se quiser ler relatos.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ative Registrar relatos e configure o alcance. Para assunto condicional, use Assunto restrito com um título ou ID de fala e Registro exigido com o ID de um Vestígio. Aproxime-se, use Conversar e escolha o assunto; compare antes e depois de registrar a prova."
+    ],
+    "result": "A lista de assuntos muda com o registro exigido; o depoimento aparece no caderno quando habilitado.",
+    "commands": [
+      "./engine/run blueprint library show conversa-por-assuntos"
+    ]
+  },
+  {
+    "id": "criatura-com-hospedeiro",
+    "group": "Prontos · Criaturas",
+    "title": "Criatura com hospedeiro",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Criatura com hospedeiro. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use uma criatura de ficha publicada que possa hospedar-se. No vínculo, aponte Criatura para o indivíduo, Hospedeiro para o NPC ou jogador e Alimento para o objeto ou ponto alcançável.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ponha Hora da fome próxima do início em segundos desde a meia-noite (10:00 é 36000), configure a Quantidade e teste com passagem livre para ida e volta."
+    ],
+    "result": "A criatura sai do hospedeiro, alimenta-se e volta a se abrigar; a ficha determina sua dependência do hospedeiro.",
+    "commands": [
+      "./engine/run blueprint library show criatura-com-hospedeiro"
+    ]
+  },
+  {
+    "id": "criatura-que-ataca",
+    "group": "Prontos · Criaturas",
+    "title": "Criatura que ataca",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Criatura que ataca. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Insira um indivíduo de espécie com percepção, ação de ataque e potência na ficha. Para testar ferimentos, use Saúde do jogador e Ferimento de pessoa; para dano no cenário, uma regra de estrutura.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Edite Aviso de ataque com {a} para o nome e ajuste Raio do golpe. Atraia a criatura de teste para sua linha de visão; observe o aviso e reproduza um bote que erre o jogador e pegue o cenário."
+    ],
+    "result": "O aviso aparece quando a criatura ataca ou perde parte; o bote que pega a casa pode emitir golpe_na_estrutura.",
+    "commands": [
+      "./engine/run blueprint library show criatura-que-ataca"
+    ]
+  },
+  {
+    "id": "criatura-que-foge",
+    "group": "Prontos · Criaturas",
+    "title": "Criatura que foge",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Criatura que foge. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Insira uma criatura com uma parte que possa perder, marque um ponto alcançável com refugio = 1 e aponte a referência Saída para um ponto alternativo.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste o raio de saída, provoque a perda da parte na partida simulada e observe a fuga. Compare com um teste sem refúgio próximo."
+    ],
+    "result": "A criatura corre para o refúgio ou saída; ao sair pelo alvo de saída ela some e emite escapou.",
+    "commands": [
+      "./engine/run blueprint library show criatura-que-foge"
+    ]
+  },
+  {
+    "id": "criatura-que-morre",
+    "group": "Prontos · Criaturas",
+    "title": "Criatura que morre",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Criatura que morre. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use uma criatura de ficha publicada e uma regra de golpe ou disparo simulado. Configure um alvo cujas partes e condição de morte sejam distinguíveis.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Escolha Dano por projétil e ative Emitir ameaça eliminada se a morte deve encerrar a ocorrência. Em uma partida descartável, acerte as partes do alvo virtual e observe a mudança até a morte."
+    ],
+    "result": "O aviso de morte distingue esse desfecho de uma parte perdida; ameaca_eliminada é emitido somente quando a opção permite.",
+    "commands": [
+      "./engine/run blueprint library show criatura-que-morre"
+    ]
+  },
+  {
+    "id": "criatura-que-muda",
+    "group": "Prontos · Criaturas",
+    "title": "Criatura que muda",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Criatura que muda. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Configure na ficha da espécie uma mudança de forma e sua condição; coloque a criatura no cenário e habilite o Caderno para ler o registro.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste Alcance de visão para 6 m e edite Aviso de mudança. Provoque a condição da ficha uma vez à vista do jogador e outra fora de alcance, em outro teste."
+    ],
+    "result": "A mudança vista gera aviso e nota no caderno; mudar fora da visão não dá ao jogador o mesmo registro.",
+    "commands": [
+      "./engine/run blueprint library show criatura-que-muda"
+    ]
+  },
+  {
+    "id": "criatura-soterrada",
+    "group": "Prontos · Criaturas",
+    "title": "Criatura soterrada",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Criatura soterrada. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Coloque uma criatura de ficha publicada perto de um apoio de teste que possa emitir desabou. Deixe outra fora do raio para comparação, se quiser.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste Raio para cobrir só a primeira e Segundos soterrada para um intervalo curto. Provoque o desabamento na partida de teste e acompanhe os dois indivíduos."
+    ],
+    "result": "A criatura atingida fica presa e oculta até o prazo e reaparece com o aviso de saída.",
+    "commands": [
+      "./engine/run blueprint library show criatura-soterrada"
+    ]
+  },
+  {
+    "id": "derrota-e-recuperacao",
+    "group": "Prontos · Jogador",
+    "title": "Derrota e recuperação",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Derrota e recuperação. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Habilite Saúde do jogador e uma fonte de dano de simulação. Marque um ponto livre com recuperacao = 1 para controlar o local em que se acorda.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste tempo desacordado, horas a adiantar e Vida ao acordar. Deixe a vida chegar a zero no teste e acompanhe o relógio e a posição ao despertar."
+    ],
+    "result": "Os controles param durante o desmaio; depois o jogador recupera vida e acorda no ponto escolhido, ou onde caiu se não houver marca.",
+    "commands": [
+      "./engine/run blueprint library show derrota-e-recuperacao"
+    ]
+  },
+  {
+    "id": "desfecho-por-ameaca",
+    "group": "Prontos · Partida",
+    "title": "Desfecho por ameaça",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Desfecho por ameaça. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use um contrato de teste com indivíduos e regras capazes de emitir ameaca_eliminada ou escapou. Se usar hospedeiro, confira também o ramo hospedeiro_morto.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Configure Vivos para o sucesso e o mínimo para não fracassar conforme o elenco de teste. Simule a resolução com todos vivos e depois com menos sobreviventes ou fuga, em partida nova. Abra o Relatório se estiver instalado."
+    ],
+    "result": "O relatório e o aviso distinguem sucesso, parcial e fracasso; o motivo muda conforme evento e sobreviventes.",
+    "commands": [
+      "./engine/run blueprint library show desfecho-por-ameaca"
+    ]
+  },
+  {
+    "id": "desfecho-por-vestigios",
+    "group": "Prontos · Partida",
+    "title": "Desfecho por vestígios",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Desfecho por vestígios. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Crie objetos com Vestígio ou pontos da ocorrência com Vestígios do lugar e instale Caderno. Se já houver desfecho equivalente, use-o no lugar de uma segunda regra.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste Provas necessárias para 2 em uma casa de teste com duas pistas e edite Motivo. Em ocorrência com mais vestígios, conte todos os exigidos pelo manifesto. Registre um e depois o outro e abra o Relatório."
+    ],
+    "result": "O evento registrado reconta as provas. A partida só termina ao atingir o total aplicável e mostra o motivo configurado.",
+    "commands": [
+      "./engine/run blueprint library show desfecho-por-vestigios"
+    ]
+  },
+  {
+    "id": "disjuntor",
+    "group": "Prontos · Casa",
+    "title": "Disjuntor",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Disjuntor. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use o Quadro de luz do manifesto em ocorrência com casa, ou marque um objeto com disjuntor = 1 na cena. Tenha uma luz ou aparelho alimentado pela casa.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Mantenha Grupo do disjuntor igual à marca do alvo e ajuste alcance para 2 m. Use Disjuntor perto do quadro, repita para religar e compare tentando distante."
+    ],
+    "result": "A energia alterna e aparecem avisos de ligado, desligado ou fora de alcance.",
+    "commands": [
+      "./engine/run blueprint library show disjuntor"
+    ]
+  },
+  {
+    "id": "estrutura-danificada",
+    "group": "Prontos · Casa",
+    "title": "Parede que se rompe",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Parede que se rompe. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Prepare uma parede ou piso destrutível em uma casa de teste. Instale uma origem de golpe, por exemplo Ferramenta de golpe, para emitir golpe_na_estrutura com um ponto válido.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Configure Força em 1 para comparar a marca em madeira fina, depois um valor maior conforme o material do cenário. Ajuste Raio e gere outro golpe virtual no mesmo ponto após reiniciar."
+    ],
+    "result": "O teste mostra marca ou ruptura, ruído e a variável danificada; o rombo não fica na autoria.",
+    "commands": [
+      "./engine/run blueprint library show estrutura-danificada"
+    ]
+  },
+  {
+    "id": "evacuacao",
+    "group": "Prontos · Pessoas",
+    "title": "Evacuação",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Evacuação. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Marque a porta de saída com saida = 1 e ponha pontos com reuniao = 1 no exterior, um por NPC, com caminho livre. Use NPCs que consigam andar.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste alcance do pedido e ritmo. Aproxime-se de alguém e faça a ação Evacuar; repita para cancelar. Para testar sem ação manual, ative Ao desabar e reproduza o evento na ocorrência de teste."
+    ],
+    "result": "As saídas destrancam, as pessoas andam até pontos diferentes e o novo pedido cancela a evacuação.",
+    "commands": [
+      "./engine/run blueprint library show evacuacao"
+    ]
+  },
+  {
+    "id": "examinar-objeto",
+    "group": "Prontos · Objetos",
+    "title": "Objeto que se examina",
+    "steps": [
+      "Escolha um objeto de cenário com espaço para olhar de perto.",
+      "Na Biblioteca → Blueprints → Prontos, busque Objeto que se examina e arraste até o objeto, ou selecione o alvo antes de usar Enter no pronto. No Blueprint do Inspetor, preencha Nota com uma frase que identifique o objeto.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Inicie a partida, mire no objeto, use Interagir e depois feche a inspeção para voltar a andar."
+    ],
+    "result": "O objeto aparece em exame próximo com a nota, sem precisar registrar uma prova.",
+    "commands": [
+      "./engine/run blueprint library show examinar-objeto"
+    ]
+  },
+  {
+    "id": "ferimento-de-pessoa",
+    "group": "Prontos · Pessoas",
+    "title": "Ferimento de pessoa",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Ferimento de pessoa. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use um NPC de teste com uma fonte de golpe_na_pessoa ou uma criatura de ficha que possa atingir NPCs. Para testar golpe comum, deixe a opção Só ataques de criaturas de ficha desligada.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste Tempo crítica e Tempo ferida. No teste, provoque um golpe leve e compare a recuperação com a progressão após golpes repetidos ou desabamento. Faça outro teste com Socorro antes de vencer o prazo crítico."
+    ],
+    "result": "O estado pode passar por ferida, crítica e morta; o socorro pode estabilizar a pessoa e o desabamento próximo pode soterrá-la.",
+    "commands": [
+      "./engine/run blueprint library show ferimento-de-pessoa"
+    ]
+  },
+  {
+    "id": "ferramenta-de-golpe",
+    "group": "Prontos · Equipamento",
+    "title": "Ferramenta de golpe",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Ferramenta de golpe. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Habilite martelo para o personagem e dê uma unidade inicial ou no depósito. Use uma estrutura virtual marcada para receber o evento e a regra Parede que se rompe se quiser ver dano.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste alcance para 1,5 m e ruído acima de zero. Empunhe pela ação Martelo e acione o golpe na partida de teste, primeiro fora do alcance e depois bem perto."
+    ],
+    "result": "O alvo no alcance recebe o evento de golpe e o ruído; uma pancada em pessoa virtual emite valor 0, diferente do número de projéteis.",
+    "commands": [
+      "./engine/run blueprint library show ferramenta-de-golpe"
+    ]
+  },
+  {
+    "id": "foto",
+    "group": "Prontos · Aparelhos",
+    "title": "Fotografia",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Fotografia. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use uma partida com acesso à ação Foto e Caderno para ver o álbum. Ajuste Aviso da foto para uma frase fácil de reconhecer.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Abra o visor pela ação Foto, enquadre um objeto, use clique ou a ação de disparo e feche o visor para abrir o caderno."
+    ],
+    "result": "O aviso aparece e a fotografia tirada fica em Caderno → Álbum.",
+    "commands": [
+      "./engine/run blueprint library show foto"
+    ]
+  },
+  {
+    "id": "gravador",
+    "group": "Prontos · Aparelhos",
+    "title": "Gravador de fita",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Gravador de fita. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Marque um objeto em Uso no jogo → Gravador, ou disponibilize um gravador que o jogador possa empunhar. Instale Caderno para conferir as fitas arquivadas.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Defina alcance e ângulo para um ponto acessível. Use Interagir mirando o gravador (ou com o aparelho na mão), grave perto de uma fonte audível, pare, reproduza, experimente repetir e arquive a fita."
+    ],
+    "result": "O painel marca o estado da fita, e a gravação arquivada pode ser ouvida em Áudio no Caderno.",
+    "commands": [
+      "./engine/run blueprint library show gravador"
+    ]
+  },
+  {
+    "id": "guia-e-dificuldade",
+    "group": "Prontos · Aprendizado",
+    "title": "Guia e dificuldade",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Guia e dificuldade. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Em uma partida de teste com ações do jogador configuradas, ative Perguntar no começo e ajuste o Título. Se não quiser pergunta, escolha a Dificuldade de partida.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Comece uma partida, escolha Normal e use a ação Guia para ler seus comandos e mudar a dificuldade. Compare com a abertura sem a pergunta."
+    ],
+    "result": "O nível escolhido aparece no Guia e a lista usa os comandos válidos para a partida.",
+    "commands": [
+      "./engine/run blueprint library show guia-e-dificuldade"
+    ]
+  },
+  {
+    "id": "inventario-e-deposito",
+    "group": "Prontos · Equipamento",
+    "title": "Inventário e depósito",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Inventário e depósito. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use o ponto de depósito da ocorrência ou marque um objeto com deposito = 1. Habilite no personagem os itens do teste.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Configure Nome e Alcance e ponha, por exemplo, uma câmera no estoque. Abra Inventário longe da caixa e depois dentro do alcance, retire a câmera, empunhe, guarde e devolva."
+    ],
+    "result": "O inventário do jogador e o estoque do depósito aparecem como listas distintas, e a transferência só funciona perto do ponto.",
+    "commands": [
+      "./engine/run blueprint library show inventario-e-deposito"
+    ]
+  },
+  {
+    "id": "lanterna",
+    "group": "Prontos · Equipamento",
+    "title": "Lanterna",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Lanterna. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use um personagem que possa carregar lanterna. Escolha o Som do botão e um Aviso para quem não sabe usar.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Entre num cômodo escuro e use a ação Lanterna duas vezes; compare com outro personagem sem permissão, se configurado."
+    ],
+    "result": "O facho acende e apaga no personagem equipado; sem a habilidade, o aviso explica a recusa.",
+    "commands": [
+      "./engine/run blueprint library show lanterna"
+    ]
+  },
+  {
+    "id": "licoes",
+    "group": "Prontos · Aprendizado",
+    "title": "Lições",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Lições. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Instale Guia e dificuldade e as regras das ações que quer ensinar: registro, Caderno, saúde ou socorro. Em Lições, edite Texto do vestígio com uma orientação curta.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Comece em Fácil ou Normal e aproxime-se de um vestígio. Registre, abra o Caderno e provoque um desabamento de teste se quiser ler a lição de socorro. Repita em dificuldade superior."
+    ],
+    "result": "As dicas ensinam as ações no contexto e deixam de aparecer em Difícil e Extrema.",
+    "commands": [
+      "./engine/run blueprint library show licoes"
+    ]
+  },
+  {
+    "id": "luto-e-desconfianca",
+    "group": "Prontos · Pessoas",
+    "title": "Luto e desconfiança",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Luto e desconfiança. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Monte uma ocorrência de teste com dois NPCs que possam ver um ao outro e uma regra de ferimento de pessoa. Ajuste Alcance da visão e um prazo de choque que dê para observar.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Provoque a morte simulada de um NPC no campo de visão do outro, ou faça o outro encontrar o corpo. Compare a postura e as propriedades com valores antes da ocorrência; para desconfiança, use o evento simulado cuja causa é tiro."
+    ],
+    "result": "A testemunha entra em choque e recebe luto; a desconfiança cresce quando a regra reconhece morte por tiro.",
+    "commands": [
+      "./engine/run blueprint library show luto-e-desconfianca"
+    ]
+  },
+  {
+    "id": "luz-do-interruptor",
+    "group": "Prontos · Casa",
+    "title": "Luz do interruptor",
+    "steps": [
+      "Abra uma casa com interruptor arquitetônico existente; este pronto não cria a peça.",
+      "Na Biblioteca → Blueprints → Prontos, busque Luz do interruptor e arraste até o interruptor, ou selecione-o antes de usar Enter no pronto. No Blueprint do Inspetor, preencha a referência Luz com a luminária da casa que deve responder.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Entre no teste, aproxime-se do interruptor e use Interagir duas vezes. Compare essa lâmpada com outra que não foi vinculada."
+    ],
+    "result": "A luminária referenciada alterna entre acesa e apagada sem trocar a energia geral da casa.",
+    "commands": [
+      "./engine/run blueprint library show luz-do-interruptor"
+    ]
+  },
+  {
+    "id": "luz-ultravioleta",
+    "group": "Prontos · Investigação",
+    "title": "Luz ultravioleta",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Luz ultravioleta. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Marque um objeto com marca_uv = 1 e deixe um semelhante sem marca. Disponibilize lanterna UV no inventário e Caderno para ver a prova.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Dê uma unidade ao começar e ajuste Alcance da luz e Ângulo. Empunhe a UV e varra a parede: leve a marca do lado do facho para o centro da visão e depois repita."
+    ],
+    "result": "O objeto marcado é destacado no facho, vira prova uma vez ao centralizar e emite registrado.",
+    "commands": [
+      "./engine/run blueprint library show luz-ultravioleta"
+    ]
+  },
+  {
+    "id": "microfone-de-contato",
+    "group": "Prontos · Investigação",
+    "title": "Microfone de contato",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Microfone de contato. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Vincule Fonte do som a um objeto ou pessoa atrás de uma parede, escolha o clipe audível e disponibilize um microfone ao jogador.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste Alcance da mão para caber junto à parede e Ganho para distinguir mudanças. Empunhe pelo inventário, chegue perto da parede e compare a intensidade do som ao mover a mira perto e longe da fonte."
+    ],
+    "result": "O microfone deixa ouvir o clipe pela parede com intensidade maior perto da fonte.",
+    "commands": [
+      "./engine/run blueprint library show microfone-de-contato"
+    ]
+  },
+  {
+    "id": "monitor",
+    "group": "Prontos · Aparelhos",
+    "title": "Monitor de câmeras",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Monitor de câmeras. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Instale Câmera de vigilância, dê uma câmera ao jogador, fixe-a e inclua um alvo que possa passar na frente. Não é necessário criar um objeto monitor para chamar o painel pela ação.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Acione Monitor, selecione a câmera instalada e confira a vista ao vivo. Provoque uma gravação na câmera e procure-a de novo no painel."
+    ],
+    "result": "O painel lista as câmeras fixadas e distingue as imagens ao vivo das gravadas.",
+    "commands": [
+      "./engine/run blueprint library show monitor"
+    ]
+  },
+  {
+    "id": "movel-arrastavel",
+    "group": "Prontos · Objetos",
+    "title": "Móvel que se arrasta",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Móvel que se arrasta. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Selecione um objeto móvel e crie a propriedade numérica arrastavel = 0.5. Libere espaço no chão e habilite a ação Arrastar.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Defina um alcance curto, mire o móvel no teste e mantenha Arrastar enquanto se desloca. Solte a ação e tente de novo fora do alcance."
+    ],
+    "result": "O móvel acompanha o arraste a uma velocidade ditada pela propriedade, dentro da faixa de 0,05 a 3 m/s.",
+    "commands": [
+      "./engine/run blueprint library show movel-arrastavel"
+    ]
+  },
+  {
+    "id": "pagamento",
+    "group": "Prontos · Partida",
+    "title": "Pagamento",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Pagamento. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use um contrato que possa terminar e marque pagador = 1 no NPC ou objeto escolhido. O grupo deve corresponder à marca; o ID de recibo diferencia pagamentos.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste Valor do sucesso e Valor do parcial; na ocorrência o contrato pode elevar o valor de sucesso. Termine a partida, aproxime-se do pagador dentro do alcance e use Conversar/Receber. Repita com a mesma partida salva."
+    ],
+    "result": "O aviso informa o valor recebido, com eventual desconto por dano, e o mesmo recibo não paga de novo.",
+    "commands": [
+      "./engine/run blueprint library show pagamento"
+    ]
+  },
+  {
+    "id": "porta-tranca",
+    "group": "Prontos · Casa",
+    "title": "Tranca de porta",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Tranca de porta. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use uma porta com folha e ação de girar; não use arco ou vão sem porta. Configure Alcance e um Aviso ao tentar abrir.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Mire de perto com a porta encostada, use Trancar e tente Interagir para abrir. Use Trancar de novo para destrancar e abra normalmente. Tente trancar com a folha aberta para comparar."
+    ],
+    "result": "A porta encostada alterna trancada/destrancada; aberta, não tranca, e trancada dá o aviso ao tentar usar.",
+    "commands": [
+      "./engine/run blueprint library show porta-tranca"
+    ]
+  },
+  {
+    "id": "porta-vedacao",
+    "group": "Prontos · Casa",
+    "title": "Vedação de fresta",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Vedação de fresta. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use uma porta de giro e uma fonte de som atrás dela. Ajuste alcance e os avisos de vedar e tirar.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Feche a folha, mire de perto e use Vedar fresta; repita para tirar. Vede outra vez e abra a porta para verificar que a vedação sai automaticamente."
+    ],
+    "result": "O aviso identifica a vedação e sua retirada; o fechamento da fresta dura só enquanto a porta segue encostada.",
+    "commands": [
+      "./engine/run blueprint library show porta-vedacao"
+    ]
+  },
+  {
+    "id": "quadro-de-luz",
+    "group": "Prontos · Casa",
+    "title": "Quadro de luz",
+    "steps": [
+      "Crie um objeto vazio alcançável numa casa com lâmpada dependente da energia geral.",
+      "Na Biblioteca → Blueprints → Prontos, busque Quadro de luz e arraste até o objeto, ou selecione-o antes de usar Enter no pronto. No Blueprint do Inspetor, dê textos diferentes para Aviso ao cortar e Aviso ao ligar.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. No teste, mire o quadro de perto e use Interagir. Observe a luz, depois repita. Compare com Luz do interruptor, que controla só a luminária vinculada."
+    ],
+    "result": "A energia da casa desliga e religa, com os dois avisos personalizados.",
+    "commands": [
+      "./engine/run blueprint library show quadro-de-luz"
+    ]
+  },
+  {
+    "id": "reacao-a-ameaca",
+    "group": "Prontos · Pessoas",
+    "title": "Reação à ameaça",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Reação à ameaça. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Deixe um NPC com visão e caminho livre, um refúgio marcado abrigo = 1 e uma criatura ou alvo marcado ameaca = 1. Ajuste Pressa e Tempo do susto.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Faça o NPC ver a ameaça e depois esconda-a. Num teste separado, produza ruído audível. Para comparar a passagem, atribua espaco em metros ao NPC."
+    ],
+    "result": "A pessoa corre para abrigo alcançável, tende a escolher longe da ameaça e olha em direção ao ruído; o susto passa no prazo.",
+    "commands": [
+      "./engine/run blueprint library show reacao-a-ameaca"
+    ]
+  },
+  {
+    "id": "relatorio",
+    "group": "Prontos · Partida",
+    "title": "Relatório",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Relatório. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use Caderno, registros e uma regra de desfecho no teste. Ajuste o título da linha de provas e o texto de encerramento com {n} no lugar do dia.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Registre um vestígio e um depoimento, abra Relatório e confira os totais. Conclua a ocorrência e abra Relatório outra vez."
+    ],
+    "result": "O relatório mostra totais, estado de pessoas quando acompanhado e o dia da partida em que saiu o resultado.",
+    "commands": [
+      "./engine/run blueprint library show relatorio"
+    ]
+  },
+  {
+    "id": "retirar-equipamento",
+    "group": "Prontos · Equipamento",
+    "title": "Retirar equipamento",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Retirar equipamento. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Configure o depósito pelo manifesto ou com a propriedade deposito, faça o personagem poder carregar o equipamento escolhido e dê estoque para a retirada.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Defina Alcance do depósito e Retirar uma só vez, e selecione o que a regra entrega. Use a ação de kit no alcance; repita e compare com uma tentativa de longe."
+    ],
+    "result": "O equipamento passa para o personagem quando possível, e tentativas repetidas ou distantes dão os avisos configurados.",
+    "commands": [
+      "./engine/run blueprint library show retirar-equipamento"
+    ]
+  },
+  {
+    "id": "retirar-escombro",
+    "group": "Prontos · Casa",
+    "title": "Retirada de escombro",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Retirada de escombro. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use um cenário destrutível com regra que produza um escombro individual. Ajuste Alcance para 2 m e deixe a tecla de retirada livre no contexto (ela tem prioridade baixa).",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Na partida de teste, produza a ruptura, aguarde o pedaço parar e mire nele de perto. Use a ação Retirar escombro e tente também mirando um pedaço que ainda se move."
+    ],
+    "result": "A peça parada e alcançável sai do caminho; outro uso prioritário na mira ou peça em movimento não é substituído pela retirada.",
+    "commands": [
+      "./engine/run blueprint library show retirar-escombro"
+    ]
+  },
+  {
+    "id": "rota-guiada",
+    "group": "Prontos · Aprendizado",
+    "title": "Rota guiada",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Rota guiada. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "No vínculo, preencha Objetivo 1 e Evento do objetivo 1 com inicio; para o segundo, escreva um objetivo de registrar pista e use registrado, exigindo um Vestígio ativo. Deixe o terceiro em branco para encerrar.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Configure Tecla do objetivo com ID de ação ou indicação curta. Comece a partida, veja o primeiro avançar depois da abertura e registre a pista para cumprir o segundo. Use partida.encerrou se quiser esperar o desfecho no lugar da coleta."
+    ],
+    "result": "A tela mostra um objetivo por vez e avança pelo evento, não apenas porque o jogador aproximou-se do alvo.",
+    "commands": [
+      "./engine/run blueprint library show rota-guiada"
+    ]
+  },
+  {
+    "id": "rotina-do-dia",
+    "group": "Prontos · Pessoas",
+    "title": "Rotina do dia",
+    "steps": [
+      "Crie um NPC de exercício e prepare três destinos alcançáveis, para manhã, tarde e noite.",
+      "Na Biblioteca → Blueprints → Prontos, busque Rotina do dia e arraste até o NPC ou selecione-o antes de usar Enter no pronto. No Blueprint do Inspetor, preencha Pessoa com o próprio NPC e vincule os três destinos. Configure uma pose compatível em cada um.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste Hora da manhã em 25200 (7 h), use valores posteriores para tarde e noite e comece perto da transição. Observe-o chegar; compare com um ferimento que impeça andar."
+    ],
+    "result": "A pessoa troca de destino com o horário e assume a pose na chegada, desde que consiga andar.",
+    "commands": [
+      "./engine/run blueprint library show rotina-do-dia"
+    ]
+  },
+  {
+    "id": "sair-e-voltar",
+    "group": "Prontos · Jogador",
+    "title": "Sair e voltar",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Sair e voltar. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Crie dois lugares de piso livre, casa_do_jogador = 1 e volta_ao_lugar = 1. Instale Saúde do jogador se pretende acompanhar recuperação e marque Levando alguém só para permitir sair com pessoa no ombro.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Use Sair na ocorrência de teste. Confira o aviso, descanse e trate as feridas, então use Sair de novo para voltar. Compare sem a marca de volta em um rascunho descartável."
+    ],
+    "result": "O jogador alterna entre os dois lugares com avisos distintos e pode se recuperar em casa; sem os alvos não há teleporte.",
+    "commands": [
+      "./engine/run blueprint library show sair-e-voltar"
+    ]
+  },
+  {
+    "id": "salvar-e-carregar",
+    "group": "Prontos · Partida",
+    "title": "Salvar e carregar",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Salvar e carregar. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Abra uma ocorrência de exercício com save isolado, não o teste local do editor. Personalize Aviso ao salvar e Aviso ao carregar e exponha as duas ações.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ande até um ponto reconhecível e salve pela ação do jogo. Mude de cômodo ou registre algo depois do save e carregue."
+    ],
+    "result": "As mensagens distinguem salvar de carregar e a partida volta ao estado gravado, não à edição da cena.",
+    "commands": [
+      "./engine/run blueprint library show salvar-e-carregar"
+    ]
+  },
+  {
+    "id": "saude-do-jogador",
+    "group": "Prontos · Jogador",
+    "title": "Saúde do jogador",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Saúde do jogador. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Use uma ocorrência descartável com uma fonte de golpe_no_jogador ou ataque de criatura de ficha. Disponibilize a ação Clínica e itens/procedimentos de socorro no perfil do personagem.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Defina uma Perda leve e Perda por grau diferentes. Sofra na simulação um golpe de gravidade baixa e outro maior e confira a vida e a ferida. Abra Saúde e trate a lesão com a etapa disponível."
+    ],
+    "result": "A gravidade muda a vida perdida e a ferida pode sangrar e infeccionar até receber cuidado.",
+    "commands": [
+      "./engine/run blueprint library show saude-do-jogador"
+    ]
+  },
+  {
+    "id": "sensor-de-movimento",
+    "group": "Prontos · Aparelhos",
+    "title": "Sensor de movimento",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Sensor de movimento. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Habilite sensores para o personagem e dê um no estoque inicial ou no depósito. Defina Quem registra para npc e deixe uma rota livre cruzando o alcance do sensor.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Configure alcance, intervalo e a janela Anotar de/até que cubra o horário de teste. Empunhe, fixe na superfície pela ação Instalar, faça um NPC passar e depois recolha o aparelho."
+    ],
+    "result": "O sensor avisa a passagem e insere nota no caderno no horário configurado, sem fornecer imagem de câmera.",
+    "commands": [
+      "./engine/run blueprint library show sensor-de-movimento"
+    ]
+  },
+  {
+    "id": "socorro",
+    "group": "Prontos · Pessoas",
+    "title": "Socorro",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Socorro. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Configure bandagens e antissépticos e use um NPC crítico ou soterrado numa ocorrência de teste. Use a ação de socorrer em modo mantido e ajuste a prioridade quando outra interação toma o mesmo botão.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste tempos de cavar, estancar e tratar. Chegue ao NPC, segure Socorrer e solte antes do fim para comparar o progresso. Retome e conclua com os insumos adequados."
+    ],
+    "result": "A vítima é solta dos escombros, recebe curativo e fica estável; interrupção conserva o progresso e faltas de insumo dão avisos.",
+    "commands": [
+      "./engine/run blueprint library show socorro"
+    ]
+  },
+  {
+    "id": "som-que-expulsa",
+    "group": "Prontos · Criaturas",
+    "title": "Som que expulsa",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Som que expulsa. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Vincule a criatura de ficha, seu hospedeiro e um aparelho sonoro. Configure Parte exposta com o ID existente de uma parte da ficha.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Defina alcance e limiar e um Tempo de som curto para testar. Ligue o aparelho sem obstáculo entre sons e hospedeiro; compare com volume fraco ou posição distante."
+    ],
+    "result": "O som acima do limiar pelo tempo indicado faz a criatura sair do hospedeiro e expõe a parte; som insuficiente não dispara a regra.",
+    "commands": [
+      "./engine/run blueprint library show som-que-expulsa"
+    ]
+  },
+  {
+    "id": "televisao",
+    "group": "Prontos · Aparelhos",
+    "title": "Televisão",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Televisão. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Selecione um objeto de TV, ajuste Uso no jogo → TV e disponha de energia. Ajuste Alcance e Ângulo para conseguir abrir os controles por perto.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Mire a TV e use Interagir. Ligue, troque de canal e mexa no volume; se houver disjuntor na casa, corte a energia e tente abrir de novo."
+    ],
+    "result": "O painel controla a TV e a falta de energia aparece como estado ou aviso em vez de funcionar normalmente.",
+    "commands": [
+      "./engine/run blueprint library show televisao"
+    ]
+  },
+  {
+    "id": "veiculo-abrigo",
+    "group": "Prontos · Jogador",
+    "title": "Veículo de abrigo",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Veículo de abrigo. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Marque um assento com veiculo = 1 e um ponto livre de piso com saida_do_veiculo = 1, próximo a ele. Ajuste Altura dos olhos como uma posição sentada plausível e configure alcance.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Aproxime-se do assento e use Entrar/sair. Olhe de dentro sem andar. Se a regra Vigília estiver ativa, teste esperar dali; use Entrar/sair de novo."
+    ],
+    "result": "A vista fica presa ao assento até descer no ponto livre mais próximo; o veículo funciona como abrigo parado.",
+    "commands": [
+      "./engine/run blueprint library show veiculo-abrigo"
+    ]
+  },
+  {
+    "id": "vestigio",
+    "group": "Prontos · Investigação",
+    "title": "Vestígio",
+    "steps": [
+      "Escolha um objeto acessível numa casa de exercício e tenha Caderno ativo para ler a prova.",
+      "Na Biblioteca → Blueprints → Prontos, busque Vestígio e arraste ao objeto, ou selecione o alvo antes de usar Enter no pronto. No Blueprint do Inspetor, ajuste Texto no caderno e Alcance para 2 m. Preencha ID no caderno só se outra regra consultar esse registro.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Mire de perto, use Coletar duas vezes e compare com tentar fora do alcance. Abra Vestígios no caderno."
+    ],
+    "result": "A prova aparece uma vez com o texto escolhido, emite registrado e a repetição não duplica o caderno.",
+    "commands": [
+      "./engine/run blueprint library show vestigio"
+    ]
+  },
+  {
+    "id": "vestigios-do-lugar",
+    "group": "Prontos · Investigação",
+    "title": "Vestígios do lugar",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Vestígios do lugar. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Na ocorrência, crie pontos com ID, nota e alcance; na casa sem manifesto, marque os objetos com vestigio = 1. Se trocar Grupo dos vestígios, mude as marcas correspondentes.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. Ajuste Alcance e Ângulo. Teste um ponto com alcance próprio curto chegando por fora e depois dentro de ambos os limites. Use Coletar e repita."
+    ],
+    "result": "O caderno registra cada vestígio visto uma vez; outras regras recebem registrado.",
+    "commands": [
+      "./engine/run blueprint library show vestigios-do-lugar"
+    ]
+  },
+  {
+    "id": "vigilia",
+    "group": "Prontos · Tempo",
+    "title": "Vigília",
+    "steps": [
+      "Abra uma casa de exercício e, na Gaveta, vá a Biblioteca → Blueprints → Prontos. Busque Vigília. Sem objeto selecionado, use Enter no pronto e confirme Criar regra; confira Blueprint no Inspetor. Se já houver essa regra vinculada, ajuste a existente.",
+      "Marque um ponto com vigilia = 1, use um ponto de vigília do manifesto ou configure Veículo de abrigo. Ajuste Hora de parar e duas velocidades diferentes.",
+      "Salve antes de jogar a ocorrência ou use um teste da cena para exercícios sem contrato. No ponto, inicie Vigília, ajuste a hora com as ações Antes/Depois e use Velocidade. Afaste-se; numa cena com criatura de ficha ou câmera configurada, compare a interrupção por uma ameaça detectada."
+    ],
+    "result": "O relógio acelera até a hora escolhida, ou volta à velocidade normal por distância ou ameaça.",
+    "commands": [
+      "./engine/run blueprint library show vigilia"
+    ]
+  },
+  {
+    "id": "conjunto-investigacao-basica",
+    "group": "Conjuntos de blueprints",
+    "title": "Investigação básica",
+    "steps": [
+      "Na casa descartável, vá a Biblioteca → Blueprints → Prontos, busque Investigação básica e use Enter no cartão ou arraste para a Cena. A aplicação acrescenta as regras que faltam à casa aberta.",
+      "Em Regras da cena, confira Caderno, Desfecho por vestígios, Pagamento, Relatório, Guia e dificuldade, Salvar e carregar, Lanterna e Tranca.",
+      "Aplique Vestígio aos objetos, ajuste texto e alcance em cada um e marque o recebedor com pagador = 1. Ajuste o total no desfecho e o valor no pagamento."
+    ],
+    "result": "No teste, registre as pistas, abra Caderno e Relatório e volte ao pagador. O desfecho e o recibo só aparecem depois de reunir as provas aplicáveis.",
+    "commands": [
+      "./engine/run blueprint library show @investigacao-basica"
+    ]
+  },
+  {
+    "id": "conjunto-investigacao-completa",
+    "group": "Conjuntos de blueprints",
+    "title": "Investigação completa",
+    "steps": [
+      "Na casa descartável, vá a Biblioteca → Blueprints → Prontos, busque Investigação completa e use Enter no cartão ou arraste para a Cena. A aplicação acrescenta as regras que faltam à casa aberta.",
+      "Prepare os vestígios e o pagador como na Investigação básica, e marque um ponto com vigilia = 1.",
+      "Além das regras básicas, veja Rota guiada, Lições, Vigília e Clima por horário. Preencha o primeiro objetivo da rota com um evento que o teste produza, marque uma hora de saída da vigília e escolha um clima diferente nos dois horários."
+    ],
+    "result": "Em Normal, dispare as primeiras lições, cumpra o objetivo registrando a pista e acelere a hora no ponto de vigília. As dicas, o objetivo, o relógio e o clima respondem à configuração.",
+    "commands": [
+      "./engine/run blueprint library show @investigacao-completa"
+    ]
+  },
+  {
+    "id": "conjunto-ocorrencia",
+    "group": "Conjuntos de blueprints",
+    "title": "Ocorrência",
+    "steps": [
+      "Uma ocorrência nova já nasce com as regras do conjunto Ocorrência. Em um projeto descartável com ocorrência antiga, prefira conferir works occurrence upgrade sem --apply antes de gravar.",
+      "Para montar a casa de exercício, vá a Biblioteca → Blueprints → Prontos, busque Ocorrência e use Enter no cartão ou arraste para a Cena. O conjunto acrescenta as regras que faltam na casa aberta; depois confira quais ficam ativas na missão.",
+      "Compare os pontos de depósito, quadro e vigília, as provas do manifesto, elenco e estoque. Defina um alvo de conversa com falas tituladas, um grupo de pagamento e um alcance válido no disjuntor da casa. Revise em Regras desta ocorrência o que está ativo."
+    ],
+    "result": "Valide a missão, prepare se necessário e jogue. Observe que as ações de cena só respondem aos alvos configurados e o contrato, desfecho e relatório podem ser conferidos juntos.",
+    "commands": [
+      "./engine/run blueprint library show @ocorrencia"
+    ]
+  }
+]

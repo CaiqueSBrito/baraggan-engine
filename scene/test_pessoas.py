@@ -1,4 +1,4 @@
-"""Domínio pessoas (venn/domains/pessoas.cpp) e os blueprints prontos dele, na sala sintética de `targets_probe.cpp`, sem GPU.
+"""Domínio pessoas (src/blueprint/domains/pessoas.cpp) e os blueprints prontos dele, na sala sintética de `targets_probe.cpp`, sem GPU.
 
 Cada `play` é uma execução do jogo. Rodar: `python3 -m unittest test_pessoas`. Compila com a build existente (ver
 test_creature.compile_probe).
@@ -14,12 +14,13 @@ import library_blueprints
 import test_targets
 from test_blueprint_machine import graph, warn
 from test_creature import ENGINE, compile_probe
+from test_ragdoll import MESHOPT
 from test_targets import ANA, BOX, DOOR, PICTURE, TABLE, being
 
 IMGUI = 'build/_deps/imgui-src/'
-SOURCES = (*(s for s in test_targets.SOURCES if s != 'scene/targets_probe.cpp'), 'venn/domains/pessoas.cpp', 'venn/clinic.cpp',
-           'venn/player_actions.cpp', *(f'{IMGUI}{name}.cpp' for name in ('imgui', 'imgui_draw', 'imgui_tables', 'imgui_widgets')),
-           'scene/pessoas_probe.cpp')
+SOURCES = (*(s for s in test_targets.SOURCES if s != 'tests/native/targets_probe.cpp'), 'src/blueprint/domains/pessoas.cpp', 'src/gameplay/clinic.cpp',
+           'src/gameplay/player_actions.cpp', *(f'{IMGUI}{name}.cpp' for name in ('imgui', 'imgui_draw', 'imgui_tables', 'imgui_widgets')),
+           'src/animation/motion.cpp', 'tests/native/pessoas_probe.cpp')
 RUI, REFUGE, YARD = 'A/npc/rui', 'A/object/refugio', 'A/object/patio'
 READY = ('ferimento-de-pessoa', 'socorro', 'carregar-e-abrigar', 'saude-do-jogador', 'derrota-e-recuperacao', 'reacao-a-ameaca',
          'rotina-do-dia', 'evacuacao', 'auto-resgate', 'luto-e-desconfianca', 'sair-e-voltar', 'casa-habitavel')
@@ -64,7 +65,7 @@ class People(test_targets.Bench):
         folder = TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
-        cls.probe = compile_probe(cls.folder / 'agora', SOURCES, ('-iquote', ENGINE / 'venn'))
+        cls.probe = compile_probe(cls.folder / 'agora', SOURCES, ('-iquote', ENGINE / 'src'), libraries=(MESHOPT,))
 
     def setUp(self):
         self.file = self.folder / 'livre.json'
@@ -182,6 +183,20 @@ class People(test_targets.Bench):
         self.assertEqual(out[1]['giro'], out[2]['giro'])
         self.assertNotEqual(out[2]['giro'], out[3]['giro'])
         self.assertEqual(out[4], '')
+
+    def test_noise_is_not_another_discovery_after_reopening(self):
+        heard = graph({'ouve': ('npc.percebeu', {'sentido': 'audicao'}), 'conta': warn('Ouvi.')},
+                      'ouve.saida conta.entrada')
+        cena = cast(escuta=heard)
+        noise = ('ruido', ['jogador', [-3.5, 0, 2], .8])
+        notices, saved = self.play(noise, ('avisos', 0), ('salvar', str(self.file)), cena=cena)
+        self.assertTrue(notices)
+        self.assertEqual(saved, '')
+        loaded, first, repeated, later = self.play(('carregar', str(self.file)), ('avisos', 0), noise, ('avisos', 0),
+                                                  ('quadros', 1300), noise, ('avisos', 0), cena=cena)
+        self.assertEqual(loaded, '')
+        self.assertEqual(repeated, first)
+        self.assertEqual(later, [*first, *notices])
 
     def test_personal_space_opens_the_way(self):
         out = self.play(('mover', ['jogador', [-1.5, 0, 1.7]]), ('quadros', 90), ('pessoa', ANA),

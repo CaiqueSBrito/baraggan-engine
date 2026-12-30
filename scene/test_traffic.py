@@ -10,7 +10,7 @@ import unittest
 import probes
 
 ENGINE = Path(__file__).resolve().parents[1]
-VENN = ENGINE / 'venn'
+
 SCENE = Path(__file__).resolve().parent
 JSON_HEADERS = ENGINE / 'build' / '_deps' / 'json-src' / 'single_include'
 SDK_HEADERS = Path.home() / '.local' / 'share' / 'vigilia-sdk' / 'usr' / 'include'
@@ -54,8 +54,8 @@ class Transito(unittest.TestCase):
         cls.tmp = Path(tempfile.mkdtemp())
         exe = cls.tmp / 'traffic_probe'
         env = probes.environment()
-        command = ['g++', '-std=c++23', '-O2', '-I', VENN, '-I', JSON_HEADERS, '-I', SDK_HEADERS]
-        sources = ('scene/traffic_probe.cpp', 'venn/passersby.cpp', 'venn/city.cpp', 'venn/traffic.cpp')
+        command = ['g++', '-std=c++23', '-O2', '-I', JSON_HEADERS, '-I', SDK_HEADERS]
+        sources = ('tests/native/traffic_probe.cpp', 'src/world/passersby.cpp', 'src/world/city.cpp', 'src/world/traffic.cpp')
         objects = probes.compile_all(cls.tmp, [(command, source) for source in sources], env)
         subprocess.run(['g++', *objects, '-o', exe], env=env, check=True)
         cls.exe = exe
@@ -95,6 +95,22 @@ class Transito(unittest.TestCase):
                 ativos = [k for k in self.r[hour]['km'] if k > 0]
                 self.assertTrue(ativos)
                 self.assertGreaterEqual(min(ativos), MIN_KM)
+
+    def test_fast_travel_reuses_fleet_in_another_disconnected_town(self):
+        city = town()
+        for street in town()['ways']:
+            city['ways'].append(way('leste-' + street['id'], [[x + 1200, z] for x, z in street['line']]))
+        for node in town()['nodes']:
+            city['nodes'].append(dict(node, x=node['x'] + 1200, ways=[i + 4 for i in node['ways']]))
+        payload = dict(city=city, bodies=[], viewer=[0, 0], steps=450, hour=12, modo='viagem',
+                       destinos=[[0, 0], [600, 0], [1200, 0], [0, 0]])
+        result = subprocess.run([str(self.exe)], input=json.dumps(payload), capture_output=True, text=True, check=True)
+        start, empty, east, back = json.loads(result.stdout)
+        self.assertEqual(empty['active'], 0)
+        for district in (start, east, back):
+            self.assertGreater(district['active'], 0)
+            self.assertLess(max(district['distancias']), 100)
+            self.assertEqual(district['carHit'] + district['pedHit'], 0)
 
     def test_mesma_semente_mesmo_resultado(self):
         self.assertTrue(self.r['determinismo']['same'])

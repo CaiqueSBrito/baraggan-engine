@@ -8,13 +8,15 @@ import shlex
 import subprocess
 
 import diagnostics
+from host import LAUNCH, WINDOWS
 import profiling
 import project
 import replay
 
 
 def _invoke(directory, name, arguments, *, executable=diagnostics.RUN):
-    command = [str(executable), *map(str, arguments)]
+    prefix = LAUNCH if WINDOWS and executable == diagnostics.RUN else [str(executable)]
+    command = [*prefix, *map(str, arguments)]
     stdout = directory / (name + '.stdout.log')
     stderr = directory / (name + '.stderr.log')
     step = dict(name=name, status='failed', code=None, command=command, reproduce=shlex.join(command),
@@ -177,13 +179,15 @@ def _groups(path):
         return ('scene_resources',)
     if path == 'engine/run':
         return ('cli_tests',)
-    if not source.is_relative_to('engine/scene') and not source.is_relative_to('engine/venn'):
+    if source.is_relative_to('engine/tests/native'):
+        return ('cli_tests',)
+    if not any(source.is_relative_to(folder) for folder in ('engine/scene', 'engine/src', 'engine/shaders')):
         return ('unclassified',)
     if path == 'engine/scene/daylight.slang':
         return ('compilation', 'shaders', 'scene_resources')
     if path == 'engine/scene/daylight.cpp':
         return ('compilation', 'scene_resources')
-    if source.suffix in ('.c', '.cc', '.cpp', '.h', '.hh', '.hpp'):
+    if source.suffix in ('.c', '.cc', '.cpp', '.h', '.hh', '.hpp', '.inc', '.rc', '.manifest'):
         return ('compilation',)
     if source.suffix == '.slang':
         return ('shaders',)

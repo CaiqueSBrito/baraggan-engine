@@ -11,19 +11,20 @@ from string import ascii_uppercase
 
 import grounds
 import house
+import pcg_points
 import polygons
 import project
 import scenery
 import streets
 from architecture import _WALL_DEPTH
-from structure import Building, Invalid, bounds, intersects, key, vector
+from structure import Building, Invalid, bounds, intersects, key, number, vector
 
 
 FORMAT = 1
 
 
 # Sem cor, frente ou luz na porta, a construção escolhe pela rua mais próxima e pelo ID.
-_SCENERY = 'kind', 'color', 'turn', 'lamp', 'angle'
+_SCENERY = 'kind', 'color', 'turn', 'lamp', 'angle', 'canopy'
 
 
 _HOUSES = {}  # Casas montadas há pouco, por conteúdo: uma edição do bairro costuma mudar uma só.
@@ -102,6 +103,8 @@ def _instance(identifier, spec, directory):
             raise Invalid(identifier, name, f'valor desconhecido: {spec[name]}', 'Use ' + ', '.join(map(str, known)))
     if 'angle' in spec:
         _angle(spec['angle'], identifier)
+    if 'canopy' in spec:
+        _canopy(spec['canopy'], identifier)
     kind = spec.get('kind', 'casa')
     side, height = scenery.LEAST[kind]
     if min(size[0], size[2]) < side or size[1] < height:
@@ -117,6 +120,12 @@ def _instance(identifier, spec, directory):
 def _angle(value, owner):
     if type(value) not in (float, int) or not math.isfinite(value) or not -45 <= value <= 45:
         raise Invalid(owner, 'angle', 'ângulo fora de -45 a 45 graus', 'Informe um número de graus entre -45 e 45')
+
+
+def _canopy(value, owner):
+    low, high = scenery.CANOPY
+    if not low <= number(value, owner, 'canopy') <= high:
+        raise Invalid(owner, 'canopy', 'valor fora do intervalo', f'Use de {low} a {high}'.replace('.', ','))
 
 
 def _volumes(building):
@@ -150,8 +159,12 @@ def load(path, *, data=None):
         data = house.read_json(path)
     if not isinstance(data, dict) or type(data.get('format')) is not int or data['format'] != FORMAT:
         raise Invalid(str(path), 'format', 'formato de bairro inválido', f'Use format: {FORMAT}')
-    if not isinstance(data.get('buildings'), list) or not data['buildings']:
-        raise Invalid(str(path), 'buildings', 'bairro vazio', 'Informe uma lista de construções')
+    if not isinstance(data.get('buildings'), list):
+        raise Invalid(str(path), 'buildings', 'lista de construções inválida', 'Informe uma lista de construções')
+    if 'world' in data:
+        # Um bairro sem casas é válido; a fonte de terreno, se houver, é conferida mesmo desligada.
+        import terrain
+        terrain.validate(data['world'])
     buildings = {}
     occupied = []
     for spec in data['buildings']:
@@ -182,17 +195,26 @@ def _relative(plan, folder):
     return Path(os.path.relpath(plan, folder)).as_posix()
 
 
-def start(path):
-    """Grava um bairro novo com uma rua e uma casa jogável; o resto nasce no editor."""
+def start(path, *, empty=False):
+    """Grava um bairro novo: vazio, ou com uma rua e uma casa jogável; o resto nasce no editor."""
     path = Path(path).resolve()
-    rows = (dict(id='A', classification='playable', position=[0, 0, 0], plan=_relative(project.PLAN, path.parent)),
-            dict(id='R1', classification='street', position=[2.5, 0, _FRONT_ROAD], size=[72, 0, streets.WIDTH]))
+    rows = () if empty else (dict(id='A', classification='playable', position=[0, 0, 0], plan=_relative(project.PLAN, path.parent)),
+                             dict(id='R1', classification='street', position=[2.5, 0, _FRONT_ROAD], size=[72, 0, streets.WIDTH]))
     lines = ',\n'.join('    ' + json.dumps(row, ensure_ascii=False) for row in rows)
     try:
         with path.open('x', encoding='utf-8') as file:
             file.write(f'{{\n  "format": {FORMAT},\n  "buildings": [\n{lines}\n  ]\n}}\n')
     except FileExistsError as error:
         raise Invalid(path.name, 'arquivo', 'o arquivo já existe', 'Abra-o ou escolha outro nome') from error
+
+
+def start_empty(name):
+    """Grava um bairro vazio com o nome dado (sem extensão) e devolve o caminho; nunca sobrescreve."""
+    from structure import key as name_key
+    import occurrence
+    path = occurrence._resolve_scene_path(name_key(name, 'bairro', 'nome') + '.json')
+    start(path, empty=True)
+    return path
 
 
 # Meio da rua que passa diante de uma casa na origem.
@@ -268,6 +290,94 @@ def _path(points, owner):
     return x, z, [relative[i:i+2] for i in range(0, len(relative), 2)]
 
 
+_GATE_REACH = 14.  # Alcance do portão à frente do lote, o de neighborhood.Outdoors.gates.
+_BLOCK_SETBACK = .01  # Folga entre lote e calçada: absorve o arredondamento ao milímetro.
+
+
+def _block(buildings, content, action, folder):
+    """Quadra: ruas na borda externa e entre as fileiras e uma casa por célula, com IDs estáveis do prefixo.
+
+    A casa não gira: a frente do lote olha a rua do lado de menor Z da célula, ao alcance do portão. O sorteio
+    da semente desloca cada casa até 5% do passo, só na folga que mantém o lote fora das ruas.
+    O template, se dado, é uma casa jogável do próprio bairro: sua cópia profunda leva plano, construção e sobreposições.
+    Devolve cópias de buildings e content; quem chama valida os volumes e grava."""
+    prefix = key(action.get('prefix'), 'quadra', 'prefix')
+    x, z = _measures(action.get('position'), 2, prefix, 'position')
+    dx, dz = _measures(action.get('spacing'), 2, prefix, 'spacing')
+    for step in (dx, dz):
+        if not 6 <= step <= 500:
+            raise Invalid(prefix, 'spacing', 'espaçamento fora de 6 a 500 m', 'Use entre 6 e 500 metros')
+    columns, lines = action.get('columns'), action.get('rows')
+    for value, field in ((columns, 'columns'), (lines, 'rows')):
+        if type(value) is not int or not 1 <= value <= 8:
+            raise Invalid(prefix, field, 'quantidade fora de 1 a 8', 'Use um inteiro de 1 a 8')
+    seed = action.get('seed')
+    if type(seed) is not int or not 0 <= seed < 2**32:
+        raise Invalid(prefix, 'seed', 'semente fora de uint32', 'Use um inteiro de 0 a 4294967295')
+    width = _measures([action.get('width')], 1, prefix, 'width')[0]
+    if not 2 <= width <= 20:
+        raise Invalid(prefix, 'width', 'largura fora de 2 a 20 m', 'Use entre 2 e 20 metros')
+    template = action.get('template')
+    source = None
+    if template is not None:
+        source = next((row for row in buildings if row['id'] == template), None)
+        if source is None or source['classification'] != 'playable':
+            raise Invalid(prefix, 'template', 'casa modelo ausente ou não jogável', 'Escolha uma casa jogável do bairro')
+    reach = width/2 + streets.SIDEWALK + _BLOCK_SETBACK
+    wide, deep = grounds._LOT_RIGHT - grounds._LOT_LEFT, grounds._BACK - grounds._STREET
+    least_x, least_z = wide + 2*reach, deep + 2*reach
+    if dx < least_x - 1e-9 or dz < least_z - 1e-9:
+        raise Invalid(prefix, 'spacing', f'o lote de {wide:g}x{deep:g} m não cabe entre ruas de {width:g} m',
+                      f'Use --spacing de pelo menos {least_x:g}x{least_z:g} m')
+    half_x, half_z = columns*dx/2, lines*dz/2
+    x0, x1, z0, z1 = x-half_x, x+half_x, z-half_z, z+half_z
+    # As quatro bordas vêm primeiro e conservam os IDs R1 a R4; depois, as ruas entre as fileiras.
+    borders = [[[x0, z0], [x1, z0]], [[x0, z1], [x1, z1]], [[x0, z0], [x0, z1]], [[x1, z0], [x1, z1]]]
+    borders += [[[x0, z0+j*dz], [x1, z0+j*dz]] for j in range(1, lines)]
+    street_ids = [f'{prefix}R{n}' for n in range(1, len(borders)+1)]
+    house_ids = [f'{prefix}C{j}x{i}' for j in range(lines) for i in range(columns)]
+    taken = {row['id'] for row in buildings}
+    for identifier in (*street_ids, *house_ids):
+        if identifier in taken:
+            raise Invalid(prefix, 'id', f'ID {identifier} já está em uso', f'Troque o prefixo da quadra ou remova {identifier}')
+    owned = [section for section in content if section not in ('imports', 'prefabs', 'graphs', 'origins')]
+    for section in owned:
+        for k in content[section]:
+            stale = next((hid for hid in house_ids if _owned(k, hid)), None)
+            if stale is not None:
+                raise Invalid(prefix, 'id', f'conteúdo já existe para {stale}', f'Remova o conteúdo de {stale} antes da quadra')
+    for j in range(lines):
+        for i in range(columns):
+            identifier = f'{prefix}C{j}x{i}'
+            shift_x = (2*pcg_points.rand(seed, prefix, 'lote', identifier, 'x') - 1) * min(.05*dx, max(dx - least_x, 0)/2)
+            # Recuo da frente do lote ao eixo da rua: nem sobre ela, nem além do portão, nem sobre a de trás.
+            farthest = min(_GATE_REACH, dz - deep - reach)
+            setback = min(max((dz - deep)/2, reach), farthest)
+            setback += (2*pcg_points.rand(seed, prefix, 'lote', identifier, 'z') - 1) * .05 * dz
+            setback = min(max(setback, reach), farthest)
+            px = x0 + (i+.5)*dx - (grounds._LOT_LEFT + grounds._LOT_RIGHT)/2 + shift_x
+            pz = z0 + j*dz + setback - grounds._STREET
+            px, pz = _measures([px, pz], 2, identifier, 'position')
+            if source is None:
+                buildings.append(dict(id=identifier, classification='playable', position=[px, 0, pz],
+                                      plan=_relative(project.EMPTY_PLAN, folder)))
+                continue
+            row = deepcopy(source)
+            row.update(id=identifier, position=[px, source['position'][1], pz])
+            buildings.append(row)
+            for section in owned:
+                copies = {identifier if k == template else _rename(k, template, identifier): _rename(v, template, identifier)
+                          for k, v in content[section].items() if _owned(k, template)}
+                content[section].update(copies)
+    for path, identifier in zip(borders, street_ids):
+        x, z, relative = _path(path, identifier)
+        row = dict(id=identifier, classification='street', position=[x, 0, z], path=relative, width=width)
+        streets.validate(identifier, row)
+        _tidy(row)
+        buildings.append(row)
+    return buildings, content
+
+
 def _tidy(row):
     """Tira da rua os campos iguais ao padrão do tipo; a rua clássica, de tipo vazio, não grava o tipo."""
     defaults = streets.defaults(row.get('kind', ''))
@@ -286,6 +396,8 @@ def edit(buildings, content, action, draft=None, folder=None):
     buildings, content = deepcopy(buildings), deepcopy(content)
     rows = {row['id']: row for row in buildings}
     op = action['op']
+    if op == 'block':
+        return _block(buildings, content, action, folder)
     if op == 'create':
         identifier = _free_id(rows)
         x, z = _measures(action.get('position'), 2, identifier, 'position')
@@ -339,13 +451,15 @@ def edit(buildings, content, action, draft=None, folder=None):
                 raise Invalid(target, name, 'ajuste desconhecido', 'Use ' + ', '.join(known))
             if name == 'angle' and value is not None:
                 _angle(value, target)
+            if name == 'canopy' and value is not None and not street:
+                _canopy(value, target)
             if name == 'width' and 'size' in row:
                 # Rua antiga: a largura é o lado menor do tamanho, então não se grava à parte.
                 width = streets.defaults(row.get('kind', ''))['width'] if value is None else value
                 axis = 2 if row['size'][2] <= row['size'][0] else 0
                 row['size'][axis] = _measures([width], 1, target, name)[0]
             # Nulo volta ao automático ou ao padrão.
-            elif value is None or name == 'angle' and value == 0:
+            elif value is None or name == 'angle' and value == 0 or name == 'canopy' and value == 1 and not street:
                 row.pop(name, None)
             else:
                 row[name] = value
@@ -382,8 +496,6 @@ def edit(buildings, content, action, draft=None, folder=None):
             if copies and _owned(owner, identifier):
                 binding['refs'] = {parameter: copies.get(ref, ref) for parameter, ref in binding['refs'].items()}
     elif op == 'remove':
-        if len(buildings) == 1:
-            raise Invalid(target, 'id', 'último lote do bairro', 'Crie ou duplique outro antes de remover este')
         buildings.remove(row)
         for section in owned if playable else ():
             content[section] = {k: v for k, v in content[section].items() if not _owned(k, target)}

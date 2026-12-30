@@ -5,27 +5,38 @@ Descobre operações, seções e comandos lendo os arquivos-fonte com `ast` (sem
 """
 import argparse
 import ast
+import json
 from pathlib import Path
 import unittest
 
+import animation_cli
 import cast_cli
 import change
+import pcg_schema
 import projects
 import species_cli
+import vehicle_authoring
 import works
+from structure import Invalid
 
 SCENE_DIR = Path(__file__).resolve().parent
 ENGINE_DIR = SCENE_DIR.parent
-AREAS = ('arrange', 'construction', 'district', 'species', 'cast', 'occurrence', 'studio', 'editor')
+AREAS = ('arrange', 'construction', 'district', 'species', 'cast', 'animation', 'occurrence', 'studio', 'editor')
 
 EXCEPTIONS = {
+    ('editor', 'world-cancel'): 'Só da janela: descarta a proposta de relevo em memória; no terminal a prévia não grava.',
+    ('editor', 'world-poll'): 'Só da janela: andamento e entrega da operação de relevo já solicitada.',
+    ('editor', 'textures'): 'Só da janela: sonda os arquivos do atlas aberto; o preparo do terminal confere as fontes ao abrir.',
+    ('editor', 'world-textures'): 'Só da janela: aplica ao rascunho a mesma atualização de fontes de ./engine/run build --affected.',
     ('editor', 'ready'): 'Só da janela: sonda se a geração em segundo plano do pacote terminou.',
     ('editor', 'stay'): 'Só da janela: cancela a geração em segundo plano do próximo lugar.',
     ('editor', 'show'): 'Só da janela: atualiza a vista 3D e relata erro de geração de pacote.',
+    ('editor', 'thumbnail'): 'Só da janela: desenha a miniatura de um modelo no seletor; no terminal, ./engine/run bar catalog resources lista os mesmos modelos.',
     ('editor', 'shaders'): 'Só da janela: recompila shaders Slang para a janela aberta (terminal usa ./engine/run reload shaders).',
     ('editor', 'restore'): 'Só da janela: descarta rascunho em memória e danos simulados; no terminal prévia não grava.',
     ('editor', 'open'): 'Só da janela: troca o lugar aberto na janela (no terminal usa-se --plan/--district; novo bairro entra com district).',
     ('occurrence', 'status'): 'Só da janela: sonda tarefas assíncronas de check/prepare/play; no terminal os comandos são síncronos.',
+    ('cast', 'priority'): 'Só da janela: adianta um personagem no preparo em segundo plano dela; no terminal não há preparo ativo.',
     ('cast', 'status'): 'Só da janela: sonda a reconstrução em segundo plano do pacote de elenco; no terminal o comando é síncrono.',
 }
 
@@ -225,6 +236,16 @@ def _discover_cast(read):
     return discovered, _cast_cli_ops(read)
 
 
+def _discover_animation(read):
+    tree = ast.parse(read('animation_library.py'))
+    mapping = next(node.value for node in tree.body if isinstance(node, ast.Assign)
+                   and any(isinstance(target, ast.Name) and target.id == '_OPERATIONS' for target in node.targets))
+    discovered = {key.value for key in mapping.keys}
+    if 'animation_cli' not in _dev_modules(read):
+        return discovered, set()
+    return discovered, set(_subcommands(animation_cli.register, 'animation'))
+
+
 def _discover_species(read):
     discovered = _extract_ops(read('species.py'), 'request', {'op'}, class_name='Shelf')
     if 'species_cli' not in _dev_modules(read):
@@ -244,6 +265,8 @@ def _discover_occurrence(read):
     run_text = read('run')
     if '== case ]]' in run_text and 'scene/incident.py' in run_text and _incident_has_flag(read, '--ocorrencia'):
         covered.add('play')
+    if 'scene/editor.py' in run_text and all(flag in read('editor.py') for flag in ('--campanha', '--inicio', '--continuar-campanha')):
+        covered.add('campaign')
     if 'export' in _subcommands(projects.register, 'project'):
         covered.add('export')
     return discovered, covered
@@ -285,6 +308,13 @@ def _discover_editor(read):
     if 'change' in modules:
         change_sub = _subcommands(change.register, 'change')
         covered |= {name for name in ('preview', 'apply', 'undo', 'redo') if name in change_sub}
+        if 'world' in change.SECTIONS and change.WORLD_SPECS:
+            if 'preview' in change_sub:
+                covered.add('world-preview')
+            if 'apply' in change_sub:
+                covered.add('world-apply')
+            if 'terrain-export' in change_sub:
+                covered.add('world-export')
         if 'content' in change.SECTIONS and change.CONTENT_SPECS:
             covered.add('arrange')
         if 'construction' in change.SECTIONS and works.OPERATIONS:
@@ -298,6 +328,10 @@ def _discover_editor(read):
         covered.add('species')
     if 'cast_cli' in modules and _subcommands(cast_cli.register, 'cast'):
         covered.add('cast')
+    if 'animation_cli' in modules and _subcommands(animation_cli.register, 'animation'):
+        covered.add('animation')
+    if 'vehicle_authoring' in modules and set(_subcommands(vehicle_authoring.register, 'vehicle')) == set(vehicle_authoring.OPERATIONS):
+        covered.add('vehicle')
     return discovered, covered
 
 
@@ -307,6 +341,7 @@ DISCOVERERS = {
     'district': _discover_district,
     'species': _discover_species,
     'cast': _discover_cast,
+    'animation': _discover_animation,
     'occurrence': _discover_occurrence,
     'studio': _discover_studio,
     'editor': _discover_editor,
@@ -327,6 +362,27 @@ def _assert_parity(area, discovered, covered):
     assert not redundant, f'{area}: exceções já cobertas no terminal: {redundant}'
 
 
+def _handler_names(path):
+    """Chaves literais de `_HANDLERS` no arquivo, lidas com ast."""
+    for node in ast.parse(Path(path).read_text(encoding='utf-8')).body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '_HANDLERS' for t in node.targets):
+            return {key.value for key in node.value.keys if isinstance(key, ast.Constant)}
+    raise AssertionError(f'_HANDLERS ausente em {path}')
+
+
+def _pcg_graph(links):
+    """Grafo mínimo: região -> grade, recursos -> escolha, grade -> escolha, escolha -> instâncias."""
+    nodes = {
+        'area': dict(kind='region', x=0, y=0, args=dict(rect=[0., 0., 10., 10.])),
+        'cells': dict(kind='grid', x=0, y=0, args=dict(spacing=2.)),
+        'modelos': dict(kind='resources', x=0, y=0,
+                        args=dict(models=[dict(resource='arvore', weight=1., radius=.5)])),
+        'escolha': dict(kind='choose', x=0, y=0, args={}),
+        'saida': dict(kind='instances', x=0, y=0, args=dict(solid=False)),
+    }
+    return dict(format=1, seed=1, runtime=False, params={}, nodes=nodes, links=links, output='saida')
+
+
 class ParityTests(unittest.TestCase):
     def test_exceptions_reference_known_areas_and_reasons(self):
         for (area, name), reason in EXCEPTIONS.items():
@@ -339,6 +395,27 @@ class ParityTests(unittest.TestCase):
             with self.subTest(area=area):
                 discovered, covered = discover(_read_source)
                 _assert_parity(area, discovered, covered)
+
+    def test_world_handlers_match_terminal_catalog(self):
+        operations = change._catalog_section('world')['operations']
+        handlers = {*_handler_names(SCENE_DIR / 'terrain_ops.py'), *_handler_names(SCENE_DIR / 'pcg_ops.py')}
+        self.assertSetEqual(handlers, set(operations))
+        for name, spec in operations.items():
+            with self.subTest(operation=name):
+                self.assertFalse(set(spec['required']) & set(spec['optional']))
+
+    def test_pcg_graph_links_are_typed(self):
+        world = dict(id='mundo', grid=dict(origin=[0., 0.], size=[20., 20.], spacing=2., region=5))
+        catalog = json.loads(json.dumps(change._catalog_section('world')['pcg_catalog']))
+        self.assertEqual(catalog, pcg_schema.CATALOG)
+        good = [['area', 'cells', 'area'], ['cells', 'escolha', 'points'], ['modelos', 'escolha', 'models'],
+                ['escolha', 'saida', 'points']]
+        orders = pcg_schema.validate_graphs(world, {'casa': _pcg_graph(good)})
+        self.assertEqual(orders['casa'][-1], 'saida')
+        swapped = [['area', 'cells', 'area'], ['cells', 'escolha', 'models'], ['modelos', 'escolha', 'points'],
+                   ['escolha', 'saida', 'points']]
+        with self.assertRaises(Invalid):
+            pcg_schema.validate_graphs(world, {'casa': _pcg_graph(swapped)})
 
     def test_creatures_section_is_covered_in_studio_and_change(self):
         discovered, covered = _discover_studio(_read_source)
@@ -376,6 +453,10 @@ class ParityGuardTests(unittest.TestCase):
              "if op == 'list':",
              "if op == 'exportar_ficticio':\n            return {}\n        if op == 'list':",
              'exportar_ficticio'),
+            ('animation', 'animation_library.py',
+             "'inspect': _inspect,",
+             "'inspecionar_ficticio': _inspect, 'inspect': _inspect,",
+             'inspecionar_ficticio'),
             ('occurrence', 'occurrence_editing.py',
              "if op == 'save':",
              "if op == 'arquivar_ficticio':\n            return {}\n        if op == 'save':",

@@ -3,12 +3,14 @@ from contextlib import redirect_stdout
 import io
 import json
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
 import bake
 import editing
+import test_legacy_fixture
 import neighborhood
 import occurrence
 import occurrence_check
@@ -29,6 +31,10 @@ def trace(position, identifier='marca'):
     return dict(id=identifier, titulo='Marca', nota='Nota', posicao=position, alcance=1.6)
 
 
+def setUpModule():
+    test_legacy_fixture.use()
+
+
 class AreaTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -38,8 +44,12 @@ class AreaTests(unittest.TestCase):
         self.scenery.write_text(json.dumps(dict(format=1, buildings=SCENERY)), encoding='utf-8')
         # Cópia do bairro e da planta: estes testes criam ocorrências, que gravam a cena.
         self.district = self.root / 'district.json'
-        self.district.write_bytes(project.DISTRICT.read_bytes())
+        self.district.write_bytes((SCENE.parent / 'tests' / 'district.json').read_bytes())
         self.root.joinpath('plan.json').write_bytes(project.PLAN.read_bytes())
+        shutil.copytree(project.PLAN.parent / 'plantas', self.root / 'plantas')
+        for entry in json.loads(project.PLAN.read_text(encoding='utf-8'))['studio']['imports'].values():
+            (self.root / entry['file']).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(project.PLAN.parent / entry['file'], self.root / entry['file'])
         self.source_occurrences = project.OCCURRENCES
         patch = mock.patch.object(project, 'OCCURRENCES', self.root / 'ocorrencias')
         patch.start()
@@ -72,7 +82,7 @@ class AreaTests(unittest.TestCase):
     def test_area_of_a_district_with_houses_walks_past_all_of_them(self):
         district = self.district
         doc = editing.Document(district, neighborhood=True)
-        self.assertEqual(list(neighborhood.houses(doc, None)[0]), ['A', 'B'])
+        self.assertEqual(list(neighborhood.houses(doc, None)[0]), [row['id'] for row in doc.data['buildings'] if row['classification'] == 'playable'])
         # Um vestígio diante de cada ponta do bairro, a mais de 60 m um do outro.
         self.create(olho=[14, 1.6, -7.8], district=district,
                     vestigios=[trace([-9, 1, -10], 'oeste'), trace([80, 1, -10], 'leste')])
@@ -84,7 +94,10 @@ class AreaTests(unittest.TestCase):
         self.assertEqual([(e['entity'], e['field']) for e in report['erros']], [('vestigio/marca', 'posicao')])
 
     def test_start_inside_a_parked_car_is_an_error(self):
-        self.create(olho=[14, 1.6, -9.8], district=self.district)
+        doc = editing.Document(self.district, neighborhood=True)
+        car = next(box for box in neighborhood.volumes(doc) if box['size'][0] > 4 and 1 < box['size'][1] < 1.5)
+        x, _, z = car['center']
+        self.create(olho=[x, 1.6, z], district=self.district)
         report = occurrence_check.check('area')
         self.assertIn('abertura.olho', [e['field'] for e in report['erros']])
 
@@ -147,7 +160,7 @@ class AreaTests(unittest.TestCase):
         est = self.root / 'vazio.estrutura'
         est.write_text(json.dumps(bake.structure_data({}, [], {})), encoding='utf-8')
         probe = test_creature.compile_probe(self.root / 'probe-build', test_demolition.PROBE_SOURCES,
-                                            ('-iquote', SCENE.parent / 'venn'))
+                                            ('-iquote', SCENE.parent / 'src'))
         client = test_demolition.ProbeClient(probe)
         self.addCleanup(client.close)
         self.assertTrue(client.load(est)['ok'])

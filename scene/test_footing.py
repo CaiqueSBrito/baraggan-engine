@@ -1,4 +1,4 @@
-"""Apoio de quem anda (venn/footing.cpp) na Exploration de verdade, numa sala sintética com som falso.
+"""Apoio de quem anda (src/gameplay/footing.cpp) na Exploration de verdade, numa sala sintética com som falso.
 
 Compila `footing_probe.cpp` com a build existente; a versão de antes do apoio sai do histórico (`git archive`).
 Rodar: `python3 -m unittest test_footing`. Tabela de parada e virada: `python3 -c "import test_footing as t; ..."`.
@@ -15,8 +15,8 @@ import unittest
 
 from test_creature import BLUEPRINT, ENGINE, compile_probe
 
-SOURCES = ('venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp', *BLUEPRINT,
-           'venn/dialogue.cpp', 'venn/mark.cpp', 'scene/footing_probe.cpp')
+SOURCES = ('src/gameplay/exploration.cpp', 'src/gameplay/playable.cpp', 'src/gameplay/footing.cpp', 'src/world/navigation.cpp', 'src/audio/acoustics.cpp', *BLUEPRINT,
+           'src/case/dialogue.cpp', 'src/gameplay/mark.cpp', 'tests/native/footing_probe.cpp')
 LEGACY = 'be7b8a2378ea3b99001f5f7a944b880f42e8a863'  # Último commit sem apoio de quem anda.
 DT = 1 / 60
 SLIPS = (0., .3, .55, .8, 1.)
@@ -121,7 +121,7 @@ class Footing(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = TemporaryDirectory()
         cls.root = Path(cls.tmp.name)
-        cls.probe = compile_probe(cls.root / 'agora', SOURCES, ('-iquote', ENGINE / 'venn'))
+        cls.probe = compile_probe(cls.root / 'agora', SOURCES, ('-iquote', ENGINE / 'src'))
 
     @classmethod
     def tearDownClass(cls):
@@ -142,7 +142,7 @@ class Footing(unittest.TestCase):
             venn = old / 'engine' / 'venn'
             cls._legacy = compile_probe(cls.root / 'antes-build',
                                         (venn / 'exploration.cpp', venn / 'navigation.cpp', venn / 'acoustics.cpp',
-                                         venn / 'blueprint.cpp', venn / 'dialogue.cpp', ENGINE / 'scene' / 'footing_probe.cpp'),
+                                         venn / 'blueprint.cpp', venn / 'dialogue.cpp', ENGINE / 'tests/native/footing_probe.cpp'),
                                         ('-DLEGACY', '-iquote', venn, '-I', venn))
         return cls._legacy
 

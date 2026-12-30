@@ -120,11 +120,11 @@ def usual(data=None):
     data = read() if data is None else data
     for extra in data['extras']:
         if extra.get('kind') == 'player':
-            return dict(id=extra['id'], name=extra['name'], armed=True)
+            return dict(id=extra['id'], name=extra['name'], armed=True, view=bool(extra.get('view')))
     if not data['characters']:
         raise ValueError('o elenco precisa de pelo menos um personagem')
     first = data['characters'][0]
-    return dict(id=first['id'], name=first['name'], armed=False)
+    return dict(id=first['id'], name=first['name'], armed=False, view=False)
 
 
 def project_catalog_path() -> Path:
@@ -156,7 +156,7 @@ def _write_atomic(path: Path, raw: bytes):
     path.parent.mkdir(parents=True, exist_ok=True)
     with bake.staged(path) as handle:
         handle.write(raw)
-        if path.exists():
+        if hasattr(os, 'fchmod') and path.exists():
             os.fchmod(handle.fileno(), path.stat().st_mode & 0o777)
         bake.replace(handle, path)
 
@@ -309,21 +309,21 @@ def _prepare_glb(source: Path, tmp_dir: Path, entity='cast', field='file') -> tu
     return out, ['Convertido de FBX para GLB usando Blender.']
 
 
-def _scan_occurrence_uses(value, char_id: str, rel: str, uses: list):
+def _scan_occurrence_uses(value, rel, uses):
     if isinstance(value, dict):
         for key, item in value.items():
-            if key in ('personagem', 'elenco') and item == char_id:
-                uses.append({'tipo': 'ocorrencia', 'cena': rel, 'peca': key})
+            if key in ('personagem', 'elenco') and isinstance(item, str):
+                uses.setdefault(item, []).append({'tipo': 'ocorrencia', 'cena': rel, 'peca': key})
             else:
-                _scan_occurrence_uses(item, char_id, rel, uses)
+                _scan_occurrence_uses(item, rel, uses)
     elif isinstance(value, list):
         for item in value:
-            _scan_occurrence_uses(item, char_id, rel, uses)
+            _scan_occurrence_uses(item, rel, uses)
 
 
-def find_uses(char_id: str) -> list[dict]:
-    """Onde `char_id` está referenciado no projeto ativo."""
-    uses = []
+def _uses_by_id(characters):
+    """Uma leitura de cada cena e ocorrência para o catálogo inteiro."""
+    uses = {}
     scenes = project.SCENES
     if scenes.is_dir():
         for path in sorted(scenes.rglob('*.json')):
@@ -339,11 +339,11 @@ def find_uses(char_id: str) -> list[dict]:
             studio_data = data.get('studio')
             if isinstance(studio_data, dict):
                 for npc_id, npc in (studio_data.get('npcs') or {}).items():
-                    if isinstance(npc, dict) and npc.get('model') == char_id:
-                        uses.append({'tipo': 'npc', 'cena': rel, 'peca': npc_id})
+                    if isinstance(npc, dict) and isinstance(npc.get('model'), str):
+                        uses.setdefault(npc['model'], []).append({'tipo': 'npc', 'cena': rel, 'peca': npc_id})
                 for pid, player in (studio_data.get('players') or {}).items():
-                    if isinstance(player, dict) and player.get('model') == char_id:
-                        uses.append({'tipo': 'jogador', 'cena': rel, 'peca': pid})
+                    if isinstance(player, dict) and isinstance(player.get('model'), str):
+                        uses.setdefault(player['model'], []).append({'tipo': 'jogador', 'cena': rel, 'peca': pid})
     occurrences = project.OCCURRENCES
     if occurrences.is_dir():
         for path in sorted(occurrences.rglob('*.json')):
@@ -352,11 +352,17 @@ def find_uses(char_id: str) -> list[dict]:
             except (OSError, ValueError):
                 continue
             rel = path.relative_to(project.ROOT).as_posix()
-            _scan_occurrence_uses(data, char_id, rel, uses)
-    for other in read()['characters']:
-        if other.get('id') != char_id and other.get('moves_like') == char_id:
-            uses.append({'tipo': 'moves_like', 'cena': 'elenco/elenco.json', 'peca': other['id']})
+            _scan_occurrence_uses(data, rel, uses)
+    for other in characters:
+        donor = other.get('moves_like')
+        if donor and other['id'] != donor:
+            uses.setdefault(donor, []).append({'tipo': 'moves_like', 'cena': 'elenco/elenco.json', 'peca': other['id']})
     return uses
+
+
+def find_uses(char_id: str) -> list[dict]:
+    """Onde `char_id` está referenciado no projeto ativo."""
+    return _uses_by_id(read()['characters']).get(char_id, [])
 
 
 def _record_undo(created_files, replaced_files, catalog_existed, catalog_bytes, written, rebuild=True):
@@ -497,20 +503,24 @@ def check_character(file_path, *, clips_file=None) -> dict:
     }
 
 
-def _cached_inspect(glb_path: Path):
+def _cached_inspect(glb_path: Path, prepared, preparing):
     import actors
 
     stat = glb_path.stat()
     key = (str(glb_path.resolve()), stat.st_mtime_ns, stat.st_size)
+    if prepared and key == (prepared['path'], prepared['modified'], prepared['size']):
+        return prepared['info']
     cached = _INSPECT_CACHE.get(key)
     if cached is not None:
         return cached
+    if preparing:
+        return {'avisos': ['Medidas e clipes em preparação.']}
     info = actors.inspect_glb_character(glb_path)
     _INSPECT_CACHE[key] = info
     return info
 
 
-def list_characters() -> dict:
+def list_characters(*, preparing=False) -> dict:
     """Lista os personagens do projeto com medidas, clipes, avisos e usos."""
     import actor_motion
     import actors
@@ -522,9 +532,16 @@ def list_characters() -> dict:
     by_id = {c['id']: c for c in characters}
     motion_dir = catalog_path.parent / 'movimento' if projeto_proprio else project.FREE_CAST.parent / 'movimento'
 
-    def anim_roles_for(entry, glb_path):
+    uses_by_id = _uses_by_id(characters)
+    try:
+        library = json.loads((project.BUILD / 'dev' / 'elenco-library.json').read_bytes())
+    except (FileNotFoundError, ValueError):
+        library = {}
+
+    @lru_cache(maxsize=None)
+    def anim_roles_for(hint, stem):
         found = set()
-        candidates = [entry.get('animations', ''), glb_path.stem]
+        candidates = [hint, stem]
         prefix = actors.animation_prefix(motion_dir, candidates)
         if prefix:
             for role in actor_motion.RESIDENT_CLIPS:
@@ -546,7 +563,7 @@ def list_characters() -> dict:
         glb_clips = []
         if glb_path.is_file():
             try:
-                info = _cached_inspect(glb_path)
+                info = _cached_inspect(glb_path, library.get(cid), preparing)
                 if height is None:
                     height = info.get('altura', 0.0)
                 if radius is None:
@@ -564,10 +581,10 @@ def list_characters() -> dict:
         if donor_id and donor_id in by_id:
             donor = by_id[donor_id]
             donor_path = locate(donor.get('file', ''))
-            for role in anim_roles_for(donor, donor_path):
+            for role in anim_roles_for(donor.get('animations', ''), donor_path.stem):
                 clips_by_role[role] = 'moves_like'
         else:
-            for role in anim_roles_for(entry, glb_path):
+            for role in anim_roles_for(entry.get('animations', ''), glb_path.stem):
                 clips_by_role[role] = 'anim'
             for clip_info in glb_clips:
                 role = clip_info.get('papel_sugerido')
@@ -583,7 +600,7 @@ def list_characters() -> dict:
             for role in actor_motion.RESIDENT_CLIPS
             if role in clips_by_role
         ]
-        uses = find_uses(cid)
+        uses = uses_by_id.get(cid, [])
         items.append({
             'id': cid,
             'name': entry.get('name', cid),
@@ -1175,6 +1192,20 @@ def remove_movement(mov_id) -> dict:
     return {'ok': True, 'id': mov_id, 'removido': True}
 
 
+def preparation() -> dict:
+    """Tempo, memória e motivo da última preparação do elenco, do personagem mais demorado ao mais rápido."""
+    path = project.BUILD / 'dev' / 'elenco-report.json'
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {'ok': True, 'disponivel': False}
+    except ValueError as error:
+        raise Invalid('cast', 'report', f'relatório da preparação inválido: {error}',
+                      'Apague .umbra/dev/elenco-report.json e prepare o elenco de novo.') from error
+    models = sorted(data['models'], key=lambda model: -model['duration_s'])
+    return {'ok': True, 'disponivel': True, **data, 'models': models}
+
+
 def _rebuild_packages(project_root, progress):
     """Recompila pacotes em processo isolado para o forno (oven.Oven)."""
     os.environ['UMBRA_PROJECT'] = str(project_root)
@@ -1248,6 +1279,15 @@ class Shelf:
                 'revision': self.revision,
             }
 
+    def prioritize(self, char_id) -> dict:
+        """Pede que o preparo em andamento faça `char_id` antes dos que ainda faltam."""
+        _validate_id(char_id, 'cast')
+        with self._lock:
+            active = self._job is not None and not self._job.done()
+            if active:
+                _write_atomic(project.BUILD / 'dev' / 'elenco-priority', char_id.encode('utf-8'))
+        return {'ok': True, 'aplicado': active}
+
     def close(self):
         if self._oven is not None:
             self._oven.close()
@@ -1255,7 +1295,7 @@ class Shelf:
     def request(self, action: dict) -> dict:
         op = action['op']
         if op == 'list':
-            return list_characters()
+            return list_characters(preparing=self.status()['running'])
         if op == 'check':
             clips_file = action.get('clips_file') or None
             return check_character(action['file'], clips_file=clips_file)
@@ -1307,6 +1347,10 @@ class Shelf:
             if result.get('reconstruir', True):
                 self._trigger_rebuild()
             return result
+        if op == 'report':
+            return preparation()
+        if op == 'priority':
+            return self.prioritize(action['id'])
         if op == 'status':
             return self.status()
         raise ValueError(f'Operação de elenco desconhecida: {op}')

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import project
 
-# A ordem é a de soundMaterials em venn/acoustics.hpp.
+# A ordem é a de soundMaterials em src/audio/acoustics.hpp.
 MATERIALS = ('alvenaria', 'madeira', 'vidro', 'tecido', 'metal')
 NAMES = ', '.join(MATERIALS)
 
@@ -14,7 +14,7 @@ _LAYERS = {
     'vidro': ('vidro', 'bath_glass'),
     'tecido': ('linho', 'linen', 'microdetalhe de tecido'),
     'metal': ('grounds_iron', 'brass'),
-    'madeira': ('microdetalhe de madeira', 'interior_cabinet', 'interior_worktop', 'skirting', 'frame_recess',
+    'madeira': ('microdetalhe de madeira', 'interior_cabinet', 'skirting', 'frame_recess',
                 'frame_walnut', 'frame_fillet', 'parquet', 'bead', 'engraving', 'wainscot_petrol',
                 'wainscot_frame'),
 }
@@ -59,12 +59,23 @@ def voice_credits(path=None):
 
 @cache
 def _clips(path):
-    return {effect['name']: effect.get('label', effect['name']) for effect in effects(path) if effect['loop']}
+    return {effect['name']: effect.get('label', effect['name']) for effect in effects(path)
+            if effect['loop'] or 'label' in effect}
 
 
 def clips(path=None):
-    """Efeitos contínuos do pacote de áudio, os únicos que servem de som do ambiente, e seus rótulos."""
+    """Efeitos que servem de som do ambiente, os contínuos e os avulsos com rótulo, e seus rótulos."""
     return _clips(Path(project.SOUNDS if path is None else path).resolve())
+
+
+@cache
+def _occasional(path):
+    return frozenset(effect['name'] for effect in effects(path) if not effect['loop'] and 'label' in effect)
+
+
+def occasional(path=None):
+    """Sons do ambiente que não emendam: repetem com intervalo."""
+    return _occasional(Path(project.SOUNDS if path is None else path).resolve())
 
 
 def layer(label):

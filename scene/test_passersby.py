@@ -10,7 +10,7 @@ import unittest
 import probes
 
 ENGINE = Path(__file__).resolve().parents[1]
-VENN = ENGINE / 'venn'
+
 SCENE = Path(__file__).resolve().parent
 JSON_HEADERS = ENGINE / 'build' / '_deps' / 'json-src' / 'single_include'
 SDK_HEADERS = Path.home() / '.local' / 'share' / 'vigilia-sdk' / 'usr' / 'include'
@@ -46,8 +46,8 @@ class Pedestres(unittest.TestCase):
         cls.tmp = Path(tempfile.mkdtemp())
         exe = cls.tmp / 'passersby_probe'
         env = probes.environment()
-        command = ['g++', '-std=c++23', '-O2', '-I', VENN, '-I', JSON_HEADERS, '-I', SDK_HEADERS]
-        sources = ('scene/passersby_probe.cpp', 'venn/passersby.cpp', 'venn/city.cpp', 'venn/traffic.cpp')
+        command = ['g++', '-std=c++23', '-O2', '-I', JSON_HEADERS, '-I', SDK_HEADERS]
+        sources = ('tests/native/passersby_probe.cpp', 'src/world/passersby.cpp', 'src/world/city.cpp', 'src/world/traffic.cpp')
         objects = probes.compile_all(cls.tmp, [(command, source) for source in sources], env)
         subprocess.run(['g++', *objects, '-o', exe], env=env, check=True)
         payload = {'city': town(45), 'models': [{'id': 'a', 'name': 'a', 'height': 1.7, 'radius': 0.25}],

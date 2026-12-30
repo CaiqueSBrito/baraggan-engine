@@ -1,4 +1,4 @@
-"""F-1000 da ocorrência: chapa, cabine e rodagem autorais para o bake estático.
+"""Picape procedural para o projeto que não declara um veículo (vehicle.py): chapa, cabine e rodagem.
 
 X aponta para o capô. As cotas transversais partem do eixo do carro; +Z é o
 lado do motorista. O vidro vai para o passe de vidraças, nunca para os sólidos.
@@ -16,7 +16,7 @@ BODY = 1.18, _AXIS_Z, 2.58, .94, .04, 1.90
 _PAINT = 'pickup_enamel'
 _BLACK = 'pickup_rubber'
 _STEEL = 'pickup_steel'
-_VINYL = 'interior_worktop'
+_VINYL = _BLACK
 _IRON = 'grounds_iron'
 _OXIDE = 'grounds_clay'
 _IVORY = 'electrical_ivory'
@@ -26,7 +26,7 @@ MATERIALS = {
     _BLACK: {'color': [33, 35, 35], 'roughness': .79, 'metalness': 0},
     _STEEL: {'color': [146, 143, 130], 'roughness': .42, 'metalness': .64},
 }
-LAYERS = (*MATERIALS, _VINYL, _IRON, _OXIDE, _IVORY)
+LAYERS = (*MATERIALS, _IRON, _OXIDE, _IVORY)
 
 
 def _mesh(make_mesh: _Baker[_Mesh], s: _Surface, layer: int) -> _Mesh:

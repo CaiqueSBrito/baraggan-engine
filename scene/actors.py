@@ -30,6 +30,8 @@ Formato VACT v8 little-endian (texto: tamanho u16 e UTF-8):
                    quantidade (u32) e juntas (junta u8, âncora u8);
          aparelho: mão (u8: 0 esquerda, 1 direita), lugar diante dos olhos (3*f32: esquerda, cima, frente) e
                    duas pegas (10*f32: ponto, palma, dedos, quanto a mão fecha; -1 sem a segunda), sem clipes;
+         vista: antes dos clipes, o campo vertical (f32) e, por palma, a esquerda primeiro, a junta do punho
+                (u32) e o meio dela (3*f32), no referencial da malha;
          quantidade de clipes (u32) e os clipes. O primeiro, repouso ou idle, dá a pose
          das juntas que o mapa não move.
     Cada clipe: nome (texto), frames (u32), flags (u32), duration (f32), stride (f32),
@@ -46,6 +48,8 @@ com alpha linear em color.a e rugosidade constante em LayerInfo. A textura de um
 
 import argparse
 from dataclasses import dataclass
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 import functools
 import hashlib
 import io
@@ -66,7 +70,9 @@ import cast
 import face_relief
 import mouth_inside
 import project
+from host import DAYLIGHT
 import species_schema
+from stage_store import StageStore
 from structure import Invalid
 
 
@@ -75,6 +81,9 @@ KIND_CHARACTER = 0
 KIND_CREATURE = 1
 KIND_PLAYER = 2
 KIND_HELD = 3
+KIND_VIEW = 4       # modelo de vista: o que o jogador vê de si em primeira pessoa
+VIEW_CLIPS = ('idle', 'raise', 'fire', 'pump', 'reload', 'empty', 'rescue', 'carry')
+VIEW_SUFFIX = '.vista'
 EXTRA_KINDS = {'creature': KIND_CREATURE, 'player': KIND_PLAYER}
 # Nomes de osso de Unity, Mixamo, Blender e Unreal, sem lado, número nem prefixo. Vale o primeiro que
 # houver: "shoulder" só é o braço onde nada mais é, e "spine" só é o quadril no esqueleto do Rigify.
@@ -98,15 +107,20 @@ LOOPING = ('parado', 'andar', 'alerta', 'fuga', 'recolhido')
 CLIP_RATE = 60
 CLIP_SECONDS = 600
 NEAR_TRIANGLES = 60000
+# A prévia com esqueleto e o LOD próximo usam a mesma superfície.
+CREATURE_NEAR_TRIANGLES = 125000
 FAR_TRIANGLES = 8000
 FINE_TRIANGLES = 16000  # Até aqui, a malha distante sai do colapso de arestas, que é lento e fiel.
 BARE_ROUGHNESS = .76
 TILE = 1024
 MAX_LAYERS = 128
-LIBRARY = SCENE.parent / 'build' / 'libdaylight.so'
+LIBRARY = SCENE.parent / 'build' / DAYLIGHT
 MAX_LOD_VERTS = 260000
 MAX_LOD_INDICES = 1500000
 MAX_PACKAGE_BYTES = 512 * 1024 * 1024
+# Lido junto com o módulo: um processo aberto não assina com o código novo o que o antigo calculou.
+STAGE_CODE = bake.digest(*((SCENE / name).read_bytes() for name in (
+    'actors.py', 'actor_motion.py', 'bake.py', 'face_relief.py', 'species_mesh.py')))
 
 VERTEX = np.dtype([
     ('position', '<f4', 3), ('normal', '<f4', 3), ('uv', '<f4', 2),
@@ -182,6 +196,81 @@ class Rig:
     stride: float = 0.0
     parts: tuple = ()              # (id, [(junta, âncora)])
     held: tuple | None = None      # aparelho: mão, lugar diante dos olhos e as duas pegas
+    view_fov: float = 0.0          # modelo de vista: campo vertical do enquadramento, em radianos
+    view_hands: tuple = ()         # modelo de vista: (junta, meio da palma), a esquerda primeiro
+
+
+_stages = ContextVar('etapas', default=None)
+
+
+@contextmanager
+def stage_cache(directory):
+    """Reaproveita em `directory` as etapas caras já feitas: LODs, clipes, relevo do rosto e texturas.
+
+    Vale só na linha de execução que abriu o contexto; várias podem usar a mesma pasta ao mesmo tempo.
+    """
+    store = StageStore(directory, STAGE_CODE)
+    try:
+        with _use_stages(store):
+            yield
+    finally:
+        store.trim()
+
+
+@contextmanager
+def _use_stages(store):
+    token = _stages.set(store)
+    try:
+        yield
+    finally:
+        _stages.reset(token)
+
+
+def _kept(stage, inputs, create):
+    """Matrizes de `create()`, lidas do cache quando a etapa já rodou com as mesmas entradas."""
+    store = _stages.get()
+    if store is None:
+        return create()
+    key = store.key(stage, *inputs)
+    arrays = store.load(key)
+    if arrays is None:
+        arrays = create()
+        if store.key(stage, *inputs) == key:  # Um arquivo trocado no meio do cálculo não vale para nenhuma das versões.
+            store.save(key, arrays)
+    return arrays
+
+
+def _kept_meshes(stage, meshes, settings, create):
+    """Malhas de `create(meshes)` pelo cache, com `settings` como as outras entradas.
+
+    A camada entra pela ordem entre as usadas, e não pelo número: outra textura no elenco não refaz a malha.
+    """
+    if _stages.get() is None:
+        return create(meshes)
+    used = np.unique(np.concatenate([mesh.vertices['layer'] for mesh in meshes]))
+
+    def numbered(mesh, layers):
+        vertices = mesh.vertices.copy()
+        vertices['layer'] = layers
+        return Mesh(vertices, mesh.faces, mesh.morph)
+
+    local = [numbered(mesh, np.searchsorted(used, mesh.vertices['layer'])) for mesh in meshes]
+
+    def flat():
+        arrays = []
+        for mesh in create(local):
+            rows = np.flatnonzero(np.any(mesh.morph, axis=(1, 2, 3)))
+            arrays += np.ascontiguousarray(mesh.vertices).view(np.uint8), mesh.faces, rows, mesh.morph[rows]
+        return arrays
+
+    arrays = _kept(stage, (settings, [(mesh.vertices, mesh.faces, mesh.morph) for mesh in local]), flat)
+    result = []
+    for vertices, faces, rows, deltas in zip(*(arrays[k::4] for k in range(4)), strict=True):
+        vertices = vertices.view(VERTEX)
+        morph = still(len(vertices))
+        morph[rows] = deltas
+        result.append(numbered(Mesh(vertices, faces, morph), used[vertices['layer']]))
+    return result
 
 
 class SourceGlb:
@@ -407,17 +496,20 @@ def _uv_island_ids(num_verts, faces):
     return parent.astype(np.int64)
 
 
-def cluster_mesh(mesh, cell_size, joint_count=0):
-    """Agrupa vértices espacialmente sem soldar ilhas de UV nem abrir fendas em costuras."""
-    v = mesh.vertices
-    if len(v) == 0 or len(mesh.faces) == 0:
-        return mesh
-    pos = v['position'].astype(np.float64)
+def _cluster_groups(mesh, pos, attributes, cell_size):
     cell = np.floor(pos / cell_size).astype(np.int64)
-    primary_joint = v['joint'][:, 0].astype(np.int64)
-    islands = _uv_island_ids(len(v), mesh.faces)
-    # Sub-balde fino (1/32) impede misturar ilhas próximas em texturas atlas (ex.: pele vs roupa).
-    uv_bucket = np.floor(v['uv'].astype(np.float64) * 32.0).astype(np.int64)
+    out_key = np.column_stack((cell, attributes))
+    _, keep, inverse, counts = np.unique(out_key, axis=0, return_index=True, return_inverse=True, return_counts=True)
+    faces = inverse[mesh.faces]
+    valid = (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 2] != faces[:, 0])
+    return cell, keep, inverse, counts, faces[valid]
+
+
+def _finish_clusters(mesh, pos, groups, joint_count):
+    v = mesh.vertices
+    cell, keep, inverse, group_counts, faces = groups
+    num_out = len(keep)
+    primary_joint = v['joint'][:, 0]
 
     # Posição 3D média por célula espacial + junta dominante fecha costuras entre ilhas.
     seam_key = np.column_stack((cell, primary_joint))
@@ -426,17 +518,7 @@ def cluster_mesh(mesh, cell_size, joint_count=0):
     np.add.at(seam_pos, seam_inv, pos)
     seam_pos /= seam_counts[:, None]
 
-    # Vértice de saída separado por ilha de UV e sub-balde de UV para não misturar ilhas.
-    out_key = np.column_stack((cell, primary_joint, v['layer'].astype(np.int64), islands, uv_bucket))
-    _, keep, inverse, group_counts = np.unique(out_key, axis=0, return_index=True, return_inverse=True, return_counts=True)
-    num_out = len(keep)
-
-    faces = inverse[mesh.faces]
-    valid = (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 2] != faces[:, 0])
-    if not np.any(valid):
-        return mesh
-
-    out_v = v[keep].copy()
+    out_v = v[keep]
     out_v['position'] = seam_pos[seam_inv[keep]].astype(np.float32)
 
     # Mantém a UV de um vértice real do grupo (evita puxar UV para fora da ilha no atlas).
@@ -479,12 +561,14 @@ def cluster_mesh(mesh, cell_size, joint_count=0):
             out_v['joint'][multi] = qj
             out_v['weight'][multi] = qw
 
-    out_morph = np.zeros((num_out, CHANNELS, 2, 3), dtype='<f4')
-    if np.any(mesh.morph != 0):
+    if np.any(mesh.morph):
         morph_sum = np.zeros((num_out, CHANNELS, 2, 3), dtype=np.float64)
-        np.add.at(morph_sum, inverse, mesh.morph.astype(np.float64))
-        out_morph = (morph_sum / group_counts[:, None, None, None]).astype('<f4')
-    return compact(Mesh(out_v, faces[valid], out_morph), faces[valid])
+        np.add.at(morph_sum, inverse, mesh.morph)
+        morph_sum /= group_counts[:, None, None, None]
+        out_morph = morph_sum.astype('<f4')
+    else:
+        out_morph = still(num_out)
+    return compact(Mesh(out_v, faces, out_morph), faces)
 
 
 def decimate_cutout_by_area(mesh, fraction):
@@ -506,17 +590,28 @@ def decimate_cutout_by_area(mesh, fraction):
 
 
 def reduce_opaque_to_target(mesh, target_verts, joint_count=0, cells=(0.002, 0.003, 0.004, 0.0055, 0.007, 0.009, 0.012, 0.016, 0.022, 0.03, 0.04)):
-    """Reduz malha opaca de corpo/roupa com cluster_mesh UV-safe até <= target_verts."""
-    if len(mesh.vertices) <= target_verts:
+    """Escolhe a célula pela topologia antes de calcular pesos, normais e expressões."""
+    v = mesh.vertices
+    if len(v) <= target_verts or not len(mesh.faces):
         return mesh
-    best = mesh
+    pos = v['position'].astype(np.float64)
+    islands = _uv_island_ids(len(v), mesh.faces)
+    # Sub-balde de 1/32 para não misturar regiões vizinhas do atlas.
+    uv = np.floor(v['uv'].astype(np.float64) * 32).astype(np.int64)
+    attributes = np.column_stack((v['joint'][:, 0], v['layer'], islands, uv))
+    best, best_count = None, len(v)
     for cell in cells:
-        candidate = cluster_mesh(mesh, cell, joint_count)
-        if len(candidate.vertices) <= target_verts and len(candidate.faces) > 0:
-            return candidate
-        if len(candidate.vertices) < len(best.vertices) and len(candidate.faces) > 0:
-            best = candidate
-    return best
+        groups = _cluster_groups(mesh, pos, attributes, cell)
+        faces = groups[-1]
+        if not len(faces):
+            continue
+        # compact só conserva os grupos que ainda pertencem a triângulos válidos.
+        count = np.count_nonzero(np.bincount(faces.ravel()))
+        if count < best_count:
+            best, best_count = groups, count
+            if count <= target_verts:
+                break
+    return mesh if best is None else _finish_clusters(mesh, pos, best, joint_count)
 
 
 def still(count):
@@ -585,6 +680,23 @@ def loosen(meshes, bank):
             gap = np.sqrt(((points[:, None] - face[None]) ** 2).sum(axis=2).min(axis=1))
             t = np.clip((gap - .012) / .028, 0, 1)
             v['thin'][block] = t * t * (3 - 2 * t)
+
+
+def mark_flesh(meshes, bank, frame=None, wrinkles=0.):
+    """Preenche `thin`: orelhas, fios soltos e, com as medidas do rosto em `frame`, as rugas."""
+    kind = np.array([info[3] for info in bank.layer_info])
+
+    def create():
+        thin_ears(meshes, bank)
+        loosen(meshes, bank)
+        if frame is not None:
+            mark_wrinkles(meshes, bank, frame, wrinkles)
+        return [mesh.vertices['thin'] for mesh in meshes]
+
+    inputs = [(mesh.vertices['position'], mesh.vertices['normal'], kind[mesh.vertices['layer']], bool(np.any(mesh.morph)))
+              for mesh in meshes]
+    for mesh, thin in zip(meshes, _kept('carne', (inputs, frame, wrinkles), create), strict=True):
+        mesh.vertices['thin'] = thin
 
 
 def tuck_eye(mesh, reach=.0032, depth=.0045):
@@ -837,6 +949,18 @@ def _preserve_alpha_coverage(alpha_orig, alpha_small, cutoff):
     return best
 
 
+def _embedded_image(glb, tex_info):
+    """Bytes da imagem embutida que uma textura do GLB cita; None quando não há."""
+    textures, images = glb.data.get('textures') or (), glb.data.get('images') or ()
+    tex_idx = (tex_info or {}).get('index')
+    if tex_idx is None or not (0 <= tex_idx < len(textures)):
+        return None
+    img_idx = textures[tex_idx].get('source')
+    if img_idx is None or not (0 <= img_idx < len(images)) or 'bufferView' not in images[img_idx]:
+        return None
+    return glb.buffer_view(images[img_idx]['bufferView'])
+
+
 class MaterialBank:
     """Converte texturas HDRP ou cores sólidas em camadas BC7 deduplicadas."""
 
@@ -891,7 +1015,8 @@ class MaterialBank:
                 self.ao_maps[key] = np.ascontiguousarray(rgba[..., 1], dtype=np.float32)
         return self.ao_maps[key]
 
-    def _store_tile(self, color_tile, normal_tile, info, name, key=None, relief=None):
+    def _compressed(self, color_tile, normal_tile, info, relief=None):
+        """Camada pronta: LayerInfo, assinatura do conteúdo e as texturas de cor e normal em BC7."""
         if info[3] == SKIN:
             # Pele não é metal: o alfa da normal é a altura das rugas, 128 na pele lisa.
             normal_tile = normal_tile.copy()
@@ -909,6 +1034,19 @@ class MaterialBank:
         h.update(normal_tile.tobytes())
         h.update(struct.pack('<4B', *info))
         digest = h.digest()
+        return (np.array(info, dtype=np.uint8), np.frombuffer(digest, dtype=np.uint8),
+                *(bake.compress(self.cache, self.library, f'elenco/{digest.hex()}', attribute, tile)
+                  for attribute, tile in (('base', color_tile), ('normal', normal_tile))))
+
+    def _painted(self, stage, inputs, paint, name, key, relief):
+        """Camada do que `paint()` devolve (cor, normal e LayerInfo), sem repintar o que está no cache."""
+        encoder = SCENE / 'blocks.cpp'
+        return self._add_layer(_kept(stage, (inputs, relief, encoder),
+                                     lambda: self._compressed(*paint(), relief)), name, key)
+
+    def _add_layer(self, ready, name, key):
+        info, digest, *pair = ready
+        info, digest = tuple(info.tolist()), digest.tobytes()
         if digest in self.by_hash:
             layer = self.by_hash[digest]
             if key is not None:
@@ -917,8 +1055,7 @@ class MaterialBank:
         if len(self.tiles) >= MAX_LAYERS:
             raise ValueError(f'limite de {MAX_LAYERS} camadas de textura excedido')
         layer = len(self.tiles)
-        self.tiles.append(tuple(bake.compress(self.cache, self.library, f'elenco/{digest.hex()}', attribute, tile)
-                                for attribute, tile in (('base', color_tile), ('normal', normal_tile))))
+        self.tiles.append(tuple(pair))
         self.layer_info.append(info)
         self.layer_names.append(name)
         self.by_hash[digest] = layer
@@ -964,12 +1101,22 @@ class MaterialBank:
         if key in self.by_key:
             return self.by_key[key], (self._load_ao(mask_path) if mask_path else None)
 
+        files = [Path(path).resolve() if path else None for path in (albedo_path, normal_path, mask_path)]
+        self.deps.update(path for path in files if path)
+        settings = (base_color, normal_scale, metallic, smoothness, metallic_remap, smoothness_remap, cutoff,
+                    shadow_cutoff, metallic_override, surface)
+        layer = self._painted('textura', (files, settings), lambda: self._paint_textures(*files, *settings),
+                              name or (Path(albedo_path).stem if albedo_path else 'solid_tex'), key, relief)
+        return layer, (self._load_ao(mask_path) if mask_path else None)
+
+    def _paint_textures(self, albedo_path, normal_path, mask_path, base_color, normal_scale, metallic, smoothness,
+                        metallic_remap, smoothness_remap, cutoff, shadow_cutoff, metallic_override, surface):
+        """Cor, normal e LayerInfo de uma camada feita de arquivos soltos."""
         color_tile = np.empty((TILE, TILE, 4), dtype=np.uint8)
         normal_tile = np.empty((TILE, TILE, 4), dtype=np.uint8)
         tint = np.asarray(base_color[:3], dtype=np.float32)
         is_cutout = float(cutoff) > 0.0
 
-        ao_image = None
         if mask_path:
             mask = self._load_rgba_f32(mask_path)
             s_min, s_max = float(smoothness_remap[0]), float(smoothness_remap[1])
@@ -981,7 +1128,6 @@ class MaterialBank:
                 m_min, m_max = float(metallic_remap[0]), float(metallic_remap[1])
                 metal_map = np.clip(m_min + (m_max - m_min) * mask[..., 0], 0.0, 1.0)
             rough_const = float(rough_map.mean())
-            ao_image = self._load_ao(mask_path)
         else:
             rough_const = float(np.clip(1.0 - float(smoothness), 0.0, 1.0))
             rough_map = np.full((TILE, TILE), rough_const, dtype=np.float32)
@@ -1034,10 +1180,7 @@ class MaterialBank:
         shadow_u8 = (max(1, int(round(np.clip(shadow_cutoff, 0.0, 1.0) * 255.0)))
                      if (is_cutout and float(shadow_cutoff) > 0.0) else 0)
         rough_u8 = int(round(np.clip(rough_const, 0.0, 1.0) * 255.0))
-        info = (cutoff_u8, shadow_u8, rough_u8, surface)
-        label = name or (Path(albedo_path).stem if albedo_path else 'solid_tex')
-        layer = self._store_tile(color_tile, normal_tile, info, label, key=key, relief=relief)
-        return layer, ao_image
+        return color_tile, normal_tile, (cutoff_u8, shadow_u8, rough_u8, surface)
 
     def register_solid(self, rgb_linear, roughness, metalness, name='solid'):
         key = ('solid', tuple(round(float(c), 4) for c in rgb_linear), round(float(roughness), 4),
@@ -1052,7 +1195,7 @@ class MaterialBank:
         normal_tile[..., :3] = (128, 128, 255)
         normal_tile[..., 3] = bake.unorm8(np.float32(metalness))
         rough_u8 = int(round(np.clip(roughness, 0.0, 1.0) * 255.0))
-        layer = self._store_tile(color_tile, normal_tile, (0, 0, rough_u8, 0), name, key=key)
+        layer = self._add_layer(self._compressed(color_tile, normal_tile, (0, 0, rough_u8, 0)), name, key)
         return layer, None
 
     def register_embedded_gltf(self, glb, mat_idx, name='', *, pbr=None, tint=None, relief=None):
@@ -1069,28 +1212,27 @@ class MaterialBank:
         roughness = float(pbr.get('roughnessFactor', 1.0))
         alpha_mode = mat.get('alphaMode', 'OPAQUE')
         cutoff = float(mat.get('alphaCutoff', 0.5)) if alpha_mode == 'MASK' else 0.0
-        shadow_cutoff = cutoff if cutoff > 0.0 else 0.0
         normal_scale = float((mat.get('normalTexture') or {}).get('scale', 1.0))
         key = ('gltf_embedded', str(glb.path), mat_idx, None if tint is None else tuple(tint),
                None if relief is None else hashlib.blake2b(relief[0].tobytes() + relief[1].tobytes(), digest_size=8).digest())
         if key in self.by_key:
             return self.by_key[key], None
 
-        def read_image(tex_info, mode='RGB'):
-            if not tex_info:
+        images = [_embedded_image(glb, info) for info in (
+            pbr.get('metallicRoughnessTexture'), pbr.get('baseColorTexture'), mat.get('normalTexture'))]
+        name = name or mat.get('name', 'gltf_mat')
+        settings = (base_color, metallic, roughness, cutoff, normal_scale, None if tint is None else tuple(tint),
+                    surface_of(name, cutoff > 0.0))
+        layer = self._painted('material do GLB', (images, settings), lambda: self._paint_embedded(*images, *settings),
+                              name, key, relief)
+        return layer, None
+
+    def _paint_embedded(self, rough_image, color_image, normal_image, base_color, metallic, roughness, cutoff,
+                        normal_scale, tint, surface):
+        """Cor, normal e LayerInfo de um material do GLB, com os bytes das imagens dele."""
+        def read_image(raw, mode='RGB'):
+            if raw is None:
                 return None
-            tex_idx = tex_info.get('index')
-            textures = glb.data.get('textures') or ()
-            if tex_idx is None or not (0 <= tex_idx < len(textures)):
-                return None
-            img_idx = textures[tex_idx].get('source')
-            images = glb.data.get('images') or ()
-            if img_idx is None or not (0 <= img_idx < len(images)):
-                return None
-            img_spec = images[img_idx]
-            if 'bufferView' not in img_spec:
-                return None
-            raw = bytes(glb.buffer_view(img_spec['bufferView']))
             with Image.open(io.BytesIO(raw)) as img:
                 return np.asarray(img.convert(mode), dtype=np.float32) / 255.0
 
@@ -1100,7 +1242,7 @@ class MaterialBank:
         normal_tile = np.empty((TILE, TILE, 4), dtype=np.uint8)
         is_cutout = cutoff > 0.0
 
-        mr_img = read_image(pbr.get('metallicRoughnessTexture'), 'RGB')
+        mr_img = read_image(rough_image)
         if mr_img is not None:
             mr_small = _resize_rgb_f32(mr_img, (TILE, TILE))
             rough_map = np.clip(mr_small[..., 1] * roughness, 0.0, 1.0)
@@ -1111,7 +1253,7 @@ class MaterialBank:
             rough_map = np.full((TILE, TILE), rough_const, dtype=np.float32)
             metal_map = np.full((TILE, TILE), np.clip(metallic, 0.0, 1.0), dtype=np.float32)
 
-        base_img = read_image(pbr.get('baseColorTexture'), 'RGBA' if is_cutout else 'RGB')
+        base_img = read_image(color_image, 'RGBA' if is_cutout else 'RGB')
         if base_img is not None:
             if is_cutout:
                 alpha_raw = base_img[..., 3] * float(base_color[3])
@@ -1130,7 +1272,7 @@ class MaterialBank:
             color_tile[..., :3] = bake.unorm8(srgb_tint)
             color_tile[..., 3] = bake.unorm8(np.float32(base_color[3] if is_cutout else rough_const))
 
-        nrm_img = read_image(mat.get('normalTexture'), 'RGB')
+        nrm_img = read_image(normal_image)
         if nrm_img is not None:
             n_rgb = _resize_rgb_f32(sanitize_tangent_normal(nrm_img), (TILE, TILE))
             vec = n_rgb * 2.0 - 1.0
@@ -1143,19 +1285,14 @@ class MaterialBank:
         normal_tile[..., 3] = bake.unorm8(metal_map)
 
         cutoff_u8 = max(1, int(round(np.clip(cutoff, 0.0, 1.0) * 255.0))) if is_cutout else 0
-        shadow_u8 = max(1, int(round(np.clip(shadow_cutoff, 0.0, 1.0) * 255.0))) if shadow_cutoff > 0.0 else 0
         rough_u8 = int(round(np.clip(rough_const, 0.0, 1.0) * 255.0))
-        name = name or mat.get('name', 'gltf_mat')
-        layer = self._store_tile(color_tile, normal_tile,
-                                 (cutoff_u8, shadow_u8, rough_u8, surface_of(name, is_cutout)), name, key=key,
-                                 relief=relief)
-        return layer, None
+        return color_tile, normal_tile, (cutoff_u8, cutoff_u8, rough_u8, surface)
 
     def register_raw(self, color_tile, normal_tile, key, name='raw'):
         if key in self.by_key:
             return self.by_key[key]
         rough_u8 = int(color_tile[..., 3].mean())
-        return self._store_tile(color_tile, normal_tile, (0, 0, rough_u8, surface_of(name)), name, key=key)
+        return self._add_layer(self._compressed(color_tile, normal_tile, (0, 0, rough_u8, surface_of(name))), name, key)
 
 
 def hierarchy(glb):
@@ -1270,6 +1407,9 @@ def resolve_character_material(char_id, glb, mat_idx, mat_name, folder, bank, de
     if not sep:
         prefix, part = '', mat_name
     chars_dir = folder / 'materiais'
+    if hasattr(deps, 'watch'):
+        for suffix in ('base', 'normal', 'mask'):
+            deps.watch(folder / f'{mat_name}_{suffix}.png')
     guid_map = build_character_guid_map(chars_dir)
     res_dir = (_find_char_dir(chars_dir, materials_hint)
                or _find_char_dir(chars_dir, file_stem)
@@ -1772,6 +1912,21 @@ def animation_prefix(directory, candidates):
     return ''
 
 
+def _sampled_clips(files, directory, joint_names, parents, rest, motion_bin=None):
+    """actor_motion.clips pelo cache, clipe a clipe: trocar um arquivo refaz só o clipe dele."""
+    result = []
+    for clip, name in files:
+        def create():
+            [(duration, frames, loop)] = actor_motion.clips(
+                [(clip, name)], directory, joint_names, parents, rest, motion_bin=motion_bin)
+            return frames, np.array((duration, loop), dtype='<f8')
+
+        frames, (duration, loop) = _kept(
+            'clipe', (clip, Path(directory) / name, joint_names, parents, rest, motion_bin), create)
+        result.append((float(duration), frames, bool(loop)))
+    return result
+
+
 def sample_resident_clips(anim_prefix, motion_dir, joint_names, parents, rest_unscaled, rig_scale, rig_trans, deps):
     """Amostra os clipes residentes que existem, na ordem de RESIDENT_CLIPS, já em metros.
     Sem `idle`, o primeiro da lista é `repouso`: a pose de repouso, parada."""
@@ -1781,7 +1936,7 @@ def sample_resident_clips(anim_prefix, motion_dir, joint_names, parents, rest_un
     files = [(clip, f'{anim_prefix}_{clip}{actor_motion.SUFFIX}') for clip in present]
     deps.update((directory / name).resolve() for _, name in files)
 
-    sampled = actor_motion.clips(files, directory, joint_names, parents, rest_unscaled)
+    sampled = _sampled_clips(files, directory, joint_names, parents, rest_unscaled)
     result = [(clip, duration, frames, loop)
               for (clip, _), (duration, frames, loop) in zip(files, sampled, strict=True)]
     if 'idle' not in present:
@@ -1812,21 +1967,38 @@ def extract_gltf_morphs(glb, mesh_spec, prim, vertex_count):
     return deltas
 
 
+def _reduced(mesh, target_verts, joint_count, *cells):
+    """reduce_opaque_to_target de uma peça só, pelo cache."""
+    if len(mesh.vertices) <= target_verts:
+        return mesh
+    [result] = _kept_meshes('redução', [mesh], (target_verts, joint_count, cells), lambda meshes: [
+        reduce_opaque_to_target(meshes[0], target_verts, joint_count, *cells)])
+    return result
+
+
 def build_character_lods(parts_by_kind, joint_count, lod0_body_target=130000, lod1_body_target=3500,
                          lod1_hair_fraction=0.15):
     """Constrói LOD0 e LOD1 preservando rosto/cabelo/corpos limpos no LOD0 e enxugando o LOD1."""
+    settings = joint_count, lod0_body_target, lod1_body_target, lod1_hair_fraction
+    labels, kinds, meshes = zip(*parts_by_kind)
+    near, far = _kept_meshes('lods', meshes, (kinds, settings), lambda local: _character_lods(
+        list(zip(labels, kinds, local, strict=True)), *settings))
+    return near, far
+
+
+def _character_lods(parts_by_kind, joint_count, lod0_body_target, lod1_body_target, lod1_hair_fraction):
     lod0_parts = []
     lod1_parts = []
     for label, kind, mesh in parts_by_kind:
         if kind == 'opaque_body':
             if len(mesh.vertices) > lod0_body_target:
                 before_v, before_t = len(mesh.vertices), len(mesh.faces)
-                m0 = reduce_opaque_to_target(mesh, lod0_body_target, joint_count)
+                m0 = _reduced(mesh, lod0_body_target, joint_count)
                 print(f'  {label}: LOD0 corpo reduzido {before_v}v/{before_t}t -> {len(m0.vertices)}v/{len(m0.faces)}t')
             else:
                 m0 = mesh
             lod0_parts.append(m0)
-            m1 = reduce_opaque_to_target(
+            m1 = _reduced(
                 m0, min(lod1_body_target, max(500, int(len(m0.vertices) * 0.18))), joint_count,
                 (0.008, 0.012, 0.018, 0.026, 0.036, 0.048, 0.064, 0.085),
             )
@@ -1834,7 +2006,7 @@ def build_character_lods(parts_by_kind, joint_count, lod0_body_target=130000, lo
         elif kind == 'protected':
             lod0_parts.append(mesh)
             if len(mesh.vertices) > 5000:
-                m1 = reduce_opaque_to_target(
+                m1 = _reduced(
                     strip_morphs(mesh), 2200, joint_count,
                     (0.008, 0.012, 0.017, 0.024, 0.034),
                 )
@@ -1931,6 +2103,13 @@ def _validate_catalog_entry(entry, where, catalog_path, seen_ids, *, require_kin
     radius = entry.get('radius')
     if radius is not None and (type(radius) not in (int, float) or not math.isfinite(radius) or radius <= 0):
         raise ValueError(f"Personagem '{char_id}': raio padrão inválido ({radius!r}).")
+    view = entry.get('view')
+    if view is not None:
+        if kind != KIND_PLAYER or not isinstance(view, str) or not view.strip():
+            raise ValueError(f"Personagem '{char_id}': 'view' é do jogador e aponta um modelo de vista (.npz).")
+        view = cast.locate(view.strip(), catalog_path).resolve()
+        if not view.is_file():
+            raise ValueError(f"Modelo extra '{char_id}': modelo de vista não encontrado: {view}")
     materials_hint = entry.get('materials', '')
     if not isinstance(materials_hint, str):
         raise ValueError(f"Personagem '{char_id}': campo opcional 'materials' deve ser texto.")
@@ -1985,6 +2164,7 @@ def _validate_catalog_entry(entry, where, catalog_path, seen_ids, *, require_kin
         'wrinkles': float(wrinkles),
         'moves_like': moves_like.strip() if moves_like is not None else None,
         'outfit': outfit,
+        'view': view,
         'clips': parsed_clips,
     }
 
@@ -2330,6 +2510,18 @@ def borrow_clips(clips, donor, own):
     return result
 
 
+def _borrowed(clips, donor, own):
+    """borrow_clips pelo cache, clipe a clipe."""
+    bodies = [(body.names, body.parents, body.bind, body.rest, body.scale, body.trans, body.roles, body.table)
+              for body in (donor, own)]
+    result = []
+    for duration, frames, loop in clips:
+        [moved] = _kept('emprestado', (frames, bodies), lambda: [
+            borrow_clips([(duration, frames, loop)], donor, own)[0][1]])
+        result.append((duration, moved, loop))
+    return result
+
+
 def held(entry, bank, deps):
     """Aparelho que se leva na mão: as malhas do nó e do que ele carrega, no espaço dele, numa junta só."""
     deps.add(entry['file'])
@@ -2364,6 +2556,98 @@ def held(entry, bank, deps):
     rig = Rig([-1], np.eye(4)[None], [], held=(entry['hand'] == 'right', entry['at'], *grips))
     print(f"=== {entry['name']} ({entry['id']}): {len(mesh.faces)} triângulos na mão ===")
     return KIND_HELD, entry['id'], entry['name'], height, radius, 0., rig, (mesh, mesh)
+
+
+def view_entries(extras):
+    """As entradas dos modelos de vista: um por jogador que declara `view`."""
+    return [dict(id=entry['id'] + VIEW_SUFFIX, name=entry['name'], kind=KIND_VIEW, file=entry['view'])
+            for entry in extras if entry['kind'] == KIND_PLAYER and entry['view']]
+
+
+def view_hands(path, names, positions, dominant, pose):
+    """As duas palmas do modelo de vista: junta do punho e meio da palma no referencial da malha. A esquerda
+    primeiro, pelo lado em que cada punho aparece em `pose`."""
+    prefixes = [name[:-len('Wrist')] for name in names if name.endswith('Wrist')]
+    hands = []
+    for prefix in prefixes:
+        centres = {}
+        for part in ('Wrist', 'Middle0'):
+            joint = names.index(prefix + part) if prefix + part in names else -1
+            mine = positions[dominant == joint]
+            if not len(mine):
+                raise ValueError(f'{path}: a junta {prefix + part} falta ou não move vértice nenhum')
+            centres[part] = mine.mean(0).astype(np.float64)
+        wrist = names.index(prefix + 'Wrist')
+        origin, turn = pose[wrist, :3].astype(np.float64), pose[wrist, 3:].astype(np.float64)
+        axis, point = turn[:3], centres['Wrist']
+        seen = origin + point + 2 * np.cross(axis, np.cross(axis, point) + turn[3] * point)
+        hands.append((seen[0], wrist, centres))
+    if len(hands) != 2:
+        raise ValueError(f'{path}: o modelo de vista precisa de duas juntas *Wrist, e há {len(hands)}')
+    return tuple((wrist, (centres['Wrist'] + centres['Middle0']) / 2)
+                 for _, wrist, centres in sorted(hands, key=lambda hand: hand[0]))
+
+
+def viewmodel(entry, bank, deps):
+    """Modelo de vista (.npz): malha pesada em juntas soltas e clipes já no referencial da câmera,
+    x à direita, y para cima, z para trás. Desenhado preso à câmera de quem joga em primeira pessoa."""
+    path = entry['file']
+    deps.add(path)
+    with np.load(path, allow_pickle=False) as view:
+        if int(view['format_version'].item()) != 1:
+            raise ValueError(f'{path}: format_version inválido (esperado 1)')
+        joints = len(view['joint_names'])
+        names = [str(name) for name in view['clip_names']]
+        if not 0 < joints <= MAX_JOINTS:
+            raise ValueError(f'{path}: quantidade de juntas inválida: {joints}')
+        if missing := [name for name in VIEW_CLIPS if name not in names]:
+            raise ValueError(f'{path}: faltam os clipes {", ".join(missing)} no modelo de vista; '
+                             f'os pedidos são {", ".join(VIEW_CLIPS)}')
+        layers, occlusion = [], []
+        for i, name in enumerate(view['mat_names']):
+            layer, ao = bank.register_textures(
+                albedo_path=_beside(path.parent, view['mat_albedo_paths'][i]),
+                normal_path=_beside(path.parent, view['mat_normal_paths'][i]),
+                mask_path=_beside(path.parent, view['mat_mask_paths'][i]),
+                base_color=view['mat_base_color'][i], metallic=float(view['mat_metallic'][i]),
+                smoothness=float(view['mat_smoothness'][i]), name=f'Vista_{name}')
+            layers.append(layer)
+            occlusion.append(ao)
+        material = view['material']
+        verts = np.zeros(len(material), dtype=VERTEX)
+        verts['position'] = view['position']
+        verts['normal'] = view['normal']
+        verts['uv'] = view['uv']
+        verts['layer'] = np.asarray(layers, dtype=np.uint32)[material]
+        verts['ao'] = 1.0
+        for i, ao in enumerate(occlusion):
+            if ao is not None:
+                verts['ao'][material == i] = bake.sample_occlusion(ao, verts['uv'][material == i])
+        verts['joint'], verts['weight'] = quantize_weights_batch(view['joint'], view['weight'], joints)
+        mesh = Mesh(verts, view['indices'].astype(np.int32).reshape(-1, 3), still(len(verts)))
+        fps, poses, start, clips = float(view['clip_fps']), view['poses'], 0, []
+        for name, frames, loop in zip(names, view['clip_frames'], view['clip_loops']):
+            frames = int(frames)
+            if name in ('walk', 'run') and not loop:
+                raise ValueError(f'{path}: o clipe {name} deve repetir em ciclo')
+            clips.append(Clip(name, (frames - 1) / fps, np.ascontiguousarray(poses[start:start + frames], '<f4'), bool(loop)))
+            start += frames
+        fov = math.radians(float(view['fov']))
+        empty = poses[int(np.sum(view['clip_frames'][:names.index('empty')]))]
+        dominant = view['joint'][np.arange(len(material)), view['weight'].argmax(1)]
+        hands = view_hands(path, [str(name) for name in view['joint_names']], view['position'], dominant, empty)
+    height, radius = compute_default_dimensions(mesh.vertices, float(mesh.vertices['position'][:, 1].min()))
+    rig = Rig([-1] * joints, np.repeat(np.eye(4)[None], joints, axis=0), clips, view_fov=fov, view_hands=hands)
+    print(f"=== Vista de {entry['name']}: {len(mesh.faces)} triângulos, {joints} juntas ===")
+    return KIND_VIEW, entry['id'], entry['name'], height, radius, 0., rig, (mesh, mesh)
+
+
+def _pose_inputs(nodes, tree, tracks, count):
+    """Tudo o que decide as matrizes de mundo de um clipe: quadros, repouso dos nós e canais amostrados."""
+    rest = [(index, parent, world, [nodes[index].get(name) for name in ('matrix', 'translation', 'rotation', 'scale')])
+            for index, (parent, world) in tree.items()]
+    moved = [(index, kind, tracks[index][kind]) for index in sorted(tracks) for kind in sorted(tracks[index])]
+    return count, rest, moved
 
 
 def sample_glb_clip(model_glb, skel, clip_glb, clip_name, own, role):
@@ -2406,6 +2690,15 @@ def sample_glb_clip(model_glb, skel, clip_glb, clip_name, own, role):
     if not tracks:
         raise ValueError(f'O clipe "{clip_name}" não move nenhum osso deste modelo.')
 
+    inputs = _pose_inputs(skel.nodes, skel.tree, tracks, count), skel.joints, skel.parents
+    [frames] = _kept('poses', inputs, lambda: [_glb_poses(skel, tracks, count, clip_name)])
+    return float(duration), frames, bool(actor_motion.clip_loops(role))
+
+
+def _glb_poses(skel, tracks, count, clip_name):
+    """Quadros de um clipe no espaço local das juntas, a partir dos canais já amostrados."""
+    import species_mesh
+
     worlds = species_mesh._worlds(species_mesh.Model(skel.nodes, skel.tree, [], []), tracks, count)
     num_joints = len(skel.joints)
     matrices = np.empty((count, num_joints, 4, 4), dtype=np.float64)
@@ -2440,7 +2733,7 @@ def sample_glb_clip(model_glb, skel, clip_glb, clip_name, own, role):
     frames = np.empty((count, num_joints, 7), dtype=np.float64)
     frames[:, :, :3] = local_origin
     frames[:, :, 3:7] = quats
-    return float(duration), np.ascontiguousarray(frames, dtype='<f4'), bool(actor_motion.clip_loops(role))
+    return np.ascontiguousarray(frames, dtype='<f4')
 
 
 def resident(entry, motion_dir, bank, deps):
@@ -2480,8 +2773,8 @@ def resident(entry, motion_dir, bank, deps):
             if frame is not None and surface_of(mat_name) == SKIN \
                     and 'browInnerUp' in (mesh_spec.get('extras', {}).get('targetNames') or ()) \
                     and 'TEXCOORD_0' in attrs:
-                relief = face_relief.relief(pos, glb.accessor(attrs['TEXCOORD_0']).astype(np.float32),
-                                            faces, frame[0], frame[1], TILE)
+                shape = pos, glb.accessor(attrs['TEXCOORD_0']).astype(np.float32), faces, *frame, TILE
+                relief = tuple(_kept('relevo', shape, lambda: face_relief.relief(*shape)))
             layer, ao_img, part_kind = resolve_character_material(
                 char_id, glb, mat_idx, mat_name, glb_path.parent, bank, deps,
                 materials_hint=entry['materials'], file_stem=glb_path.stem, relief=relief)
@@ -2505,10 +2798,7 @@ def resident(entry, motion_dir, bank, deps):
             parts_by_kind.append((f'{char_id}:{mesh_spec.get("name", "")}:{mat_name}', part_kind, mesh_part))
 
     part_meshes = [mesh for _, _, mesh in parts_by_kind]
-    thin_ears(part_meshes, bank)
-    loosen(part_meshes, bank)
-    if frame is not None:
-        mark_wrinkles(part_meshes, bank, frame, entry['wrinkles'])
+    mark_flesh(part_meshes, bank, frame, entry['wrinkles'])
     print(f'=== {char_name} ({char_id}): {len(parts_by_kind)} submalhas carregadas ===')
     near, far = build_character_lods(
         parts_by_kind, len(joints),
@@ -2525,6 +2815,10 @@ def resident(entry, motion_dir, bank, deps):
         anim_candidates = [entry['animations'], glb_path.stem, *mat_prefixes]
     else:
         anim_candidates = [donor['animations'], donor['file'].stem]
+    if hasattr(deps, 'watch'):
+        for candidate in filter(None, anim_candidates):
+            for clip in actor_motion.RESIDENT_CLIPS:
+                deps.watch(motion_dir / f'{candidate}_{clip}{actor_motion.SUFFIX}')
     anim_prefix = animation_prefix(Path(motion_dir).resolve(), anim_candidates)
     clips = sample_resident_clips(
         anim_prefix, motion_dir,
@@ -2532,7 +2826,7 @@ def resident(entry, motion_dir, bank, deps):
     names = [clip[0] for clip in clips]
     timed = [clip[1:] for clip in clips]
     if donor is not None:
-        timed = borrow_clips(timed, mover, skel)
+        timed = _borrowed(timed, mover, skel)
     clip_map = dict(zip(names, timed))
     explicit_clips = entry.get('clips') or {}
     glb_changed = False
@@ -2830,7 +3124,13 @@ def _creature_clips(glb, path, tree, joints, parents, space, movement, deps, sce
     clips, shapes = [], []
 
     def add(action, duration, tracks, count, moved):
-        frames, stretch = _creature_poses(species_mesh._worlds(loaded, tracks, count), joints, parents, space)
+        def create():
+            frames, stretch = _creature_poses(species_mesh._worlds(loaded, tracks, count), joints, parents, space)
+            return [frames] if stretch is None else [frames, stretch]
+
+        places = [(joint.node, joint.offset) for joint in joints]
+        frames, *extra = _kept('poses de criatura', (_pose_inputs(nodes, tree, tracks, count), places, parents, space), create)
+        stretch = extra[0] if extra else None
         if len(frames) == 1:  # Nenhuma junta se move: repouso ou clipe só de formas.
             frames = np.repeat(frames, count, axis=0)
             stretch = None if stretch is None else np.repeat(stretch, count, axis=0)
@@ -2949,7 +3249,8 @@ def _creature_paint(glb, meshes, bank, finishes):
             mesh.vertices['layer'] = layer
     for _, mesh, _ in meshes:
         if bank.layer_info[mesh.vertices['layer'][0]][3] == SKIN:
-            mesh.vertices['thin'] = thinness(mesh.vertices['position'], mesh.vertices['normal'])
+            place = mesh.vertices['position'], mesh.vertices['normal']
+            [mesh.vertices['thin']] = _kept('espessura', place, lambda: [thinness(*place)])
 
 
 def _creature_lods(meshes, joints):
@@ -2959,13 +3260,17 @@ def _creature_lods(meshes, joints):
         # As malhas pequenas ficam inteiras; as grandes dividem o que sobra.
         result, left = list(meshes), limit
         for place, number in enumerate(sorted(range(len(meshes)), key=lambda i: len(meshes[i].faces))):
-            result[number] = species_mesh._reduce(meshes[number], left // (len(meshes) - place), joints)
+            most = left // (len(meshes) - place)
+            if len(meshes[number].faces) > most:
+                [result[number]] = _kept_meshes('redução de criatura', [meshes[number]], (most, joints), lambda local: [
+                    species_mesh._reduce(local[0], most, joints)])
             left -= len(result[number].faces)
         return result
 
-    meshes = share(NEAR_TRIANGLES)
+    meshes = share(CREATURE_NEAR_TRIANGLES)
     if sum(len(mesh.faces) for mesh in meshes) <= FINE_TRIANGLES:
-        far = [reduce_mesh(mesh, .48, np.zeros(len(mesh.vertices), dtype=bool), False, joints) for mesh in meshes]
+        far = [_kept_meshes('colapso', [mesh], joints, lambda local: [
+            reduce_mesh(local[0], .48, np.zeros(len(local[0].vertices), dtype=bool), False, joints)])[0] for mesh in meshes]
     else:
         far = share(FAR_TRIANGLES)
     near, far = join_meshes(meshes), join_meshes(far)
@@ -3026,7 +3331,8 @@ def creature(species, bank, deps, finishes, scenes=None):
     meshes = [(primitive, *_creature_mesh(glb, shell, primitive, channels, len(joints)))
               for shell in shells for primitive in shell.primitives]
     _creature_paint(glb, meshes, bank, finishes)
-    near, far = _creature_lods([compact(mesh, mesh.faces) for _, mesh, _ in meshes], len(joints))
+    near, far = _kept_meshes('lods de criatura', [compact(mesh, mesh.faces) for _, mesh, _ in meshes], len(joints),
+                             lambda local: _creature_lods(local, len(joints)))
     bind = np.tile(np.eye(4), (len(joints), 1, 1))
     for matrix, joint in zip(bind, joints):
         matrix[:3, 3] = -np.linalg.inv(joint.offset)[:3, 3]
@@ -3048,8 +3354,17 @@ def _beside(folder, text):
     return str((folder / text).resolve()) if text else ''
 
 
+def _resized(mesh, scale):
+    """Cópia da malha, com as deformações do rosto, `scale` vezes o tamanho."""
+    vertices, morph = mesh.vertices.copy(), mesh.morph.copy()
+    vertices['position'] *= scale
+    morph[:, :, 0] *= scale
+    return Mesh(vertices, mesh.faces, morph)
+
+
 def armed_player(entry, motion_dir, bank, deps):
-    """Monta o jogador vestido (roupa .npz ao lado do catálogo) + arma (GLB) + junta PumpSlide."""
+    """Monta o jogador vestido (roupa .npz ao lado do catálogo) + arma (GLB) + junta PumpSlide.
+    Com `height` no catálogo, corpo, esqueleto e clipes são redimensionados até essa altura, com o que ele veste."""
     outfit_path = entry['outfit']
     outfit_dir = outfit_path.parent
     glb_path = entry['file']
@@ -3168,12 +3483,11 @@ def armed_player(entry, motion_dir, bank, deps):
                 local_idx,
                 d_morph[v_cursor:v_cursor + nv_i],
             )
-            player_parts.append((f'Bane:{p_name}', str(p_kind), sub_mesh))
+            player_parts.append((f'Jogador:{p_name}', str(p_kind), sub_mesh))
             v_cursor += nv_i
             t_cursor += nt_i
 
-        thin_ears([mesh for _, _, mesh in player_parts], bank)
-        loosen([mesh for _, _, mesh in player_parts], bank)
+        mark_flesh([mesh for _, _, mesh in player_parts], bank)
         outfit_floor_verts = d_verts
         print('=== Jogador: peças excluídas (relatadas da roupa) ===')
         for nm, nv, nt, reason in zip(
@@ -3182,7 +3496,7 @@ def armed_player(entry, motion_dir, bank, deps):
         ):
             print(f'  {str(nm):18s} v={int(nv):6d} tri={int(nt):6d} motivo={reason}')
 
-    # 2. Shotgun de Bane.glb (Shotgun_normal.png não existe -> normal neutra).
+    # 2. Shotgun do jogador (Shotgun_normal.png não existe -> normal neutra).
     shotgun_node = next(n for n in glb.data['nodes'] if n.get('name') == 'Shotgun')
     gun_prim = glb.data['meshes'][shotgun_node['mesh']]['primitives'][0]
     g_attrs = gun_prim['attributes']
@@ -3214,7 +3528,7 @@ def armed_player(entry, motion_dir, bank, deps):
     rigid_gun = (g_jnt_raw[:, 0] == gun_idx) & (g_wgt_raw[:, 0] == 1.0)
     sliding_mask = (wood | trim) & sliding_geo & rigid_gun
     if not np.any(sliding_mask):
-        raise ValueError('telha da Shotgun (PumpSlide) não encontrada em Bane.glb')
+        raise ValueError('telha da Shotgun (PumpSlide) não encontrada no modelo do jogador')
     g_jnt_raw = g_jnt_raw.copy()
     g_jnt_raw[sliding_mask, 0] = slide_idx
     print(f'  Shotgun: {int(sliding_mask.sum())} vértices atribuídos a PumpSlide (junta {slide_idx})')
@@ -3253,7 +3567,7 @@ def armed_player(entry, motion_dir, bank, deps):
     g_verts['ao'] = 1.0 if gun_ao is None else bake.sample_occlusion(gun_ao, g_uv)
     g_verts['joint'], g_verts['weight'] = quantize_weights_batch(g_jnt_raw, g_wgt_raw, total_joints)
     gun_mesh = compact(Mesh(g_verts, g_faces, still(len(g_verts))), g_faces)
-    player_parts.append(('Bane:Shotgun', 'opaque_body', gun_mesh))
+    player_parts.append(('Jogador:Shotgun', 'opaque_body', gun_mesh))
 
     near, far = build_character_lods(
         player_parts, total_joints,
@@ -3262,19 +3576,35 @@ def armed_player(entry, motion_dir, bank, deps):
         lod1_hair_fraction=0.15,
     )
 
+    files = [(clip, f'{clip}{actor_motion.SUFFIX}') for clip in actor_motion.BANE_CLIPS]
+    clips = _sampled_clips(files, motion_dir, joint_names, parents, rest, motion_bin=motion_bin)
+    if entry['height'] is not None:
+        full, _ = compute_default_dimensions(near.vertices, compute_soles(outfit_floor_verts, legs, parents, bind)[0])
+        scale = entry['height'] / full
+        near, far = _resized(near, scale), _resized(far, scale)
+        outfit_floor_verts = outfit_floor_verts.copy()
+        outfit_floor_verts['position'] *= scale
+        bind[:, :3, 3] *= scale
+        resized = []
+        for duration, frames, loop in clips:
+            frames = frames.copy()  # O que está no cache não muda.
+            frames[:, :, :3] *= scale
+            resized.append((duration, frames, loop))
+        clips = resized
     floor, soles = compute_soles(outfit_floor_verts, legs, parents, bind)
     auto_height, auto_radius = compute_default_dimensions(near.vertices, floor)
     default_height = entry['height'] if entry['height'] is not None else auto_height
     default_radius = entry['radius'] if entry['radius'] is not None else auto_radius
-    files = [(clip, f'{clip}{actor_motion.SUFFIX}') for clip in actor_motion.BANE_CLIPS]
-    clips = actor_motion.clips(files, motion_dir, joint_names, parents, rest, motion_bin=motion_bin)
     return (KIND_PLAYER, entry['id'], entry['name'], default_height, default_radius, floor,
             Rig(parents, bind, named_clips(actor_motion.BANE_CLIPS, clips), (roles, legs, soles, table)), (near, far))
 
 
 def write_package(output, models, tiles, layer_info):
-    output = Path(output).resolve()
-    with bake.staged(output) as file:
+    return _write_vact(Path(output).resolve(), models, tiles, layer_info)
+
+
+def _write_vact(output, models, tiles, layer_info, *, chunks=None):
+    with (bake.staged(output) if chunks is None else nullcontext(chunks)) as file:
         def put(fmt, *values):
             file.write(struct.pack('<' + fmt, *values))
 
@@ -3298,6 +3628,8 @@ def write_package(output, models, tiles, layer_info):
             if rig is None:
                 put('6I', *(0,) * 6)  # Dois LODs vazios.
                 continue
+            if chunks is not None:
+                chunks.finish()
             for parent, matrix in zip(rig.parents, rig.bind, strict=True):
                 put('i12f', parent, *matrix[:3].T.ravel())
             put('B', rig.humanoid is not None)
@@ -3318,8 +3650,14 @@ def write_package(output, models, tiles, layer_info):
                 right, at, *grips = rig.held
                 put('B3f10f10f', right, *at, *grips[0], *grips[1])
             else:
+                if kind == KIND_VIEW:
+                    put('f', rig.view_fov)
+                    for joint, middle in rig.view_hands:
+                        put('I3f', joint, *middle)
                 put('I', len(rig.clips))
             for clip in rig.clips:
+                if chunks is not None:
+                    chunks.finish()
                 extras = clip.stretch, clip.expression
                 flags = clip.loop | sum(4 << bit for bit, rows in enumerate(extras) if rows is not None)
                 put_text(clip.name)
@@ -3331,6 +3669,8 @@ def write_package(output, models, tiles, layer_info):
             if len(far.vertices) > len(near.vertices) or len(far.faces) > len(near.faces):
                 raise ValueError(f'LOD1 maior que LOD0 no modelo {model_idx}')
             for mesh in (near, far):
+                if chunks is not None:
+                    chunks.finish()
                 rows = np.flatnonzero(np.any(np.abs(mesh.morph) > MORPH_EPSILON, axis=(1, 2, 3)))
                 morph = np.empty(len(rows), dtype=MORPH)
                 morph['index'], morph['delta'] = rows, mesh.morph[rows]
@@ -3338,13 +3678,19 @@ def write_package(output, models, tiles, layer_info):
                 file.write(np.ascontiguousarray(mesh.vertices, dtype=VERTEX))
                 file.write(np.ascontiguousarray(mesh.faces, dtype='<u4'))
                 file.write(morph)
-        for attribute in (0, 1):
-            for pair in tiles:
-                file.write(pair[attribute])
+        if chunks is not None:
+            chunks.finish()
+            for pair, info in zip(tiles, layer_info, strict=True):
+                chunks.layer(pair, info)
+        else:
+            for attribute in (0, 1):
+                for pair in tiles:
+                    file.write(pair[attribute])
         size = file.tell()
         if size > MAX_PACKAGE_BYTES:
             raise ValueError(f'Pacote excede {MAX_PACKAGE_BYTES // (1024 * 1024)} MiB: {size} bytes')
-        bake.replace(file, output)
+        if chunks is None:
+            bake.replace(file, output)
     return size
 
 
@@ -3358,27 +3704,46 @@ def write_depfile(depfile_path, output_path, deps):
     depfile_path.write_text(line, encoding='utf-8')
 
 
-def build(output, *, catalog=None, library=LIBRARY, depfile=None):
+def build(output, *, catalog=None, library=LIBRARY, depfile=None, progress=None):
     """Grava o elenco do catálogo (o do projeto por padrão) em `output`, com depfile e créditos ao lado."""
     catalog_path, characters, extras = load_catalog(catalog)
     motion_dir = catalog_path.parent / 'movimento'
     deps = {catalog_path}
     bank = MaterialBank(deps, library)
 
-    models = [resident(entry, motion_dir, bank, deps) for entry in characters]
+    seen = {entry['id'] for entry in (*characters, *extras)}
+    held_entries = load_held(catalog_path, seen)
+    models = []
+    total = len(characters) + len(extras) + len(held_entries)
+
+    def report(entry):
+        if progress:
+            progress(f"Preparando modelo {len(models) + 1}/{total}: {entry['name']}", len(models) / (total + 1))
+
+    for entry in characters:
+        report(entry)
+        models.append(resident(entry, motion_dir, bank, deps))
     for entry in extras:
+        report(entry)
         if entry['kind'] == KIND_CREATURE:
             deps.add(entry['file'])
             models.append(creature(entry['species'], bank, deps, load_finishes(catalog_path)))
         elif entry['kind'] == KIND_PLAYER:
             models.append(armed_player(entry, motion_dir, bank, deps))
 
-    seen = {entry['id'] if 'id' in entry else entry['species']['id'] for entry in (*characters, *extras)}
-    held_entries = load_held(catalog_path, seen)
-    models += [held(entry, bank, deps) for entry in held_entries]
+    views = view_entries(extras)
+    for entry in views:
+        models.append(viewmodel(entry, bank, deps))
+
+    for entry in held_entries:
+        report(entry)
+        models.append(held(entry, bank, deps))
+
+    if progress:
+        progress('Gravando personagens', total / (total + 1))
 
     output = Path(output).resolve()
-    folders = [catalog_path.parent, *(entry['file'].parent for entry in (*characters, *extras, *held_entries))]
+    folders = [catalog_path.parent, *(entry['file'].parent for entry in (*characters, *extras, *views, *held_entries))]
     texts = []
     for folder in dict.fromkeys(folders):
         note = folder / 'Creditos.txt'

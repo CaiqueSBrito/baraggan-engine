@@ -1,0 +1,11 @@
+/* O que o executável oferece ao módulo nativo do projeto: só o próprio motor. As bibliotecas embutidas (imgui, Jolt)
+   ficam de fora, para não se misturarem às cópias de outras bibliotecas do processo. */
+{
+    _ZN4venn*;
+    _ZNK4venn*;
+    _ZTIN4venn*;
+    _ZTSN4venn*;
+    _ZTVN4venn*;
+    _ZThn*_N4venn*;
+    _ZThn*_NK4venn*;
+};

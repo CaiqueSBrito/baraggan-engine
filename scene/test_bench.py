@@ -298,8 +298,8 @@ class TestBench(unittest.TestCase):
 
     def test_unified_cmd_build_side_and_commit(self):
         fake_engine = self.root / 'fake_engine'
-        (fake_engine / 'venn').mkdir(parents=True)
-        (fake_engine / 'venn' / 'actors.cpp').write_bytes(b'WORKTREE')
+        (fake_engine / 'src/actors').mkdir(parents=True)
+        (fake_engine / 'src/actors/actors.cpp').write_bytes(b'WORKTREE')
         (fake_engine / 'CMakeLists.txt').write_bytes(b'# cmake\n')
 
         recorded = []
@@ -317,7 +317,7 @@ class TestBench(unittest.TestCase):
             if cmd[:3] == ['git', '-C', str(bench.ROOT)] and 'archive' in cmd:
                 tar_bytes = _make_tar_engine({
                     'engine/CMakeLists.txt': b'# cmake\n',
-                    'engine/venn/actors.cpp': b'COMMIT-SRC',
+                    'engine/src/actors/actors.cpp': b'COMMIT-SRC',
                 })
                 return subprocess.CompletedProcess(cmd, 0, stdout=tar_bytes, stderr=b'')
             if cmd[0] == 'cmake' and '-S' in cmd:
@@ -352,7 +352,7 @@ class TestBench(unittest.TestCase):
             self.assertTrue(res_side['packages_built'])
             self.assertEqual(res_side['packages'], ['casa.vig'])
             self.assertEqual(res_side['packages_dir'], str(out_side / 'projeto' / '.umbra'))
-            self.assertEqual((out_side / 'engine' / 'venn' / 'actors.cpp').read_bytes(), b'HEAD-CONTENT')
+            self.assertEqual((out_side / 'engine' / 'src/actors/actors.cpp').read_bytes(), b'HEAD-CONTENT')
 
             # Modo --commit sem casa.vig falha.
             out_commit_fail = self.root / 'commit_fail'
@@ -423,8 +423,14 @@ class TestBench(unittest.TestCase):
         manifest_copy = repo_project / 'projeto.json'
         self.assertTrue(manifest_copy.is_file() and not manifest_copy.is_symlink())
         self.assertTrue((repo_project / 'cenas' / 'imports').is_dir() and not (repo_project / 'cenas' / 'imports').is_symlink())
-        self.assertTrue((repo_project / 'modelos').is_symlink())
         import project
+        if project.VEHICLE:
+            vehicle = repo_project / 'modelos' / project.VEHICLE.relative_to(project.MODELS.resolve())
+            original = project.VEHICLE.read_bytes()
+            self.assertEqual(vehicle.read_bytes(), original)
+            self.assertTrue(vehicle.resolve().is_relative_to(repo_project))
+            bench._safe_write_bytes(vehicle, b'{}')
+            self.assertEqual(project.VEHICLE.read_bytes(), original)
         original_manifest = (project.ROOT / 'projeto.json').read_bytes()
         manifest_copy.write_text('{"nome": "copia"}', encoding='utf-8')
         self.assertEqual((project.ROOT / 'projeto.json').read_bytes(), original_manifest)

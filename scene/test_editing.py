@@ -17,7 +17,7 @@ class EditingTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / 'district.json'
-        self.path.write_bytes(project.DISTRICT.read_bytes())
+        self.path.write_bytes((Path(__file__).resolve().parents[1] / 'tests' / 'district.json').read_bytes())
         self.plan = self.path.with_name('plan.json')
         self.plan.write_bytes(project.PLAN.read_bytes())
 

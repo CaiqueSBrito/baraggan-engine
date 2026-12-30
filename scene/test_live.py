@@ -9,6 +9,21 @@ import live
 import pack
 
 
+class LiveRequestTests(unittest.TestCase):
+    def test_optional_only_hides_missing_endpoint(self):
+        for error in (live.ipc.EndpointAbsent('canal'), PermissionError('acesso negado')):
+            with self.subTest(error=error), mock.patch.object(live.ipc, 'exchange', side_effect=error):
+                if isinstance(error, live.ipc.EndpointAbsent):
+                    self.assertIsNone(live.request('status', optional=True))
+                else:
+                    with self.assertRaises(PermissionError):
+                        live.request('status', optional=True)
+        for data, error in ((b'', RuntimeError), (b'[]', ValueError)):
+            with self.subTest(data=data), mock.patch.object(live.ipc, 'exchange', return_value=data):
+                with self.assertRaises(error):
+                    live.request('status', optional=True)
+
+
 class LiveStartTests(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
@@ -21,7 +36,10 @@ class LiveStartTests(unittest.TestCase):
                 mock.patch.object(live, '_runtime', return_value=self.root / 'canal'),
                 mock.patch.object(live, 'request', side_effect=lambda command, optional=False, **_:
                                   None if optional else {'ok': True}),
-                mock.patch.object(live.subprocess, 'Popen', self.popen),
+                mock.patch.object(live, '_initial_request', return_value={'ok': True}),
+                mock.patch.object(live.ipc, 'launch_tree', self.popen),
+                mock.patch.object(live.ipc, 'detach_tree'),
+                mock.patch('native_module.arguments', return_value=[]),
                 mock.patch.object(pack, 'ensure', self.ensure)):
             patch.start()
             self.addCleanup(patch.stop)

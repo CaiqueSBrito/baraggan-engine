@@ -5,6 +5,7 @@ import district
 import editing
 import house
 import library_blueprints
+import project
 import studio
 
 SET = '@ocorrencia'
@@ -15,7 +16,7 @@ def _house(manifest, doc):
     place = manifest['local']
     if 'planta' in place:
         return 'A'
-    return place['casa'] or next(iter(district.homes(doc.buildings)), None)
+    return place['casa'] or next(iter((*place.get('casas', ()), *district.homes(doc.buildings))), None)
 
 
 def _ready():
@@ -92,5 +93,6 @@ def upgrade(identifier, *, apply=False):
     raw = house.read_json(path) | dict(regras=cited)
     occurrence.validate(raw, expected_id=manifest['id'])
     occurrence._save_manifest(path, raw)
-    prepare = 'project build' if 'planta' in place else f'works occurrence prepare {manifest["id"]}'
+    single = 'planta' in place or project.world_path() is not None
+    prepare = 'project build' if single else f'works occurrence prepare {manifest["id"]}'
     return result | dict(proximo=f'Prepare a cena: ./engine/run {prepare}')

@@ -11,11 +11,12 @@ import project
 import test_creature
 
 SCENE = Path(__file__).resolve().parent
-SOURCES = (*test_creature.SOURCES[:-1], 'venn/clinic.cpp', 'venn/consequences.cpp', 'venn/mark.cpp',
-           'scene/marks_probe.cpp')
+NATIVE = project.ROOT / 'nativo'
+SOURCES = (*test_creature.SOURCES[:-1], 'src/gameplay/clinic.cpp', str(NATIVE / 'consequences.cpp'), 'src/gameplay/mark.cpp',
+           'tests/native/marks_probe.cpp')
 SPECIES = project.CREATURES / 'vig-001.json'
 
-# Valores dos enums de venn/mark.hpp e venn/clinic.hpp.
+# Valores dos enums de src/gameplay/mark.hpp e src/gameplay/clinic.hpp.
 WOUND, BLOOD, DRESSING, DIRT = 0, 1, 2, 3
 LEFT = 2
 INJURED = 1
@@ -34,7 +35,8 @@ class MarksTests(unittest.TestCase):
     def setUpClass(cls):
         folder = TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
-        cls.probe = test_creature.compile_probe(Path(folder.name), SOURCES)
+        cls.probe = test_creature.compile_probe(Path(folder.name), SOURCES,
+                                                ('-iquote', NATIVE, '-iquote', SCENE.parent / 'src'))
 
     def ask(self, **request):
         run = subprocess.run([self.probe], input=json.dumps(request), capture_output=True, text=True)

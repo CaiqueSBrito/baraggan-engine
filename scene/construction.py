@@ -57,6 +57,15 @@ def source(doc, root):
     return data, spec
 
 
+def recorded(doc, root):
+    """A planta como está gravada, com a mesma ordem de chaves: desfazer devolve os mesmos bytes."""
+    if doc.neighborhood:
+        spec = next(b for b in doc.data['buildings'] if b['id'] == root)
+        if 'construction' in spec:
+            return spec['construction']
+    return design(source(doc, root)[0])
+
+
 def stage(doc, data, root, layout):
     if not doc.neighborhood:
         replace(data, layout)

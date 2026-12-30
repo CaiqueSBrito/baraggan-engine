@@ -15,6 +15,7 @@ from unittest import mock
 
 import district
 import editing
+import test_legacy_fixture
 import occurrence
 import occurrence_editing
 import occurrence_rules
@@ -27,12 +28,17 @@ SCENE_DIR = Path(__file__).resolve().parent
 ENGINE_RUN = SCENE_DIR.parents[0] / 'run'
 
 
+def setUpModule():
+    test_legacy_fixture.use()
+
+
 class OccurrenceCliTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.source_district = project.DISTRICT.read_bytes()
         self.source_plan = project.PLAN.read_bytes()
+        self.source_plantas = project.PLAN.parent / 'plantas'
         self.root = self._prepare_root(Path(temp.name).resolve() / 'cli')
         self.cases = self.root / 'ocorrencias'
         self._patch_occurrence(self.root)
@@ -45,9 +51,11 @@ class OccurrenceCliTests(unittest.TestCase):
         root.mkdir(parents=True, exist_ok=True)
         (root / 'district.json').write_bytes(self.source_district)
         (root / 'plan.json').write_bytes(self.source_plan)
-        for entry in json.loads(self.source_plan)['studio']['imports'].values():
-            (root / entry['file']).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(project.PLAN.parent / entry['file'], root / entry['file'])
+        shutil.copytree(self.source_plantas, root / 'plantas')
+        for source in (self.source_plan, self.source_district):
+            for entry in json.loads(source).get('studio', {}).get('imports', {}).values():
+                (root / entry['file']).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(project.PLAN.parent / entry['file'], root / entry['file'])
         (root / 'ocorrencias').mkdir()
         return root
 
@@ -342,12 +350,12 @@ class OccurrenceCliTests(unittest.TestCase):
     def test_engine_run_show_and_import_without_numpy(self):
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
         proc = subprocess.run(
-            [str(ENGINE_RUN), 'works', 'occurrence', 'show', 'vig-002', '--json'],
+            [str(ENGINE_RUN), 'works', 'occurrence', 'show', 'vig-001', '--json'],
             cwd=SCENE_DIR.parents[1], env=env, capture_output=True, text=True, check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         payload = json.loads(proc.stdout)
-        self.assertEqual(payload['id'], 'vig-002')
+        self.assertEqual(payload['id'], 'vig-001')
         self.assertIn('arquivos', payload)
         self.assertIsInstance(payload['token'], str)
         self.assertRegex(payload['token'], r'^[0-9a-f]{64}$')

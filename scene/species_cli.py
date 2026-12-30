@@ -154,7 +154,7 @@ def _guard(function):
 
 
 def register(commands):
-    group = commands.add_parser('species', help='Prateleira de espécies da Umbra', allow_abbrev=False)
+    group = commands.add_parser('species', help='Prateleira de espécies da Baraggan Engine', allow_abbrev=False)
     operations = group.add_subparsers(dest='operation', required=True)
 
     list_cmd = operations.add_parser('list', help='Listar espécies da prateleira', allow_abbrev=False)

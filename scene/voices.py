@@ -1,4 +1,4 @@
-"""Prepara o pacote de áudio, as falas e os créditos da ocorrência a partir dos manifestos."""
+"""Prepara o pacote de áudio, com as falas gravadas, e os créditos dele a partir dos manifestos."""
 import argparse
 from array import array
 import ctypes as C
@@ -34,7 +34,8 @@ class SoundFileInfo(C.Structure):
 
 class Codec:
     def __init__(self):
-        self.lib = C.CDLL('libsndfile.so.1')
+        self.lib = C.CDLL(str(Path(__file__).resolve().parents[1] / 'build' / 'sndfile.dll')
+                          if os.name == 'nt' else 'libsndfile.so.1')
         self.lib.sf_open.argtypes = [C.c_char_p, C.c_int, C.POINTER(SoundFileInfo)]
         self.lib.sf_open.restype = C.c_void_p
         self.lib.sf_readf_short.argtypes = [C.c_void_p, C.POINTER(C.c_short), C.c_int64]
@@ -162,36 +163,11 @@ def read_ima_wav(path, sample_rate, sample_count, label):
     return block_align, data
 
 
-def quote_cpp(text):
-    escaped = []
-    for character in text:
-        code = ord(character)
-        if character == '\\':
-            escaped.append('\\\\')
-        elif character == '"':
-            escaped.append('\\"')
-        elif character == '\n':
-            escaped.append('\\n')
-        elif character == '\r':
-            escaped.append('\\r')
-        elif character == '\t':
-            escaped.append('\\t')
-        elif code < 0x20 or code == 0x7F:
-            escaped.append(f'\\{code:03o}')
-        else:
-            escaped.append(character)
-    return '"' + ''.join(escaped) + '"'
-
-
 def load_catalog(catalog):
     try:
         return json.loads(catalog.read_text(encoding='utf-8'))
     except OSError as error:
         raise ValueError(f'falta o catálogo de entrevistas {catalog}: {error}') from error
-
-
-def estimate_duration(text):
-    return max(1.8, len(text) / 14.0)
 
 
 def line_label(text, title=None, max_chars=48):
@@ -320,7 +296,6 @@ def recordings(catalog, voices=None):
             **line,
             'clip': source,
             'has_audio': has_audio,
-            'seconds': estimate_duration(line['text_str']),
         })
     return matches
 
@@ -354,15 +329,6 @@ def trim_pcm(label, pcm, sample_rate, trim_ms):
     return pcm[first:first + frames]
 
 
-def dialogue_include(constants, topics):
-    text = ''.join(constants)
-    text += 'inline constexpr Topic topics[]{\n'
-    for section, title, key in topics:
-        text += f'    {{{quote_cpp(key)}, {quote_cpp(section)}, {quote_cpp(title)}, &{key}}},\n'
-    text += '};\n'
-    return text
-
-
 def audio_credits(effects, voice_lines):
     """Créditos do pacote; `voice_lines` é None quando o pacote não tem falas gravadas."""
     title = 'Créditos de áudio'
@@ -387,47 +353,6 @@ def write_temporary_text(destination, content):
     except Exception:
         Path(temporary.name).unlink(missing_ok=True)
         raise
-
-
-def render_dialogue(catalog, voices_dir=None):
-    """Devolve o conteúdo exato de dialogue.inc a partir do catálogo e das gravações."""
-    catalog = Path(catalog).resolve()
-    interviews = recordings(catalog, voices_dir)
-    codec = Codec() if any(line['has_audio'] and line['actor_index'] is not None for line in interviews) else None
-    constants = []
-    topics = []
-    for line in interviews:
-        seconds = line['seconds']
-        text = line['text']
-        if line['has_audio'] and line['actor_index'] is not None:
-            label = f'fala {line["name"] or line_label(line["text_str"], line["title"])}'
-            sample_rate, pcm = codec.decode(line['clip'], label)
-            if not pcm:
-                raise ValueError(f'{label}: gravação vazia')
-            seconds = len(pcm) / sample_rate
-        cpp_id = line['name']
-        if (cpp_id and cpp_id.isascii() and cpp_id.isidentifier()
-                and line['actor_index'] is not None):
-            constants.append(
-                f'constexpr Line {cpp_id}{{{line["actor"]}, '
-                f'{quote_cpp(text.decode("utf-8"))}, {seconds:.7f}f}};\n')
-            if line['section'] is not None:
-                topic_title = line['title'] if line['title'] is not None else line_label(line['text_str'])
-                topics.append((line['section'], topic_title, cpp_id))
-    return dialogue_include(constants, topics)
-
-
-def build_dialogue(catalog, output, *, voices_dir=None):
-    """Grava dialogue.inc atomicamente a partir do catálogo e das gravações."""
-    output = Path(output)
-    content = render_dialogue(catalog, voices_dir)
-    temp_path = write_temporary_text(output, content)
-    try:
-        os.replace(temp_path, output)
-        temp_path = None
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
 
 
 def build_pack(plan, output, *, sounds=None):
@@ -486,17 +411,11 @@ def build_pack(plan, output, *, sounds=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('plan', nargs='?', type=Path, help='planta com studio.npcs para as falas; sem ela, só os efeitos')
-    parser.add_argument('output', type=Path, help='caminho de audio.pack (ou de dialogue.inc com --dialogue)')
-    parser.add_argument('--dialogue', action='store_true', help='gerar apenas dialogue.inc a partir das falas')
+    parser.add_argument('output', type=Path, help='caminho de audio.pack')
     parser.add_argument('--sounds', type=Path, default=None, help='catálogo de sons; padrão: o do projeto somado ao livre')
     args = parser.parse_args()
     try:
-        if args.dialogue:
-            if args.plan is None:
-                parser.error('--dialogue precisa da planta')
-            build_dialogue(args.plan, args.output)
-        else:
-            build_pack(args.plan, args.output, sounds=args.sounds)
+        build_pack(args.plan, args.output, sounds=args.sounds)
     except (OSError, ValueError, struct.error) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
 

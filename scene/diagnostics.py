@@ -16,7 +16,9 @@ import struct
 import subprocess
 import sys
 import project
+from host import ENGINE_EXE, DAYLIGHT, RUN, WINDOWS
 import unity_finishes
+import vehicle
 
 
 ENGINE = Path(__file__).resolve().parents[1]
@@ -24,11 +26,8 @@ ROOT = ENGINE.parent
 SCENE = ENGINE / 'scene'
 BUILD = ENGINE / 'build'
 STATE = BUILD / 'dev'
-RUN = ENGINE / 'run'
 MANIFEST = ENGINE / 'CMakeLists.txt'
 SNAPSHOT = STATE / 'last-build-inputs.json'
-UNITY_DESIGN = ['VIGILIA_Design.md', 'VIGILIA_Destruicao.md',
-                'Fechamentos/01-Casa-dos-Venn/P06-Consequencias-ferimentos-e-desfechos.md']
 AUTH_TESTS = ['engine/scene/test_authoring.py', 'engine/scene/test_editing.py']
 AUTH_TEST_COMMAND = shlex.join(['python3', '-m', 'unittest', 'discover', '-s', str(SCENE), '-p', 'test_*.py'])
 VULKAN_REQUIREMENTS = ['Vulkan 1.3', 'dynamicRendering', 'synchronization2', 'textureCompressionBC', 'VK_KHR_swapchain',
@@ -67,7 +66,7 @@ def write_json(path, data):
 
 
 def _shader_source(stage):
-    return ENGINE / 'venn' / (re.sub(r'^probe\.', 'room.', stage) + '.slang')
+    return ENGINE / 'shaders' / (re.sub(r'^probe\.', 'room.', stage) + '.slang')
 
 
 def _expand_glob(pattern):
@@ -85,7 +84,7 @@ def _manifest():
     files, globs = set(), []
     if '${project_plan}' in text:
         files.add(project.PLAN.resolve())
-    for name in re.findall(r'(?:scene|venn)/[\w./*-]+\.(?:cpp|hpp|py|json|slang|glb)\b', text):
+    for name in re.findall(r'(?:scene|src|shaders)/[\w./*-]+\.(?:cpp|hpp|py|json|slang|glb)\b', text):
         if '*' in name:
             globs.append(name)
         else:
@@ -110,7 +109,7 @@ def _inputs():
              project.MODELS / 'Props/Miscellaneous/workbench.glb'}
     if (district_file := project.district_path()) is not None:
         files.add(district_file)
-    for directory in (SCENE, ENGINE / 'venn'):
+    for directory in (SCENE, ENGINE / 'src', ENGINE / 'shaders', ENGINE / 'tests/native'):
         files.update(p for p in directory.rglob('*') if p.is_file() and
                      not any(part.startswith('.') or part == '__pycache__'
                              for part in p.relative_to(directory).parts) and p.suffix != '.pyc')
@@ -216,10 +215,11 @@ def _local_files(roots):
 
 
 def _version(manifest):
-    match = re.search(r'project\s*\(\s*Venn\s+VERSION\s+([\d.]+)', manifest, re.I)
+    match = re.search(r'project\s*\(\s*Baraggan\s+VERSION\s+([\d.]+)', manifest, re.I)
     if not match:
-        raise ValueError('Versão de Venn ausente em CMakeLists.txt')
-    return match[1]
+        raise ValueError('Versão da Baraggan Engine ausente em CMakeLists.txt')
+    public = re.search(r'set\(BARAGGAN_VERSION\s+"([^"]+)"\)', manifest)
+    return public[1].replace('${PROJECT_VERSION}', match[1]) if public else match[1]
 
 
 def _dependencies(source):
@@ -240,9 +240,9 @@ def _dependencies(source):
 
 def _inspect_engine(args):
     source, files, patterns, shaders = _manifest()
-    return dict(version=_version(source), engine=str(ENGINE), manifest=_name(MANIFEST), executable=str(BUILD / 'vigilia-engine'),
+    return dict(version=_version(source), engine=str(ENGINE), manifest=_name(MANIFEST), executable=str(BUILD / ENGINE_EXE),
                 package=str(project.BUILD / 'casa.vig'), entrypoints=['engine/run', 'engine/scene/dev.py',
-                                                             'engine/venn/main.cpp', 'engine/scene/authoring.py'],
+                                                             'engine/src/app/main.cpp', 'engine/scene/authoring.py'],
                 files=[_name(p) for p in sorted(files) if _filter(args.filter, _name(p))],
                 asset_globs=[p for p in patterns if _filter(args.filter, p)],
                 shaders=[name + '.spv' for name in shaders if _filter(args.filter, name)])
@@ -251,7 +251,7 @@ def _inspect_engine(args):
 def _module(args):
     _, _, _, shaders = _manifest()
     shader_sources = [_shader_source(name) for name in shaders]
-    graph = _local_files([ENGINE / 'venn/renderer.cpp', *shader_sources])
+    graph = _local_files([ENGINE / 'src/render/renderer.cpp', *shader_sources])
     graph['files'] = [p for p in graph['files'] if _filter(args.filter, p)]
     graph['edges'] = {p: ds for p, ds in graph['edges'].items() if _filter(args.filter, [p, ds])}
     return dict(module='renderer', graph=graph, interfaces=['venn::Renderer', 'venn::View', 'venn::Metrics', 'venn::Scene::load'],
@@ -344,10 +344,10 @@ def _reach(roots, implementers):
 
 
 def _includers():
-    """Arquivos de venn/ e scene/ que incluem cada cabeçalho, por caminho resolvido."""
+    """Arquivos de src/ e scene/ que incluem cada cabeçalho, por caminho resolvido."""
     result = {}
-    for folder in (ENGINE / 'venn', SCENE):
-        for path in folder.iterdir():
+    for folder in (ENGINE / 'src', SCENE):
+        for path in folder.rglob('*'):
             if path.suffix not in ('.hpp', '.cpp') or not path.is_file():
                 continue
             for name in INCLUDE.findall(path.read_text(encoding='utf-8')):
@@ -375,7 +375,7 @@ def _inspect_wiring(args):
                    included_by=includers.get(header, []), fix='Ligar ao consumidor no jogo ou remover do CMake.')
               for header, group in sorted(implementers.items(), key=lambda item: _name(item[0])) if header not in reached]
     outside = []
-    for unit in sorted((ENGINE / 'venn').glob('*.cpp')) + sorted(SCENE.glob('*.cpp')):
+    for unit in sorted((ENGINE / 'src').rglob('*.cpp')) + sorted(SCENE.glob('*.cpp')):
         if unit in cited:
             continue
         header = _header_of(unit)
@@ -406,7 +406,7 @@ def _inspect_changes(args):
     return result
 
 
-_ERROR = re.compile(r'^(?:Controle|VIGÍLIA):|\b(?:fatal|errors?|erros?|falha(?:s|ndo)?|exception|traceback|failed|undefined reference|not found|cannot find)\b|\bVUID[-_]', re.I)
+_ERROR = re.compile(r'^(?:Controle|Baraggan Engine):|\b(?:fatal|errors?|erros?|falha(?:s|ndo)?|exception|traceback|failed|undefined reference|not found|cannot find)\b|\bVUID[-_]', re.I)
 _WARNING = re.compile(r'\b(?:warnings?|aviso[s]?|advert[eê]ncia[s]?)\b', re.I)
 
 
@@ -458,7 +458,7 @@ def _destruction(args):
     district_file = project.district_path()
     files = ['engine/scene/authoring.py', 'engine/scene/structure.py', 'engine/scene/house.py',
              'engine/scene/district.py', _name(project.PLAN),
-             *([_name(district_file)] if district_file is not None else []), 'engine/venn/scene.hpp']
+             *([_name(district_file)] if district_file is not None else []), 'engine/src/world/scene.hpp']
     commands = (
         [_command('scene', 'validate', '--district', district_file),
          _command('scene', 'query', '--district', district_file, '--kind', 'wall'), AUTH_TEST_COMMAND]
@@ -469,16 +469,17 @@ def _destruction(args):
                 interfaces=['Building.validate', 'house.load', 'district.load', 'authoring.execute'],
                 commands=commands,
                 implemented=['Classificação de autoria jogável/cenário, IDs por instância, dados de dano, apoios até a fundação e validação de vãos.',
-                             'VG10 e runtime carregam apenas a Casa dos Venn, não a composição do bairro.'],
+                             'O preparo usa a planta ou o bairro do projeto ativo.'],
                 restrictions=['Toda estrutura jogável responde a dano; volumes cenográficos não têm interior nem grafo de apoios.'],
                 pending=['Aberturas e colapso não são simulados no runtime. Construtor e prova de abertura previstos na 0.9.4.',
                          'Jolt e propagação física de colapso ficam para a 0.10; navegação, acústica e consequências persistentes são posteriores.'],
-                native_design=['VIGILIA_Engine_0.9.md §§ 1.1, 2, 6, 7 e 8'], unity_design=UNITY_DESIGN,
-                unity_note='GDD, destruição em HDRP e P06 não constituem prova de implementação na engine nativa.')
+                native_design=project.design_references().get('destruction', []),
+                unity_design=project.design_references().get('unity', []),
+                unity_note='Documentos de design não constituem prova de implementação na engine nativa.')
 
 
 def _lighting(args):
-    roots = [SCENE / 'bake.py', SCENE / 'daylight.cpp', _shader_source('lighting.frag'), ENGINE / 'venn/renderer.cpp']
+    roots = [SCENE / 'bake.py', SCENE / 'daylight.cpp', _shader_source('lighting.frag'), ENGINE / 'src/render/renderer.cpp']
     graph = _local_files(roots)
     graph['files'] = [p for p in graph['files'] if _filter(args.filter, p)]
     graph['edges'] = {p: ds for p, ds in graph['edges'].items() if _filter(args.filter, [p, ds])}
@@ -489,49 +490,38 @@ def _lighting(args):
                       'O runtime combina irradiância preparada, materiais, sombras, reflexos e luz direta em Vulkan.'],
                 constraints=['A prévia reaproveita a iluminação indireta do bake; o build não incorpora overrides do bairro.'],
                 pending=['Recálculo contínuo em segundo plano é escopo de design; o comando por ambiente exige base VG10 compatível.'],
-                design=['VIGILIA_Engine_0.9.md §§ 1.1, 5 e 6'], tests=AUTH_TESTS,
+                design=project.design_references().get('lighting', []), tests=AUTH_TESTS,
                 commands=[_command('build'), _command('rebuild', 'lighting', '--room', 'sala'),
                           _command('--capture', STATE / 'lighting.png', '--time', '3', '--no-hud'),
                           _command('profile', 'gpu', '--output', STATE / 'gpu.json'), AUTH_TEST_COMMAND])
 
 
-P03 = 'Fechamentos/01-Casa-dos-Venn/P03-Interacoes-do-VIG-001.md'
-P06 = 'Fechamentos/01-Casa-dos-Venn/P06-Consequencias-ferimentos-e-desfechos.md'
 # Sistemas de context feature e context dependencies: dados da consulta, não regra do jogo.
 _SYSTEMS = {
     'clinic': dict(
-        roots=['engine/venn/clinic.cpp', 'engine/venn/consequences.cpp', 'engine/venn/case.cpp'],
-        modules=['clinic', 'consequences'], data=[], build=[],
-        design=[('VIGILIA_Design.md', '### Saúde, ferimentos e esforço'), (P06, '## 1. Receber uma mordida ou perfuração'),
-                (P06, '## 2. Examinar e tratar Bane'), (P06, '## 5. Socorrer um morador')],
-        interfaces=['venn::Clinic', 'venn::Consequences', 'venn::Case'], tests=[], commands=[], proofs=[],
+        roots=['engine/src/gameplay/clinic.cpp', 'engine/src/case/case.cpp'],
+        modules=['clinic'], data=[], build=[],
+        interfaces=['venn::Clinic', 'venn::Case'], tests=[], commands=[], proofs=[],
         notes=['Regras de ferimento e tratamento estão em C++; não há dados de autoria.',
-               'O bloco "Proposta técnica" do P06 não é regra aprovada e não é citado.',
-               'Nenhuma prova executável cobre a clínica de Bane; ./engine/run case --resgate DIR não a exercita.']),
+               'O resgate automático não exercita a clínica do jogador.']),
     'dialogue': dict(
-        roots=['engine/venn/dialogue.cpp', 'engine/venn/dialogue_panel.cpp', 'engine/venn/case.cpp', 'engine/scene/voices.py'],
+        roots=['engine/src/case/dialogue.cpp', 'engine/src/editor/dialogue_panel.cpp', 'engine/src/case/case.cpp', 'engine/scene/voices.py'],
         modules=['dialogue', 'dialogue_panel'], data=[lambda: project.PLAN, lambda: project.INTERVIEWS],
-        build=['engine/scene/pack.py: gera audio.pack em .umbra/; engine/scene/voices.py gera engine/venn/dialogue.inc sob comando explícito'],
-        design=[('VIGILIA_Design.md', '### Memória e depoimentos'), ('VIGILIA_Design.md', '#### A denúncia')],
-        interfaces=['venn::dialogue::NpcDialogue', 'venn::Case::openInterview', 'studio.validate'],
+        build=['engine/scene/pack.py: gera audio.pack em .umbra/'],
+        interfaces=['venn::dialogue::NpcDialogue', 'studio.validate'],
         tests=['engine/scene/test_scene_content.py', 'engine/scene/test_occurrence.py'],
-        commands=[_command('scene', 'dialogue', '--entity', 'ID_DO_NPC'), _command('works', 'occurrence', 'check', 'vig-001')],
+        commands=[_command('scene', 'dialogue', '--entity', 'ID_DO_NPC'), _command('works', 'occurrence', 'check', 'ID_DA_OCORRENCIA')],
         proofs=[dict(command=_command('case', '--resgate', 'DIR'), covers=['entrevista'])],
         notes=['As falas vêm de studio.npcs em plan.json; os leitores de cada dado aparecem em readers.']),
     'ai': dict(
-        roots=['engine/venn/behavior.cpp'], modules=['behavior'], data=[], build=[],
-        design=[('VIGILIA_Design.md', '### Inteligência e percepção'), ('VIGILIA_Design.md', '### Percepção e iluminação'),
-                (P03, '## 2. Saída e retorno ao corpo de Daren'), (P03, '## 4. Ataque defensivo e contato com personagens')],
-        interfaces=['venn::Behavior', 'venn::GameState', 'venn::lineOfSight'], tests=[], commands=[],
-        proofs=[dict(command=_command('case', '--resgate', 'DIR'), covers=['expulsão', 'abate'])],
-        notes=['Agenda e percepção estão em behavior.cpp; não há dados de autoria.',
-               'A prova de caso não isola o módulo behavior.']),
+        roots=['engine/src/actors/creature.cpp', 'engine/src/case/case_creatures.cpp'],
+        modules=['creature'], data=[], build=[],
+        interfaces=['venn::Case::claims', 'venn::Case::downed'], tests=[], commands=[], proofs=[],
+        notes=['As rotinas específicas de um elenco pertencem ao módulo do projeto.']),
     'audio': dict(
-        roots=['engine/venn/audio.cpp', 'engine/scene/voices.py'], modules=['audio'],
+        roots=['engine/src/audio/audio.cpp', 'engine/scene/voices.py'], modules=['audio'],
         data=[lambda: project.SOUNDS, lambda: project.PLAN, lambda: project.VOICES, 'engine/assets/Sounds'],
         build=['engine/scene/pack.py: voices.py gera audio.pack e audio_credits.txt em .umbra/'],
-        design=[('VIGILIA_Design.md', '## 8. Direção visual e sonora'), ('Fechamentos/01-Casa-dos-Venn/README.md', '### Autoria do áudio'),
-                ('VIGILIA_Engine.md', '### Exploração, áudio e imagem na 0.6')],
         interfaces=['venn::Audio', 'voices.build_pack'], tests=[], commands=[_command('project', 'build')], proofs=[],
         notes=['Nenhuma prova executável automática cobre o áudio.']),
 }
@@ -546,13 +536,13 @@ def _section(field, file, heading):
     """Linha e trecho da seção de título exato; título ausente interrompe a consulta com correção."""
     path = ROOT / file
     if not path.is_file():
-        raise ValueError(f'{field}: arquivo {file} ausente. Causa: o documento foi movido ou renomeado. Correção: atualize o caminho em _SYSTEMS de engine/scene/diagnostics.py.')
+        raise ValueError(f'{field}: arquivo {file} ausente. Causa: o documento foi movido ou renomeado. Correção: atualize o caminho em diagnosticos.json do projeto.')
     lines = path.read_text(encoding='utf-8').splitlines()
     for number, line in enumerate(lines, 1):
         if line.rstrip() == heading:
             break
     else:
-        raise ValueError(f'{field}: título {heading!r} ausente em {file}. Causa: a seção foi renomeada ou removida. Correção: confirme o título no documento e atualize _SYSTEMS em engine/scene/diagnostics.py.')
+        raise ValueError(f'{field}: título {heading!r} ausente em {file}. Causa: a seção foi renomeada ou removida. Correção: atualize o título em diagnosticos.json do projeto.')
     level = _level(heading)
     body = []
     for text in lines[number:]:
@@ -601,7 +591,7 @@ def _system_feature(key, args):
     _, _, executable = _wiring_sources()
     tests = [dict(path=name, exists=(ROOT / name).is_file()) for name in system['tests']]
     return dict(feature=key,
-                design=[_section(f'{key}.design', file, heading) for file, heading in system['design']],
+                design=[_section(f'{key}.design', file, heading) for file, heading in project.design_references().get(key, [])],
                 sources=[dict(path=name, exists=(ROOT / name).is_file(), in_executable=(ROOT / name).resolve() in executable)
                          for name in system['roots'] if _filter(args.filter, name)],
                 data=[item for item in _data_entries(system['data']) if _filter(args.filter, item['path'])],
@@ -640,7 +630,7 @@ def _entity(args):
     import authoring
 
     options = {name: str(Path(getattr(args, name)).resolve()) for name in ('plan', 'district') if getattr(args, name)}
-    if not options and args.entity.split('/')[0] != 'A':
+    if not options and (project.world_path() or args.entity.split('/')[0] != 'A'):
         options['district'] = str(project.DISTRICT)
     result = authoring.execute('query', entity=args.entity, **options)
     source = Path(next(iter(options.values()), str(project.PLAN)))
@@ -746,10 +736,10 @@ def _vulkan_probe():
 
     report = dict(status='não verificado', devices=[])
     try:
-        vk = ct.CDLL('libvulkan.so.1')
+        vk = ct.CDLL('vulkan-1.dll' if WINDOWS else 'libvulkan.so.1')
     except OSError as error:
         return report | dict(status='loader ausente', reason=str(error))
-    report['loader'] = 'libvulkan.so.1 (dlopen)'
+    report['loader'] = 'vulkan-1.dll' if WINDOWS else 'libvulkan.so.1 (dlopen)'
     version = ct.c_uint32(1 << 22)
     enumerate_version = getattr(vk, 'vkEnumerateInstanceVersion', None)
     if enumerate_version and (code := enumerate_version(ct.byref(version))) != 0:
@@ -869,11 +859,22 @@ def _doctor(args):
                               reason=None if trial['code'] == 0 else trial.get('reason') or trial.get('stderr'),
                               fix='Disponibilize NumPy e Pillow no Python de preparação da cena.')
     runtime = []
-    for target in (BUILD / 'vigilia-engine', BUILD / 'libdaylight.so'):
+    for target in (BUILD / ENGINE_EXE, BUILD / DAYLIGHT):
         checked = dict(path=str(target))
         ldd = shutil.which('ldd', path=env.get('PATH'))
         if not target.is_file():
             checked.update(status='ausente', fix=_command('build'))
+        elif WINDOWS:
+            try:
+                if target.suffix == '.dll':
+                    ct.CDLL(str(target))
+                else:
+                    trial = _probe([str(target), '--version'], env)
+                    if trial['code'] != 0:
+                        raise OSError(trial.get('stderr') or trial.get('reason') or str(trial['code']))
+                checked.update(status='resolvido')
+            except OSError as error:
+                checked.update(status='faltando bibliotecas', reason=str(error), fix='Extraia o pacote Windows completo.')
         elif not ldd:
             checked.update(status='não verificado', fix='Disponibilize ldd para verificar o vínculo dinâmico.')
         else:
@@ -1006,8 +1007,8 @@ def _vig(path):
         fov = values[24]
         bodies, batches, gx, gy, gz, resident, doors, _, zones = values[25:34]
         if not (magic == MAGIC and vertices and indices and 0 < opaque <= indices and not (indices % 3 or opaque % 3)
-                and 0 < batches <= opaque // 3 and all(2 <= n <= 64 for n in (gx, gy, gz))
-                and doors <= 30 and doors + 4 <= bodies <= 1024 and 0 < zones <= 1024 and
+                and 0 < batches <= opaque // 3 and 2 <= gx <= 4096 and all(2 <= n <= 64 for n in (gy, gz))
+                and doors <= 120 and doors + 4 <= bodies <= 8192 and zones <= 1024 and
                 7 <= resident < layers <= unity_finishes.ATLAS_LAYER_LIMIT and side == 1024 and 0 < fov < 180 and
                 all(map(math.isfinite, (*values[6:25], *values[34:])))):
             raise ValueError('Campos incompatíveis com o leitor VG10')
@@ -1039,36 +1040,49 @@ def _vig(path):
         end = 0
         for i in range(batches):
             *bounds, next_end, motion, layer, _ = batch.unpack(file.read(batch.size))
-            if not (end < next_end <= opaque and next_end % 3 == 0 and motion <= doors + 3 and layer < layers and
+            if not (end < next_end <= opaque and next_end % 3 == 0 and (motion <= doors + 3 or motion >= vehicle.RIG) and layer < layers and
                     all(map(math.isfinite, bounds))):
                 raise ValueError(f'Lote VG10 inválido: {i}')
             end = next_end
         if end != opaque:
             raise ValueError('Lotes VG10 não cobrem todos os índices opacos')
-        slab_count, flight_count = 0, int(has_initial)
-        if extra:
-            if extra < navigation.size:
-                raise ValueError('Cabeçalho de navegação VG10 incompleto')
-            magic, slab_count, flight_count = navigation.unpack(file.read(navigation.size))
-            if (magic != b'NAV1' or flight_count > 4 or
-                    extra != navigation.size + slab_count * slab.size + flight_count * flight.size):
-                raise ValueError('Seção de navegação VG10 inválida')
-            for i in range(slab_count):
-                x0, z0, x1, z1, bottom, top = fields = slab.unpack(file.read(slab.size))
-                if not (x0 < x1 and z0 < z1 and bottom < top and all(map(math.isfinite, fields))):
-                    raise ValueError(f'Caixa de laje inválida: {i}')
-            launches = set()
-            for i in range(flight_count):
-                *rect, floor = flight.unpack(file.read(flight.size))
-                if (floor not in range(0, 10, 3) or floor in launches or not valid_flight(rect)
-                        or (floor == 0 and tuple(rect) != initial)):
-                    raise ValueError(f'Lance de escada inválido: {i}')
-                launches.add(floor)
-            if has_initial != (0 in launches):
-                raise ValueError('Lance inicial inconsistente')
+        section = struct.Struct('<4sI')
+        light = struct.Struct('<2f3I')
+        if extra < navigation.size:
+            raise ValueError('Cabeçalho de navegação VG10 incompleto')
+        magic, slab_count, flight_count = navigation.unpack(file.read(navigation.size))
+        nav_size = navigation.size + slab_count * slab.size + flight_count * flight.size
+        if magic != b'NAV1' or flight_count > 64 or slab_count > 16384 or extra < nav_size + 2 * section.size:
+            raise ValueError('Seção de navegação VG10 inválida')
+        for i in range(slab_count):
+            x0, z0, x1, z1, bottom, top = fields = slab.unpack(file.read(slab.size))
+            if not (x0 < x1 and z0 < z1 and bottom < top and all(map(math.isfinite, fields))):
+                raise ValueError(f'Caixa de laje inválida: {i}')
+        launches = {}
+        for i in range(flight_count):
+            *rect, floor = flight.unpack(file.read(flight.size))
+            if floor not in range(0, 10, 3) or not valid_flight(rect):
+                raise ValueError(f'Lance de escada inválido: {i}')
+            left, right, first, last = rect
+            others = launches.setdefault(floor, [])
+            if any(a < right and left < b and c < last and first < d for a, b, c, d in others):
+                raise ValueError(f'Lances sobrepostos no mesmo pavimento: {i}')
+            others.append(tuple(rect))
+        if has_initial and initial not in launches.get(0, ()):
+            raise ValueError('Lance inicial inconsistente')
+        magic, count = section.unpack(file.read(section.size))
+        if (magic != b'VOL1' or not 1 <= count <= 64 or
+                extra != nav_size + 2 * section.size + count * light.size + doors):
+            raise ValueError('Tabela de volumes de luz VG10 inválida')
+        for i in range(count):
+            x, z, at, width, depth = light.unpack(file.read(light.size))
+            if not (math.isfinite(x) and math.isfinite(z) and 2 <= width <= gx - at and 2 <= depth <= gz):
+                raise ValueError(f'Volume de luz inválido: {i}')
+        if section.unpack(file.read(section.size)) != (b'DOR1', doors):
+            raise ValueError('Tabela de portas VG10 inválida')
     return dict(format='VG10', bytes=size, vertices=vertices, indices=indices, opaque_indices=opaque,
                 layers=layers, bodies=bodies, batches=batches, zones=zones, floors=sorted(floors),
-                navigation=dict(format='NAV1' if extra else 'legado', slabs=slab_count, flights=flight_count))
+                navigation=dict(format='NAV1', slabs=slab_count, flights=flight_count))
 
 
 def _edit_index(path, package, plan):
@@ -1077,8 +1091,17 @@ def _edit_index(path, package, plan):
     data = house.read_json(path)
     if not isinstance(data, dict) or data.get('bytes') != package['bytes'] or not isinstance(data.get('objects'), list):
         raise ValueError('Índice de edição incompatível com o tamanho do pacote')
-    if plan is not None and data.get('layout') != house.layout(plan.building):
-        raise ValueError('Layout do índice não corresponde à planta principal atual')
+    if plan is not None:
+        if world := project.world_path():
+            import editing
+            import neighborhood
+            import occurrence
+            doc = editing.Document(world, neighborhood=True)
+            _, layout = neighborhood.houses(doc, occurrence.primary(doc))
+        else:
+            layout = house.layout(plan.building)
+        if data.get('layout') != layout:
+            raise ValueError('Layout do índice não corresponde à cena principal atual')
     if not isinstance(data.get('layout'), str) or not re.fullmatch(r'[0-9a-f]{64}', data['layout']):
         raise ValueError('Identificador de layout ausente ou inválido no índice')
     ids = set()
@@ -1090,9 +1113,16 @@ def _edit_index(path, package, plan):
         if type(item.get('lamp')) is not bool or not isinstance(item.get('pose'), list) or len(item['pose']) != 5 or not all(
                 type(value) in (int, float) and math.isfinite(value) for value in item['pose']):
             raise ValueError(f'Pose ou montagem do abajur inválida no índice: {path_id}')
+        streamed = 'family' in item
+        if streamed and item['family'] is not None:
+            import house_index
+            record = data['houses'][path_id.partition('/')[0]]
+            if tuple(item['family']) not in house_index.keys(record):
+                raise ValueError(f'Família de modelo ausente: {path_id}')
         for start, count, maximum in (('batch', 'count', 'batches'), ('vertex', 'vertices', 'vertices'), ('body', 'bodies', 'bodies')):
             a, b = item[start], item[count]
-            if type(a) is not int or type(b) is not int or a < 0 or b < 0 or (count != 'bodies' and b == 0) or a + b > package[maximum]:
+            limit = len(data['housing']['bodies']) if streamed and count == 'bodies' else package[maximum]
+            if type(a) is not int or type(b) is not int or a < 0 or b < 0 or (count != 'bodies' and not streamed and b == 0) or a + b > limit:
                 raise ValueError(f'Intervalo {start} fora do pacote: {path_id}')
     return dict(objects=len(ids), layout_checked=plan is not None)
 

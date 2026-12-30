@@ -33,10 +33,8 @@ class SceneContentTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.path = root / 'district.json'
-        self.path.write_bytes(project.DISTRICT.read_bytes())
+        self.path.write_bytes((Path(__file__).resolve().parents[1] / 'tests' / 'district.json').read_bytes())
         (root / 'plan.json').write_bytes(project.PLAN.read_bytes())
-        # Instâncias com malha referenciam imports/; o link evita copiar o acervo.
-        (root / 'imports').symlink_to(project.SCENES / 'imports', target_is_directory=True)
 
     def scene(self, command, **options):
         return authoring.execute(command, district=self.path, **options)
@@ -109,8 +107,7 @@ class SceneContentTests(unittest.TestCase):
 
     def test_instance_grip_is_checked_and_follows_duplicate(self):
         instance = 'A/instance/item-001'
-        # O district.json temporário não tem estúdio: a instância é gravada nele com um recurso já
-        # aceito pela planta (o symlink de imports faria a checagem do GLB sair da cópia).
+        # Recurso já aceito pela planta, sem dependência do acervo importado pelo mundo.
         resource = self.scene('query', house='A', kind='asset')['entities'][0]['components']['resource']
 
         def set_grip(grip):
@@ -228,9 +225,13 @@ class SceneContentTests(unittest.TestCase):
         self.assertNotIn('players', nothing)
 
     def test_first_person_needs_a_body_that_has_that_view(self):
-        with self.assertRaises(Invalid) as blocked:
+        usual = cast.usual()
+        with patch.object(cast, 'usual', return_value={**usual, 'armed': True, 'view': False}), \
+                self.assertRaises(Invalid) as blocked:
             studio._validate_players({'ana': dict(name='Ana', view='primeira')})
         self.assertEqual(blocked.exception.detail['field'], 'players.view')
+        with patch.object(cast, 'usual', return_value={**usual, 'armed': True, 'view': True}):
+            studio._validate_players({'ana': dict(name='Ana', view='primeira')})
         without_shotgun = [g for g in blueprint.gear() if g != 'espingarda']
         studio._validate_players({'ana': dict(name='Ana', view='primeira', model='mara', carries=without_shotgun)})
 

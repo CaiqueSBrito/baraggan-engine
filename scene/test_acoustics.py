@@ -16,7 +16,7 @@ from acoustics import MATERIALS
 import test_creature
 from voices import CLIP_HEADER, MAGIC, STREAM_HEADER
 
-SOURCES = ('venn/acoustics.cpp', 'venn/exploration.cpp', 'venn/playable.cpp', 'venn/audio.cpp', 'scene/audio_probe.cpp')
+SOURCES = ('src/audio/acoustics.cpp', 'src/gameplay/exploration.cpp', 'src/gameplay/playable.cpp', 'src/audio/audio.cpp', 'tests/native/audio_probe.cpp')
 RATE = 48000
 FRAME = 800  # Amostras de um quadro de 60 Hz.
 STONE, WOOD, GLASS, CLOTH, METAL = range(len(MATERIALS))
@@ -103,6 +103,20 @@ def house():
     return dict(portas=1, corpos=bodies, materiais=materials, vidros=[[5.5, 6.1, 1, .004, 1, 0, .9, 2.1]],
                 lajes=[[-.2, -.2, 8.2, 6.2, -.12, 0], [-.2, -.2, 8.2, 6.2, 2.8, 2.9]],
                 zonas=[[0, 0, 3, 3, 0], [3, 0, 8, 6, 0]], pisos=[STONE, WOOD])
+
+
+def yard():
+    """A casa e, longe dela, um beco entre dois muros e uma garagem de três paredes sob laje."""
+    home = house()
+    for x0, z0, x1, z1 in ((19, -8, 19.2, 8), (21.2, -8, 21.4, 8),
+                           (40, -3, 40.2, 3), (44, -3, 44.2, 3), (40, 3, 44.2, 3.2)):
+        home['corpos'].append([(x0+x1)/2, (z0+z1)/2, (x1-x0)/2, (z1-z0)/2, 1, 0, 0, 2.5])
+        home['materiais'].append(STONE)
+    home['lajes'].append([40, -3, 44.2, 3.2, 2.5, 2.7])
+    return home
+
+
+ALLEY, GARAGE, WALLS = [20.2, 1.6, 0], [42.1, 1.6, 0], [18, 19]
 
 
 def do(op, **fields):
@@ -224,6 +238,46 @@ class AcousticsTests(unittest.TestCase):
         sound, _ = self.snap(BATH, do('ajuste', zona=0, vezes=0.))
         self.assertLess(rms(sound[2400:]), 1e-5)
 
+    def test_the_open_air_answers_to_walls_and_cover(self):
+        """Beco e garagem devolvem mais que o campo aberto; sem os muros o beco volta a ser campo."""
+        field, alley, garage = (self.measure(point, home=yard()) for point in (OUT, ALLEY, GARAGE))
+        self.assertEqual([place['lugar'] for place in (field, alley, garage)], [-1, -1, -1])
+        self.assertGreater(alley['nivel'], 2*field['nivel'])
+        self.assertGreater(garage['nivel'], 1.2*alley['nivel'])
+        self.assertGreater(garage['segundos'][1], 1.2*field['segundos'][1])
+        fallen = self.measure(ALLEY, do('romper', corpos=WALLS), home=yard())
+        self.assertAlmostEqual(fallen['nivel'], field['nivel'], delta=.1*field['nivel'])
+        # Quem saiu do beco não leva o eco dele, nem para dentro de casa.
+        gone = self.measure(OUT, *at(ALLEY), home=yard())
+        self.assertAlmostEqual(gone['nivel'], field['nivel'], places=4)
+        self.assertEqual(self.measure(BATH, *at(ALLEY), home=yard()), self.measure(BATH, home=yard()))
+
+    def test_steps_in_an_alley_echo_and_the_outdoor_multiplier_silences_them(self):
+        def step(point, *before):
+            sound, _ = self.play(*before, *at(point), do('passo', ponto=[point[0], 0, point[2]], apoio=[0, 1, 0]), go(1.5),
+                                 home=yard())
+            return rms(sound[12000:])  # O toque e o arrasto duram 0,2 s.
+        alley = step(ALLEY)
+        self.assertGreater(alley, 1.5*step([30.5, 1.6, 0]))
+        self.assertLess(step(ALLEY, do('ajuste', zona=-1, vezes=0.)), .05*alley)
+        tuned = self.measure(BATH, do('ajuste', zona=-1, vezes=0.))
+        self.assertEqual(tuned['segundos'], self.measure(BATH)['segundos'])
+
+    def test_a_placed_sound_repeats_with_silence_between(self):
+        """Com intervalo, o clipe toca inteiro e cala; sem ele, emenda."""
+        def heard(clip, pause):
+            home = house() | dict(sons=[[clip, [1.5, 1.6, 2], 1., 8., pause]])
+            sound, _ = self.play(do('ajuste', zona=0, vezes=0.), *at(BATH), go(12), home=home)
+            return np.abs(sound[:len(sound)//FRAME*FRAME]).max(axis=1).reshape(-1, FRAME).max(axis=1) > 1e-3
+        blocks = heard('step_wood', 2.)
+        starts = np.flatnonzero(blocks[1:] & ~blocks[:-1])
+        self.assertGreaterEqual(len(starts), 3)
+        self.assertLessEqual(len(starts), 12)
+        gaps = np.diff(starts)/60
+        self.assertGreater(gaps.min(), .9)
+        self.assertLess(gaps.max(), 3.3)
+        self.assertTrue(heard('chiado', 0.).all())
+
     def test_moving_between_rooms_never_clicks(self):
         """Som contínuo e grave enquanto o ouvinte cruza a porta e o rombo: nenhum canto a mais na onda."""
         tone = np.sin(2*np.pi*200*np.arange(2*RATE)/RATE)*.5
@@ -278,6 +332,10 @@ class AcousticsTests(unittest.TestCase):
                 self.assertTrue((sound[-RATE:] == 0).all())
                 if change['op'] != 'pausa':
                     self.assertTrue((sound[4800+FRAME:] == 0).all())
+
+    def test_pool_reuse(self):
+        _, results = self.play(*at(BATH), do('pools'))
+        self.assertEqual(results[-1], [True, 0, True, 18, 640])
 
     def test_a_crowd_of_sounds_does_not_overflow(self):
         """O pior caso: o cômodo mais vivo, tudo tocando junto e no máximo."""

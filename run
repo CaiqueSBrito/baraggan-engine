@@ -28,6 +28,14 @@ elif [[ ${1:-} == --project=* ]]; then
     export UMBRA_PROJECT=$(realpath -m -- "$project_dir")
     shift
 fi
+if [[ ${1:-} == help ]]; then
+    shift
+    exec python3 "$engine/scene/tutorials.py" "$@"
+fi
+if [[ ${1:-} == bar ]]; then
+    shift
+    exec python3 "$engine/scene/bar_cli.py" "$@"
+fi
 if [[ ${1:-} == projects ]]; then
     shift
     if [[ ! -x $build/umbra-menu || ! -x $build/vigilia-engine ]]; then
@@ -48,8 +56,9 @@ if [[ ${1:-} == scene ]]; then
     exec python3 "$engine/scene/authoring.py" "$@"
 fi
 case "${1:-}" in
-    ''|--validation|--benchmark|--capture|--period|--weather|--time|--flashlight|--no-hud|--headless|--cast|editor|case|--package|--packages|\
-    --scenario|--record|--play|--verify|--profile|--debug|--camera|--eye|--look|--overlay|--dlss|--raios|--jogo|--size) ;;
+    ''|--validation|--benchmark|--capture|--period|--weather|--time|--flashlight|--no-hud|--sem-painel|--headless|--cast|editor|case|--package|--packages|\
+    --scenario|--record|--play|--verify|--profile|--debug|--camera|--eye|--look|--overlay|--dlss|--raios|--jogo|--size|\
+    --inicio|--continuar|--dados) ;;
     *) exec python3 "$engine/scene/dev.py" "$@" ;;
 esac
 if [[ ${1:-} == editor ]]; then
@@ -69,15 +78,4 @@ fi
 if [[ ! -x $build/vigilia-engine ]]; then
     python3 "$engine/scene/dev.py" build
 fi
-has_packages=0
-for arg in "$@"; do
-    if [[ $arg == --packages || $arg == --packages=* ]]; then
-        has_packages=1
-        break
-    fi
-done
-if [[ $has_packages -eq 0 ]]; then
-    packages_dir=$(python3 "$engine/scene/pack.py" ensure)
-    exec "$build/vigilia-engine" --packages "$packages_dir" "$@"
-fi
-exec "$build/vigilia-engine" "$@"
+exec python3 "$engine/scene/launch.py" "$@"

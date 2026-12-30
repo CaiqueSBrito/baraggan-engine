@@ -8,10 +8,11 @@ import sys
 import tempfile
 
 import project
+from host import ENGINE_EXE
 
 
 SCENE = Path(__file__).with_name('scene.json')
-BINARY = Path(__file__).resolve().parents[1] / 'build' / 'vigilia-engine'
+BINARY = Path(__file__).resolve().parents[1] / 'build' / ENGINE_EXE
 
 
 def _relative_posix(target, base_dir):
@@ -43,13 +44,64 @@ def stale(manifest_path):
 
 def _background_pose():
     """Olho e alvo atrás do título: o começo da partida ou, sem ele, a câmera de fábrica."""
-    start = _read_json_object(project.PLAN, 'planta').get('studio', {}).get('start', {}).get('A')
+    world = project.world_path()
+    home, offset = 'A', (0, 0, 0)
+    if world is not None:
+        import editing
+        import occurrence
+        doc = editing.Document(world, neighborhood=True)
+        home = occurrence.primary(doc)
+        if home is not None:
+            offset = doc.buildings[home].entities[home].components['position']
+    scene = _read_json_object(world or project.PLAN, 'planta')
+    start = scene.get('studio', {}).get('start', {}).get(home)
     if start is None:
         pose = _read_json_object(SCENE, 'scene.json')
-        return pose['camera'], pose['target']
-    x, y, z = start['position']
+        return tuple([a + b for a, b in zip(pose[key], offset)] for key in ('camera', 'target'))
+    x, y, z = (a + b for a, b in zip(start['position'], offset))
     turn, height = math.radians(start['yaw']), y + 1.6
     return [x, height, z], [x + math.sin(turn), height, z + math.cos(turn)]
+
+
+def _playable():
+    """(manifesto no disco, id, título, pedido, pacote) das ocorrências jogáveis agora, e os avisos."""
+    warnings, rows = [], []
+    if project.world_path() is not None:
+        import campaign
+        import pack
+        if not pack.world_current():
+            raise ValueError("Campo 'ocorrencias': o mundo mudou depois do preparo. "
+                             'Correção: ./engine/run project build.')
+        data, warnings = campaign.compose()
+        for manifest in data['ocorrencias']:
+            rows.append((project.OCCURRENCES / f'{manifest["id"]}.json', manifest['id'], manifest['titulo'],
+                         manifest['contrato']['pedido'], project.BUILD / 'casa.vig'))
+        return rows, warnings
+    for manifest_path in sorted(project.OCCURRENCES.glob('*.json')):
+        manifest = _read_json_object(manifest_path, f'ocorrencias[{manifest_path.name}]')
+        occ_id, title = manifest.get('id'), manifest.get('titulo')
+        if not isinstance(occ_id, str) or not isinstance(title, str) or not title.strip():
+            warnings.append(f'Ocorrência ignorada ({manifest_path.name}): id ou título ausente.')
+            continue
+        if reason := stale(manifest_path):
+            warnings.append(f'Ocorrência {occ_id} ignorada: {reason} '
+                            f'Use ./engine/run works occurrence prepare {occ_id}.')
+            continue
+        package = (project.BUILD / 'casa.vig' if 'planta' in manifest['local']
+                   else project.BUILD / 'ocorrencias' / occ_id / 'casa.vig')
+        rows.append((manifest_path, occ_id, title, manifest['contrato'].get('pedido', ''), package))
+    return rows, warnings
+
+
+def _credits():
+    """A tela de título e a distribuição usam o mesmo arquivo de atribuições."""
+    parts = (project.BUILD / 'audio_credits.txt', project.BUILD / 'elenco_creditos.txt',
+             BINARY.parents[1] / 'assets' / 'Motion' / 'Creditos-Movimento.txt',
+             *sorted(project.MODELS.rglob('Creditos-*.txt')))
+    text = '\n\n'.join(part.read_text(encoding='utf-8').strip() for part in parts if part.is_file())
+    if not text.strip():
+        return None
+    return _write_text(project.BUILD / 'creditos.txt', text + '\n')
 
 
 def build_game(output_path, *, name=None):
@@ -60,32 +112,20 @@ def build_game(output_path, *, name=None):
         raise ValueError(
             "Campo 'fundo.pacote': pacote principal ausente. Correção: gere os pacotes com ./engine/run project build."
         )
-    warnings, occurrences = [], []
-    for manifest_path in sorted(project.OCCURRENCES.glob('*.json')):
-        manifest = _read_json_object(manifest_path, f'ocorrencias[{manifest_path.name}]')
-        occ_id, title = manifest.get('id'), manifest.get('titulo')
-        if not isinstance(occ_id, str) or not isinstance(title, str) or not title.strip():
-            warnings.append(f'Ocorrência ignorada ({manifest_path.name}): id ou título ausente.')
-            continue
-        package = bg_package if 'planta' in manifest['local'] else project.BUILD / 'ocorrencias' / occ_id / 'casa.vig'
-        if reason := stale(manifest_path):
-            warnings.append(f'Ocorrência {occ_id} ignorada: {reason} '
-                            f'Use ./engine/run works occurrence prepare {occ_id}.')
-            continue
-        occurrences.append({
-            'id': occ_id,
-            'titulo': title.strip(),
-            'descricao': manifest['contrato'].get('pedido', '').strip(),
-            'manifesto': _relative_posix(manifest_path, output_dir),
-            'pacote': _relative_posix(package, output_dir),
-        })
+    rows, warnings = _playable()
+    occurrences = [{
+        'id': occ_id,
+        'titulo': title.strip(),
+        'descricao': request.strip(),
+        'manifesto': _relative_posix(manifest_path, output_dir),
+        'pacote': _relative_posix(package, output_dir),
+    } for manifest_path, occ_id, title, request, package in rows]
 
     about = project.show()
     game = {'formato': 1, 'nome': name.strip() if name and name.strip() else about['nome']}
     if about['descricao']:
         game['subtitulo'] = about['descricao']
-    credits_file = project.BUILD / 'audio_credits.txt'
-    if credits_file.is_file():
+    if credits_file := _credits():
         game['creditos'] = _relative_posix(credits_file, output_dir)
     eye, target = _background_pose()
     game['fundo'] = {
@@ -101,9 +141,12 @@ def build_game(output_path, *, name=None):
 
 def write_game(output_path, game_dict):
     """Grava o JSON do jogo por troca atômica."""
-    target = Path(output_path).resolve()
-    target.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(game_dict, ensure_ascii=False, indent=2) + '\n'
+    return _write_text(Path(output_path).resolve(), text)
+
+
+def _write_text(target, text):
+    target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix='.jogo-', suffix='.tmp', dir=str(target.parent))
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
@@ -131,7 +174,8 @@ def handle(args):
     written = write_game(output, game)
     if args.output is not None:
         return dict(ok=True, output=str(written), occurrences=len(game['ocorrencias']), warnings=warnings)
-    completed = subprocess.run([BINARY, '--jogo', written], check=False)
+    import native_module
+    completed = subprocess.run([BINARY, *native_module.arguments(), '--jogo', written], check=False)
     if completed.returncode != 0:
         raise RuntimeError(f'O motor encerrou com código {completed.returncode}.')
     return dict(ok=True, output=str(written), occurrences=len(game['ocorrencias']), warnings=warnings)

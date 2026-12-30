@@ -1,12 +1,15 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 from unittest import mock
 import unittest
 
+import casts
 import editing
 import house
+import test_legacy_fixture
 import occurrence
 import occurrence_check
 import project
@@ -17,6 +20,10 @@ SOURCE_PLAN = project.PLAN
 DISTRICT_HOUSE = 'B'
 DAREN = 'A/npc/daren'
 ESTUDIO = 'estúdio'
+
+
+def setUpModule():
+    test_legacy_fixture.use()
 
 
 def _line(line_id, when, grants=None):
@@ -60,6 +67,11 @@ class OccurrenceCheckTests(unittest.TestCase):
         self.district = self.root / 'district.json'
         self.district.write_bytes(project.DISTRICT.read_bytes())
         self.root.joinpath('plan.json').write_bytes(SOURCE_PLAN.read_bytes())
+        shutil.copytree(SOURCE_PLAN.parent / 'plantas', self.root / 'plantas')
+        for source in (self.plan, json.loads(self.district.read_text(encoding='utf-8'))):
+            for entry in source['studio']['imports'].values():
+                (self.root / entry['file']).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(SOURCE_PLAN.parent / entry['file'], self.root / entry['file'])
         (self.occurrences / 'vig-001.json').write_text(json.dumps(self.manifest, ensure_ascii=False), encoding='utf-8')
         patch = mock.patch.object(project, 'OCCURRENCES', self.occurrences)
         patch.start()
@@ -137,7 +149,7 @@ class OccurrenceCheckTests(unittest.TestCase):
         self._assert_refused(result, {f'{DAREN}/testeFalaSemTexto'})
 
     def test_dependency_cycle_is_refused(self):
-        titles = occurrence_check._catalog(occurrence.CAST_RULES['venn']['catalog'])['titles']
+        titles = {row['id']: row['titulo'] for row in casts.load()['venn']['provas']}
 
         def change(plan):
             _strip_grants(plan)

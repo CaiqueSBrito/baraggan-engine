@@ -1,8 +1,8 @@
-# Umbra
+# Baraggan Engine
 
 Engine 3D em C++23 e Vulkan para jogos de casas, bairros e investigação, com editor próprio. Gratuita e de código aberto, sob a licença [MIT](LICENSE).
 
-Está em desenvolvimento: formatos de arquivo ainda podem mudar. Hoje só funciona no Linux e foi testada numa GeForce RTX 4050.
+**0.1.0-pre-alpha.** Os formatos de arquivo ainda podem mudar. Linux x64 testado numa GeForce RTX 4050; port experimental para Windows x64. Ambos exigem Vulkan 1.3.
 
 ![Editor com a Casa de exemplo](docs/editor.jpg)
 
@@ -18,7 +18,13 @@ Está em desenvolvimento: formatos de arquivo ainda podem mudar. Hoje só funcio
 
 ## Instalar
 
-**Pacote pronto:** extraia `Umbra-<versão>-linux-x86_64.tar.gz` e execute `./umbra`. Não precisa de compilador nem de Python; só de um driver com Vulkan 1.3 e de um Linux de 2024 em diante (Ubuntu 24.04, Fedora 39, Debian 13 ou mais novos). Nos comandos abaixo, troque `./engine/run` por `./umbra`.
+**Linux:** extraia `Baraggan-<versão>-linux-x86_64.tar.gz` e execute `./baraggan`.
+
+**Windows 10 (1903+) ou 11:** instale o [Visual C++ Redistributable x64](https://aka.ms/vs/17/release/vc_redist.x64.exe), extraia o ZIP completo e abra `Baraggan.cmd`. O pacote traz Python e as bibliotecas de preparo.
+
+Nos exemplos, substitua `./engine/run` pelo lançador do pacote. **Ajuda** (F1) reúne os tutoriais offline. No terminal: `./engine/run help --search "planta"`.
+
+Os pacotes dispensam compilador e instalação separada de Python. No Linux use Ubuntu 24.04, Fedora 39, Debian 13 ou mais novos.
 
 **A partir do código:** `./engine/pacote/montar.sh PASTA` gera esse pacote com o Docker. Para compilar direto na sua máquina:
 
@@ -38,11 +44,11 @@ Deixe `slangc` no `PATH`. `./engine/run doctor` mostra o que falta.
 ./engine/run projects
 ```
 
-1. Escolha **Novo projeto**, dê um nome e comece por **Casa de exemplo** (uma investigação curta, já jogável), **Casa vazia** ou **Bairro inicial**. O primeiro preparo leva cerca de um minuto.
+1. Escolha **Novo projeto**, dê um nome e comece por **Casa de exemplo** (uma investigação curta, já jogável), **Casa vazia** ou **Bairro inicial**. O editor abre na hora e mostra o primeiro preparo, que leva cerca de um minuto. **Esc** ou **Projetos** cancela e volta à lista; se algo falhar, a mesma tela diz como corrigir e oferece **Tentar novamente**.
 2. Na aba **Cena**, mova a câmera com o botão direito e `W A S D`. Arraste um modelo da **Biblioteca** para o cômodo.
 3. Na aba **Planta**, puxe uma parede para mudar o tamanho do cômodo.
 4. Em **Biblioteca > Blueprints > Prontos**, arraste o **Quadro de luz** até um objeto: acioná-lo no jogo corta e religa a energia. Também dá para criar um blueprint do zero.
-5. **F5** joga na hora. **Ctrl+S** salva.
+5. **Ctrl+S** salva. **F5** joga a partir da opção escolhida em **Teste**. Para uma ocorrência, use **Preparar a cena** se o editor pedir.
 6. **Arquivo > Exportar jogo** grava o jogo pronto em `exportado/`.
 
 O mesmo começo pelo terminal:
@@ -57,11 +63,16 @@ O [guia de primeiros passos](GUIA.md) joga, muda e exporta a Casa de exemplo.
 
 ![A investigação da Casa de exemplo](docs/jogo.jpg)
 
+## Desenvolver a engine
+
+O [padrão de projeto da Baraggan](PADRAO.md) mostra onde implementar uma funcionalidade, quais dependências são permitidas e como validá-la. O código nativo fica em `src/`, os shaders do jogo em `shaders/` e as ferramentas de autoria em `scene/`. A estrutura abaixo é a do **jogo**, não a do motor.
+
 ## Como um projeto é organizado
 
 ```text
 MeuJogo/
   projeto.json     nome, planta e bairro iniciais
+  elencos.json     elencos das ocorrências e suas provas (opcional)
   cenas/           plantas, bairros e modelos importados
   ocorrencias/     missões
   criaturas/       fichas de espécies
@@ -73,7 +84,7 @@ MeuJogo/
 ## Limites conhecidos
 
 - O editor e o jogo são só em português.
-- Exportação só para Linux.
+- A exportação gera um jogo para o sistema que está executando o editor. DLSS e o comando `bench` são exclusivos da versão Linux.
 - Numa ocorrência (pasta `ocorrencias/`), os blueprints comandam as criaturas declaradas no manifesto. Uma criatura do elenco continua sob a lógica própria de `behavior` e `consequences`. No modo livre, as criaturas vêm da cena.
 
 Componentes de terceiros e suas licenças: [TERCEIROS.md](TERCEIROS.md).

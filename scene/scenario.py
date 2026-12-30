@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 
+import house
 import live
 import occurrence
 from structure import Invalid
@@ -29,17 +30,21 @@ ACTS = {
 
 def actions():
     """Ações do caso e se cada uma precisa ficar segurada, lidas da tabela que o jogo usa."""
-    table = (ENGINE / 'venn' / 'case_actions.hpp').read_text(encoding='utf-8')
+    table = (ENGINE / 'src/gameplay/case_actions.hpp').read_text(encoding='utf-8')
     return {name: hold == 'true'
             for name, hold in re.findall(r'\{"([\w-]+)",\s*SDL_SCANCODE_\w+,\s*\w+,\s*(true|false)', table)}
 
 
-def lines():
-    """IDs das falas da última compilação."""
-    table = ENGINE / 'venn' / 'dialogue.inc'
-    if not table.is_file():
-        raise ValueError('Falas ausentes em engine/venn/dialogue.inc.')
-    return set(re.findall(r'^\s*\{"(\w+)", "[^"]*", ', table.read_text(encoding='utf-8'), re.MULTILINE))
+def lines(manifest):
+    """IDs das falas que a ocorrência oferece: as do elenco dela, na cena onde ela acontece."""
+    if not manifest['elenco']:
+        return set()
+    place = manifest['local']
+    scene = house.read_json(occurrence._resolve_scene_path(place.get('planta') or place['bairro']))
+    building = 'A' if 'planta' in place else place['casa']
+    return {line.get('id') or line['title']
+            for owner, npc in scene.get('studio', {}).get('npcs', {}).items() if owner.split('/')[0] == building
+            for category in npc.get('categories', ()) for line in category['lines']}
 
 
 def _fields(value, owner, required, optional=()):
@@ -79,7 +84,7 @@ def _condition(value, owner):
         raise Invalid(owner, 'path', 'a condição precisa de um comparador',
                       f'Use só um entre {", ".join(CONDITIONS)}.')
     if not isinstance(value['path'], str) or not value['path']:
-        raise Invalid(owner, 'path', 'caminho inválido', 'Use um caminho de live state, como residents.mara.speaking.')
+        raise Invalid(owner, 'path', 'caminho inválido', 'Use um caminho de live state, como doors.0.state.')
     if 'atLeast' in value:
         _number(value['atLeast'], owner, 'atLeast')
 
@@ -130,7 +135,7 @@ def _step(value, owner, names, lines):
             raise Invalid(owner, 'act', 'não há falas sem ocorrência', 'Informe "case" no cenário ou retire o passo.')
         elif verb == 'say' and value['line'] not in lines:
             raise Invalid(owner, 'line', f'fala inexistente: {value["line"]}',
-                          'Consulte os IDs em projeto/interviews.json ou live state --section dialogue.')
+                          'Use uma fala dos moradores da cena; consulte live state --section dialogue.')
     if 'timeout' in value:
         _number(value['timeout'], owner, 'timeout', positive=True)
 
@@ -156,13 +161,12 @@ def validate(data):
     owner = f'scenario/{name}'
     if data['format'] != FORMAT:
         raise Invalid(owner, 'format', f'formato {data["format"]} não aceito', f'Use {FORMAT}.')
-    if 'case' in data:
-        occurrence.load(data['case'])
+    manifest = occurrence.load(data['case']) if 'case' in data else None
     if 'weather' in data:
         _member(data['weather'], owner, 'weather', live.WEATHER, 'clima desconhecido')
     if not isinstance(data['steps'], list) or not data['steps']:
         raise Invalid(owner, 'steps', 'lista vazia ou inválida', 'Informe ao menos um passo.')
-    names, known = actions(), lines() if 'case' in data else None
+    names, known = actions(), None if manifest is None else lines(manifest)
     for index, step in enumerate(data['steps'], 1):
         _step(step, f'{owner}/steps/{index}', names, known)
     return data
@@ -216,9 +220,12 @@ def run(scenario, directory):
             result['state'] = live.request('state', address=address)['state']
             break
     except (OSError, RuntimeError, ValueError) as error:
-        result.update(ok=False, step=len(result['steps']) + 1, error=str(error))
+        if result['ok']:
+            result.update(ok=False, step=len(result['steps']) + 1, error=str(error))
+        else:
+            result['state_error'] = str(error)
     finally:
-        if process:
+        if process is not None:
             live.close(process)
         Path(address).unlink(missing_ok=True)
     result['log'] = str(log)

@@ -8,9 +8,10 @@ import subprocess
 from tempfile import mkdtemp
 
 import diagnostics
+from host import ENGINE_EXE
 import project
 
-ROUTE = 'venn-sala-day-rain-120warm-10s-off-on-v1'
+ROUTE = 'sala-day-rain-120warm-10s-off-on-v1'
 
 
 def _root():
@@ -83,7 +84,7 @@ def _collect():
     directory = Path(mkdtemp(prefix=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-'), dir=root))
     raw, log = directory / 'samples.txt', directory / 'engine.log'
     with log.open('wb') as out:
-        result = subprocess.run([diagnostics.BUILD / 'vigilia-engine', '--packages', str(project.BUILD),
+        result = subprocess.run([diagnostics.BUILD / ENGINE_EXE, '--packages', str(project.BUILD),
                                  '--profile', raw, '--no-hud'],
                                 stdout=out, stderr=subprocess.STDOUT)
     if result.returncode or not raw.is_file():
@@ -187,7 +188,7 @@ def _compare(args):
 
 
 def register(commands):
-    profile = commands.add_parser('profile', help='Medir a Casa dos Venn em 1080p nativo, lanterna desligada e ligada')
+    profile = commands.add_parser('profile', help='Medir a cena em 1080p nativo, lanterna desligada e ligada')
     profile.add_argument('section', choices=SECTIONS)
     profile.add_argument('--output', type=Path, help='Gravar o perfil completo em JSON')
     profile.add_argument('--input', type=Path, help='Consultar outra seção sem medir novamente')

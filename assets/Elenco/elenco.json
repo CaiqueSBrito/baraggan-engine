@@ -329,13 +329,13 @@
     "*": {
       "styles": {
         "idle": [
-          "Neutral"
+          "Natural"
         ],
         "walk": [
-          "Neutral"
+          "Natural"
         ],
         "run": [
-          "Rushed"
+          "Natural"
         ],
         "crouch": [
           "Crouched"
@@ -345,20 +345,20 @@
         ]
       },
       "speeds": {
-        "walk": 0.06,
-        "run": 2.2
+        "walk": 0.15,
+        "run": 2.3
       },
       "rate": [
-        0.8,
-        1.4
+        0.85,
+        1.2
       ],
       "depth": 0.27,
       "weights": {
-        "feet": 1,
-        "steps": 1,
-        "hips": 1,
-        "path": 1,
-        "facing": 1
+        "feet": 1.0,
+        "steps": 1.0,
+        "hips": 1.0,
+        "path": 1.5,
+        "facing": 1.5
       }
     }
   }

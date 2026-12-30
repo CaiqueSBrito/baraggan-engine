@@ -1,4 +1,4 @@
-"""Câmera sobre o ombro (venn/avatar.cpp) numa sala sintética: o corpo do jogador nunca some em terceira pessoa.
+"""Câmera sobre o ombro (src/animation/avatar.cpp) numa sala sintética: o corpo do jogador nunca some em terceira pessoa.
 
 Compila `avatar_probe.cpp` com a build existente. Rodar: `python3 -m unittest test_avatar`.
 """
@@ -12,8 +12,8 @@ import unittest
 
 from test_creature import BLUEPRINT, ENGINE, compile_probe
 
-SOURCES = ('venn/avatar.cpp', 'venn/hands.cpp', 'venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp',
-           *BLUEPRINT, 'venn/dialogue.cpp', 'venn/mark.cpp', 'scene/avatar_probe.cpp')
+SOURCES = ('src/animation/avatar.cpp', 'src/animation/hands.cpp', 'src/gameplay/exploration.cpp', 'src/gameplay/playable.cpp', 'src/gameplay/footing.cpp', 'src/world/navigation.cpp', 'src/audio/acoustics.cpp',
+           *BLUEPRINT, 'src/case/dialogue.cpp', 'src/gameplay/mark.cpp', 'tests/native/avatar_probe.cpp')
 # Corredor de 1,1 m ao longo de Z; em z = 5, abre numa sala; um cubículo de 0,9 m fica à parte.
 WALLS = [[-.65, -5, -.55, 5], [.55, -5, .65, 5], [-6, 5, -.55, 5.1], [.55, 5, 6, 5.1], [-.65, -5.1, .65, -5],
          [9.45, -.55, 10.55, -.45], [9.45, .45, 10.55, .55], [9.45, -.55, 9.55, .55], [10.45, -.55, 10.55, .55]]
@@ -77,7 +77,7 @@ class AvatarTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
-        cls.probe = compile_probe(Path(cls.tmp.name) / 'agora', SOURCES, ('-iquote', ENGINE / 'venn'))
+        cls.probe = compile_probe(Path(cls.tmp.name) / 'agora', SOURCES, ('-iquote', ENGINE / 'src'))
 
     def test_body_shows_wherever_the_player_stands_and_looks(self):
         cases = looks()
@@ -92,6 +92,49 @@ class AvatarTests(unittest.TestCase):
         for case, frames in zip(cases, run(self.probe, [still(PLACES[p], *rest) for p, *rest in cases])):
             with self.subTest(case):
                 self.assertGreater(frames[-1].seen, 0)
+
+    def test_armed_stride_follows_distance_not_held_input(self):
+        def frames(walls, sprint=False):
+            text = subprocess.run([self.probe, 'andar-armado'], input=json.dumps(dict(paredes=walls, correr=sprint)),
+                                  capture_output=True, text=True, check=True).stdout
+            return [tuple(map(float.fromhex, line.split())) for line in text.splitlines()]
+
+        free, blocked = frames([]), frames([[-3, .8, 3, .9]])
+        self.assertEqual(free[29][1:], (0, 0, 0))
+        self.assertGreater(free[60][2], .98)
+        self.assertEqual(free[70], free[69])  # Pausar não muda a pose.
+        for a, b in zip(free[90:], free[91:]):
+            self.assertAlmostEqual((b[1] - a[1]) % 1, (b[0] - a[0]) / 1.5, places=5)
+        self.assertEqual(free[-1][2], 0)
+        self.assertEqual(free[205], free[-1])  # Parado, a fase e a mistura não correm.
+        self.assertGreater(blocked[46][2], .98)
+        self.assertLess(blocked[130][0], .8)
+        self.assertEqual(blocked[130][2], 0)
+        self.assertEqual(blocked[130], blocked[170])  # Com o botão ainda apertado.
+
+        sprint = frames([], sprint=True)
+        self.assertEqual(sprint[79][3], 0)
+        self.assertTrue(0 < sprint[80][3] < .15)  # Arranca sem trocar de pose num quadro.
+        self.assertGreater(sprint[110][3], .98)
+        self.assertGreater(sprint[110][0] - sprint[109][0], 2 * (free[110][0] - free[109][0]))
+        self.assertTrue(.85 < sprint[135][3] < 1)
+        self.assertEqual(sprint[155][3], 0)  # Volta a andar sem zerar a passada.
+        for a, b in zip(sprint[75:158], sprint[76:159]):
+            self.assertAlmostEqual((b[1] - a[1]) % 1, (b[0] - a[0]) / 1.5, places=5)
+        self.assertEqual(sprint[-1][2:], (0, 0))
+
+    def test_drawn_sights_follow_shot_drift_without_shaking_camera(self):
+        result = subprocess.run([self.probe, 'mirar-armado'], capture_output=True, text=True, check=True).stdout
+        poses = [tuple(map(float.fromhex, line.split())) for line in result.splitlines()]
+        self.assertLess(poses[0][0], -.01)
+        self.assertGreater(poses[2][0], .008)
+        self.assertEqual(poses[1][:3], (0, 0, 1))  # Sem desvio ao prender a respiração.
+        for x, y, z, cx, cy, cz, rx, ry, fov in poses:
+            self.assertEqual((cx, cy, cz), (0, 0, 1))
+            depth = z * math.tan(fov * .5)
+            # O retículo projeta um alvo em profundidade; tolera a paralaxe subpixel da câmera.
+            self.assertAlmostEqual(rx, .5 - .5 * x / (depth * (16/9)), delta=.00025)
+            self.assertAlmostEqual(ry, .5 - .5 * y / depth, delta=.00025)
 
     def test_wall_on_one_shoulder_moves_the_camera_to_the_other(self):
         # Olhando para +Z, a direita do jogador é -X; a parede está encostada nela.

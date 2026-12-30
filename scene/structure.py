@@ -5,8 +5,8 @@ from math import isfinite
 
 
 class Invalid(ValueError):
-    def __init__(self, entity, field, cause, fix):
-        self.detail = dict(entity=entity, field=field, cause=cause, fix=fix)
+    def __init__(self, entity, field, cause, fix, *, code='invalid_value'):
+        self.detail = dict(code=code, entity=entity, field=field, cause=cause, fix=fix)
         super().__init__(f'{entity} · {field}: {cause}. {fix}')
 
 

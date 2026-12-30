@@ -76,6 +76,26 @@ class PlayTests(unittest.TestCase):
             self.assertFalse(Path(path).is_absolute())
             self.assertTrue((out.parent / path).resolve().is_file(), path)
 
+    def test_model_attribution_survives_export_and_source_removal(self):
+        import export
+        note = self.root / 'modelos' / 'Transporte' / 'Creditos-Veiculos.txt'
+        note.parent.mkdir(parents=True)
+        note.write_text('Picape de José — CC BY 4.0', encoding='utf-8')
+        (self.build / 'audio_credits.txt').write_text('Som da chuva', encoding='utf-8')
+        for name in ('audio.pack', 'elenco.vig', 'movimento.vig'):
+            (self.build / name).write_bytes(b'VACT')
+        game, _ = play.build_game(self.build / 'jogo.json')
+        credits = (self.build / game['creditos']).read_text(encoding='utf-8')
+        self.assertIn('Som da chuva', credits)
+        self.assertIn('Picape de José — CC BY 4.0', credits)
+        destination = self.root.parent / 'distribuicao'
+        export._data(game, self.build, destination)
+        note.unlink()
+        updated, _ = play.build_game(self.build / 'jogo.json')
+        self.assertNotIn('Picape de José', (self.build / updated['creditos']).read_text(encoding='utf-8'))
+        exported = json.loads((destination / 'jogo.json').read_text(encoding='utf-8'))
+        self.assertEqual((destination / exported['creditos']).read_text(encoding='utf-8'), credits)
+
     def test_name_override_and_project_without_occurrences(self):
         for item in (self.root / 'ocorrencias').glob('*.json'):
             item.unlink()

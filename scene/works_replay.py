@@ -11,6 +11,7 @@ import construction
 import editing
 import house
 import project
+from host import DAYLIGHT, ENGINE_EXE, LAUNCH
 import studio
 from works import KITCHEN_BINDING, KITCHEN_HOUSE, KITCHEN_SCENARIO, KITCHEN_WALL, SCENE_DIR
 
@@ -20,7 +21,7 @@ BUILD = ENGINE / 'build'
 
 
 def run(source, output):
-    executable, library = BUILD / 'vigilia-engine', BUILD / 'libdaylight.so'
+    executable, library = BUILD / ENGINE_EXE, BUILD / DAYLIGHT
     if not executable.is_file() or not os.access(executable, os.X_OK) or not library.is_file():
         raise ValueError('Prepare a engine e libdaylight com ./engine/run build antes de rodar a prova')
     doc = editing.Document(source, neighborhood=True)
@@ -45,7 +46,7 @@ def run(source, output):
         raise ValueError('O bairro mudou durante a preparação; repita a prova em outro diretório')
 
     result_dir = output / 'replay'
-    command = [str(ENGINE / 'run'), '--package', str(package), '--scenario', KITCHEN_SCENARIO,
+    command = [*LAUNCH, '--package', str(package), '--scenario', KITCHEN_SCENARIO,
                '--period', 'night', '--weather', 'dry', '--no-hud']
     replay_env = f'VIGILIA_REPLAY_OUTPUT={shlex.quote(str(result_dir))}'
     reproduce = f'{replay_env} {shlex.join(command)}'

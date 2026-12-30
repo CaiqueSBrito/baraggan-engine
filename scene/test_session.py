@@ -20,11 +20,13 @@ import editor
 import house
 import library
 import neighborhood
+import neighborhood_check
 import occurrence
 import occurrence_editing
 import oven
 import project
 import studio
+import unity_finishes
 
 SCENE = Path(__file__).resolve().parent
 RESERVED = ['vidro', 'linho', 'atlas de evidências',
@@ -32,7 +34,7 @@ RESERVED = ['vidro', 'linho', 'atlas de evidências',
 MATERIALS = sorted(house.read_json(SCENE / 'scene.json')['materials'] | bake.architecture.MATERIALS)
 
 
-def package(output, plans, layout, prefixed, **extra):
+def package(output, plans, layout, prefixed, *, write_studio=True, **extra):
     """Pacote com índice coerente e sem geometria: o preparo real levaria minutos."""
     objects = []
     for root, plan in plans.items():
@@ -42,23 +44,35 @@ def package(output, plans, layout, prefixed, **extra):
                                 lamp=False, batch=n, count=1, vertex=3*n, vertices=3,
                                 pose=[*map(float, spec['position']), spec.get('yaw', 0), spec.get('scale', 1)]))
     zones = sum(len(plan.zones) for plan in plans.values())
-    index = dict(objects=objects, bytes=bake.HEADER.size, layout=layout, lamps=[], rooms={},
-                 layers=RESERVED + [f'procedural: {name}' for name in MATERIALS],
+    layers = RESERVED + [f'procedural: {name}' for name in MATERIALS]
+    layers += [''] * (unity_finishes.NATIVE_LAYER_LIMIT - len(layers))
+    layers.extend(unity_finishes.catalog_names())
+    index = dict(objects=objects, bytes=bake.HEADER.size, layout=layout, lamps=[], rooms={}, layers=layers,
                  sound=dict(bodies=[6]*(len(objects)+4), floors=[6]*zones, panes=[]), **extra)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(bake.MAGIC.ljust(bake.HEADER.size, b'\0'))
     output.with_suffix('.edit.json').write_text(json.dumps(index))
-    output.with_suffix('.studio').write_bytes(b'')
+    if write_studio:
+        output.with_suffix('.studio').write_bytes(b'')
+    output.with_suffix('.estrutura').write_bytes(b'')
 
 
-def bake_house(_scene, plan, _library, output, removed=(), report_path=None, progress=None):
+def bake_house(_scene, plan, _library, output, removed=(), report_path=None, progress=None, concealed=()):
     package(output, {plan.building.id: plan}, house.layout(plan.building), False)
 
 
-def bake_area(source, _impacts, output, _library, primary='A', progress=None):
+def bake_area(source, _impacts, output, _library, primary='A', progress=None, *, for_editor=False):
     doc = source if isinstance(source, editing.Document) else editing.Document(source, neighborhood=True)
     plans, layout = neighborhood.houses(doc, primary)
-    package(output, plans, layout, True, **(dict(absent=[0, 4]) if primary is None else {}))
+    package(output, plans, layout, True, write_studio=not for_editor, **(dict(absent=[0, 4]) if primary is None else {}))
+    if doc.world and doc.world['enabled']:
+        # O caminho regional lê o sol, os triângulos e o atlas do VG10, mesmo nesta sessão isolada.
+        from test_regional import package as regional_package
+        index = house.read_json(output.with_suffix('.edit.json'))
+        base = regional_package(output.parent, len(index['sound']['bodies']), output.name)
+        index['bytes'] = output.stat().st_size
+        index['layers'].extend(name for name in base.index['layers'] if name not in index['layers'])
+        output.with_suffix('.edit.json').write_text(json.dumps(index))
 
 
 def together(job, make, arguments):
@@ -82,7 +96,7 @@ class Window:
                 session.serve(server, opening)
         self.thread = threading.Thread(target=serve, daemon=True)
         self.thread.start()
-        self.loaded = None
+        self.load(str(session.view.package.path))
         self.pieces = []
         self.enter()
 
@@ -142,6 +156,20 @@ class Window:
             self.load(data['package'])
             assert [row['path'] for row in data['ranges']] == [piece['path'] for piece in self.pieces]
         self.payload = self.stream.read(self.integer())
+        self.regional = data.get('regional')
+        self.terrain_report = data.get('terrain_report')
+        if self.regional is not None:
+            self.delta = self.stream.read(self.integer())
+            assert len(self.delta) >= self.regional['sectors']
+        if 'height_grid' in data:
+            grid = data['height_grid']
+            size = self.integer()
+            assert size == (grid['nx'] + 1) * (grid['nz'] + 1) * neighborhood_check.SAMPLE_BYTES[grid['format']]
+            while size:
+                chunk = self.stream.read(min(size, 65536))
+                if not chunk:
+                    raise EOFError('Bloco de terreno incompleto')
+                size -= len(chunk)
         self.pending, self.source, self.origin = data['pending'], data['source'], data['origin']
         self.sheet, self.entities, self.problems = data['sheet'], data['entities'], data['problems']
         self.lots = data.get('district')
@@ -191,6 +219,26 @@ class Window:
         else:
             self.snapshot(command != 'apply')
         return ''
+
+    def terrain(self, command, operation=None):
+        error = self.send(command, dict(action=operation) if operation else None)
+        if error:
+            raise ValueError(error, self.text())
+        for _ in range(500):
+            if error := self.send('world-poll'):
+                raise ValueError(error, self.text())
+            state = self.integer()
+            if state == 0:
+                self.progress()
+                time.sleep(.01)
+                continue
+            if state == 1:
+                if command == 'world-apply':
+                    self.snapshot(True)
+                else:
+                    self.resources()
+            return state
+        raise TimeoutError(command)
 
     def piece(self, path):
         return next(piece for piece in self.pieces if piece['path'] == path)
@@ -244,7 +292,7 @@ class Case(unittest.TestCase):
         (self.build / 'libdaylight.so').touch()
         self.scene, self.work = scene, self.build / 'sessao'
         self.work.mkdir()
-        self.session = editor.Session(self.work, house.read_json(self.build / 'casa.edit.json'))
+        self.session = editor.Session(self.work)
         self.addCleanup(self.session.__exit__)
         self.addCleanup(self.gate.set)
         self.window = Window(self.session, place)
@@ -256,42 +304,48 @@ class PlacesTests(Case):
     """Os arquivos do projeto, só para leitura."""
 
     def test_one_session_opens_the_places_of_every_occurrence_and_an_area(self):
-        files = [project.SCENES / name for name in ('plan.json', 'district.json', 'vila-alta.json')]
+        files = [project.PLAN, project.WORLD]
+        world = project.WORLD.relative_to(project.SCENES).as_posix()
         before = [file.read_bytes() for file in files]
-        window = self.start(project.SCENES, dict(source='plan.json'))
-        # O pacote da partida já está na janela: o cabeçalho não manda carregar nada.
-        self.assertIsNone(window.loaded)
-        self.assertEqual((window.source, window.houses, window.origin), ('plan.json', ['A'], [0, 0, 0]))
-        self.assertIsNone(window.lots)
-        self.assertNotIn('buildings', window.draft)
+        window = self.start(project.SCENES, editor.starting_place())
+        self.assertTrue(window.area)
+        self.assertEqual(window.source, world)
+        self.assertEqual(window.origin, [0, 0, 0])
+        self.assertEqual(window.draft['buildings'], house.read_json(project.WORLD)['buildings'])
         self.assertEqual(window.request('occurrence', dict(op='list')), '')
         items = {item['id']: item['manifest']['local'] for item in window.reply['items']}
         self.assertLessEqual({'vig-001', 'vig-002', 'vig-003'}, items.keys())
         for name in ('vig-001', 'vig-002', 'vig-003'):
             local = items[name]
-            place = dict(source=local['planta']) if 'planta' in local else dict(source=local['bairro'], casa=local['casa'])
+            self.assertEqual(local['bairro'], world)
+            place = dict(source=world, casa=local['casa'])
             with self.subTest(name):
                 window.visit(place)
                 self.assertEqual(window.source, place['source'])
                 self.assertEqual(window.houses[window.house], place.get('casa', 'A'))
-                self.assertEqual(len(window.pieces), len(self.session.packages.house.index['objects']))
+                self.assertEqual(len(window.pieces), len(self.session.view.package.index['objects']))
                 self.assertEqual(window.settle(), '')
                 self.assertFalse(window.pending)
         # Bairro com casa, área do mesmo bairro e volta à casa.
-        window.visit(dict(source='district.json', casa='B'))
+        window.visit(dict(source=world, casa='B'))
         self.assertEqual(window.origin, [24, 0, 0])
         lamp = window.entities['B/light/abajur']['position']
-        self.assertGreater(window.visit(dict(source='district.json', casa=None)), 0)
+        window.visit(dict(source=world, casa=None))
         self.assertTrue(window.area)
         self.assertIsNone(window.sheet)
         self.assertEqual((window.origin, window.problems), ([0, 0, 0], []))
         self.assertAlmostEqual(window.entities['B/light/abajur']['position'][0], lamp[0]+24)
-        self.assertEqual({name.partition('/')[0] for name in window.entities}, {'A', 'B', 'G', 'R1'})
+        self.assertIn('VA/npc/npc-001', window.entities)
+        self.assertIn('A/npc/mara', window.entities)
         self.assertIn('absent', self.session.view.package.index)
-        window.visit(dict(source='district.json', casa='B'))
-        self.assertEqual((window.houses[window.house], len(window.draft['buildings'])), ('B', 9))
-        self.assertEqual(window.visit(dict(source='district.json', casa=None)), 0)  # Pacote reaproveitado.
-        self.assertEqual(self.built.count('area'), 1)
+        window.visit(dict(source=world, casa='B'))
+        self.assertEqual(window.houses[window.house], 'B')
+        self.assertEqual(window.draft['buildings'], house.read_json(project.WORLD)['buildings'])
+        self.assertEqual(window.visit(dict(source=world, casa=None)), 0)  # Pacote reaproveitado.
+        window.visit(dict(source='plan.json'))
+        self.assertEqual((window.source, window.houses, window.origin), ('plan.json', ['A'], [0, 0, 0]))
+        self.assertIsNone(window.lots)
+        self.assertNotIn('buildings', window.draft)
         self.assertEqual([file.read_bytes() for file in files], before)
 
     def test_residents_of_the_area_stand_in_the_world_and_the_draft_keeps_the_local_place(self):
@@ -309,12 +363,13 @@ class SessionTests(Case):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        self.source_district = project.DISTRICT.read_bytes()
+        self.source_district = (SCENE.parent / 'tests' / 'district.json').read_bytes()
+        self.enterContext(mock.patch.object(project, 'world_path', return_value=None))
         self.path = self.root / 'district.json'
         self.path.write_bytes(self.source_district)
         plan = house.read_json(project.PLAN)
-        # Os modelos importados ficam na pasta do projeto; a cópia só precisa das peças da planta.
-        plan['studio'].update(imports={}, instances={}, devices={})
+        # A planta do pacote sintético não tem as remoções nem os modelos do projeto.
+        plan.pop('studio', None)
         self.root.joinpath('plan.json').write_text(json.dumps(plan))
         self.cases = self.root / 'ocorrencias'
         self.cases.mkdir()
@@ -357,6 +412,60 @@ class SessionTests(Case):
         window.visit(dict(source='district.json', casa=None))
         self.assertTrue(window.area)
         self.assertEqual(sorted(self.built), ['area', 'casa'])
+
+    def test_terrain_can_cancel_during_bake_and_save_the_next_stroke(self):
+        window = self.open(source='district.json', casa=None)
+        before = self.path.read_bytes()
+        world = dict(format=1, id='solo', enabled=True, material='grounds_earth', spawn=[0, -40],
+                     grid=dict(origin=[-128, -128], size=[256, 256], spacing=2, region=32),
+                     base=dict(kind='flat', height=0),
+                     layers=[dict(id='escultura', stage='sculpt', enabled=True, delta={})])
+        create = dict(op='create', world=world)
+        initial = window.loaded
+        self.gate.clear()
+        self.assertEqual(window.send('world-preview', dict(action=create)), '')
+        for _ in range(300):
+            self.assertEqual(window.send('world-poll'), '')
+            self.assertEqual(window.integer(), 0)
+            window.progress()
+            if window.share > 0:
+                break
+            time.sleep(.01)
+        self.assertGreater(window.share, 0)
+        self.assertEqual(window.terrain('world-cancel'), 2)
+        self.assertEqual(window.loaded, initial)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.gate.set()
+        self.assertEqual(window.terrain('world-preview', create), 1)
+        self.assertNotEqual(window.loaded, initial)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(window.terrain('world-apply'), 1)
+        saved = self.path.read_bytes()
+        self.assertEqual(json.loads(saved)['world'], world)
+        stroke = dict(op='stroke', layer='escultura', gesture=dict(
+            tool='raise', path=[[-64, -64]], radius=5, amount=2, strength=1, softness=.5))
+        with self.assertRaisesRegex(ValueError, 'camada'):
+            window.terrain('world-preview', dict(stroke, layer='inexistente'))
+        base = window.loaded
+        # A escultura fica em X=0, mas a sombra da elevação alcança X=1.
+        near = dict(stroke, gesture=dict(stroke['gesture'], path=[[-72, -96]], radius=3))
+        self.assertEqual(window.terrain('world-preview', near), 1)
+        self.assertEqual(window.terrain_report['regions'], [[0, 0], [1, 0]])
+        self.assertEqual(window.terrain('world-cancel'), 1)
+        self.assertEqual(window.terrain('world-preview', stroke), 1)
+        self.assertEqual(window.loaded, base)
+        self.assertEqual({tuple(cut['region']) for cut in window.regional['terrain']}, {(0, 0), (1, 0), (0, 1), (1, 1)})
+        self.assertEqual(window.terrain('world-cancel'), 1)
+        self.assertEqual(self.path.read_bytes(), saved)
+        self.assertEqual(window.terrain('world-preview', stroke), 1)
+        self.assertEqual(window.terrain('world-apply'), 1)
+        self.assertEqual(house.read_json(self.path)['world']['layers'][0]['delta']['32,32'], 2)
+        self.assertEqual(window.delta, b'')
+        self.assertEqual(window.request('undo'), '')
+        self.assertEqual(self.path.read_bytes(), saved)
+        self.assertEqual(window.request('redo'), '')
+        self.assertEqual(window.loaded, base)
+        self.assertEqual(house.read_json(self.path)['world']['layers'][0]['delta']['32,32'], 2)
 
     def test_giving_up_an_arrival_stops_its_bake(self):
         window = self.open()
@@ -452,7 +561,7 @@ class SessionTests(Case):
         self.built.clear()
         work = self.build / 'outra'
         work.mkdir()
-        session = editor.Session(work, house.read_json(self.build / 'casa.edit.json'))
+        session = editor.Session(work)
         self.addCleanup(session.__exit__)
         again = Window(session, dict(source='plan.json'))
         self.addCleanup(again.close)
@@ -550,14 +659,15 @@ class SessionTests(Case):
     def test_stretched_room_brings_its_furniture_and_saves_with_it(self):
         window = self.open()
         before, disk = {p['path']: list(p['pose']) for p in window.pieces}, self.path.read_bytes()
-        stretch = dict(op='stretch', id='B/wall/sala/west', line=-3.5)
+        west = next(row for row in window.sheet['rooms'] if row['id'] == 'B/room/sala')['rect'][0]
+        stretch = dict(op='stretch', id='B/wall/sala/west', line=west-.25)
         self.assertEqual(window.request('construct', stretch), '')
         room = next(row for row in window.sheet['rooms'] if row['id'] == 'B/room/sala')
-        self.assertEqual(room['rect'], [-3.5, -.73, 2.49, 6.05])
+        self.assertAlmostEqual(room['rect'][0], west-.25)
         carried = {p['path'] for p in window.pieces if p['pose'] != before[p['path']]}
         self.assertTrue(carried)
         # O segundo arraste parte de onde o primeiro deixou os móveis.
-        self.assertEqual(window.request('construct', dict(stretch, line=-3)), '')
+        self.assertEqual(window.request('construct', dict(stretch, line=west-.51)), '')
         for p in window.pieces:
             shift = -.51 if p['path'] in carried else 0
             self.assertAlmostEqual(p['pose'][0], before[p['path']][0]+shift, 5, p['path'])
@@ -619,7 +729,7 @@ class SessionTests(Case):
         prepared = occurrence.package_root() / 'area' / 'casa.vig'
         bake_area(self.path, [], prepared, None, primary=None)
         stored = json.loads(self.cases.joinpath('area.json').read_text())
-        stored['local']['revisao'] = studio.revision(editing.Document(self.path, neighborhood=True))
+        stored['local']['revisao'] = studio.package_revision(editing.Document(self.path, neighborhood=True))
         self.cases.joinpath('area.json').write_text(json.dumps(stored))
         self.session.packages.items = {self.session.packages.house.key: self.session.packages.house}
         self.built.clear()

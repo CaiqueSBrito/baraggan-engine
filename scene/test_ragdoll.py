@@ -20,9 +20,9 @@ BUILD = ENGINE / 'build'
 JOLT = BUILD / '_deps/jolt-build/libJolt.a'
 MESHOPT = BUILD / '_deps/meshoptimizer-build/libmeshoptimizer.a'
 # Fontes que a sonda usa. ragdoll.cpp e solids.cpp usam Jolt, então compilam com as flags de venn_rubble.
-SOURCES = ('venn/navigation.cpp', 'venn/exploration.cpp', 'venn/playable.cpp', 'venn/actors.cpp', 'venn/gesture.cpp',
-           'venn/motion.cpp', 'venn/ragdoll.cpp', 'venn/solids.cpp', 'scene/ragdoll_probe.cpp')
-RAGDOLL_SOURCES = ('venn/ragdoll.cpp', 'venn/solids.cpp')
+SOURCES = ('src/world/navigation.cpp', 'src/gameplay/exploration.cpp', 'src/gameplay/playable.cpp', 'src/actors/actors.cpp', 'src/animation/gesture.cpp',
+           'src/animation/motion.cpp', 'src/physics/ragdoll.cpp', 'src/physics/solids.cpp', 'tests/native/ragdoll_probe.cpp')
+RAGDOLL_SOURCES = ('src/physics/ragdoll.cpp', 'src/physics/solids.cpp')
 MODELS = ('mara', 'daren', 'lia', 'nilo')
 RECUSAS = {'repetido', 'nulo', 'modelo', 'junta_a_mais', 'parte_a_menos', 'sem_campo', 'poucas_juntas', 'criatura_pulada'}
 IMPULSO = {'ponto': [0, 0.35, 0.1], 'direcao': [0, 0, -1], 'forca': 60}
@@ -73,8 +73,8 @@ def compile_probe(folder, sources=SOURCES, physics=RAGDOLL_SOURCES, flags=()):
     if missing:
         raise unittest.SkipTest(f'fontes ainda não existem: {", ".join(missing)}')
     extra = [*map(str, flags), '-ffunction-sections', '-fdata-sections', '-w']
-    main = probes.template('CMakeFiles/vigilia-engine.dir/venn/main.cpp.o', env) + extra
-    rubble = probes.template('CMakeFiles/venn_rubble.dir/venn/rubble.cpp.o', env) + extra
+    main = probes.template('CMakeFiles/vigilia-engine.dir/src/app/main.cpp.o', env) + extra
+    rubble = probes.template('CMakeFiles/venn_rubble.dir/src/physics/rubble.cpp.o', env) + extra
     objects = probes.compile_all(folder, [(rubble if source in physics else main, source) for source in sources], env)
     probe = folder / 'probe'
     subprocess.run([main[0], '-pthread', '-Wl,--gc-sections', *map(str, flags), *map(str, objects), str(JOLT), str(MESHOPT),
@@ -83,11 +83,12 @@ def compile_probe(folder, sources=SOURCES, physics=RAGDOLL_SOURCES, flags=()):
     return probe
 
 
-def run_probe(probe, folder, request):
+def run_probe(probe, folder, request, *, package=None):
     """Roda a sonda com `request` gravado em JSON e devolve o relatório. Falha com o stderr se a sonda falhar."""
     pedido = folder / 'pedido.json'
     pedido.write_text(json.dumps(request, ensure_ascii=False), encoding='utf-8')
-    found = subprocess.run([str(probe), str(project.BUILD / 'elenco.vig'), str(pedido)], cwd=folder,
+    package = package if package is not None else project.BUILD / 'elenco.vig'
+    found = subprocess.run([str(probe), str(package), str(pedido)], cwd=folder,
                            capture_output=True, text=True)
     if found.returncode:
         raise AssertionError(f'sonda saiu com {found.returncode}: {found.stderr.strip()}')
@@ -105,6 +106,16 @@ class RagdollTests(unittest.TestCase):
         path = Path(folder.name)
         cls.report = run_probe(compile_probe(path), path, REQUEST)
         cls.by_name = {c['nome']: c for c in cls.report['casos']}
+
+    def test_queda_para_na_cota_da_via(self):
+        request = {'casos': [gente('corpo', 'via-terreno', 'parado', 0, [0, 0, 0])]}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            case, = run_probe(compile_probe(path), path, request, package=BUILD / 'livre/elenco.vig')['casos']
+        self.assertTrue(case.get('comecou'), case)
+        self.assertTrue(case['assentou'], case)
+        height = case['quadril'][1]
+        self.assertTrue(2 <= height < 2.6, f'quadril em {height}, esperado em [2, 2.6)')
 
     def test_relatorio_tem_um_caso_por_pedido(self):
         self.assertEqual([c['nome'] for c in self.report['casos']], [c['nome'] for c in CASES])

@@ -1,27 +1,33 @@
-"""Ruptura em um pacote com mais de uma casa jogável."""
+"""Ruptura em pacote com mais de uma casa e abertura de ocorrências salvas."""
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 import architecture
 import bake
+import district
 import editing
 import house
 import incident
 import neighborhood
 import occurrence
+import occurrence_editing
 import project
 import scans
+import studio
 import test_creature
 import test_demolition
+import test_legacy_fixture
 
 ROOT = Path(__file__).resolve().parent
 ENGINE = ROOT.parent
 
 
 def _probe_binary(root):
-    return test_creature.compile_probe(root / 'probe-build', test_demolition.PROBE_SOURCES, ('-iquote', ENGINE / 'venn'))
+    return test_creature.compile_probe(root / 'probe-build', test_demolition.PROBE_SOURCES, ('-iquote', ENGINE / 'src'))
 
 
 def _materials():
@@ -51,6 +57,10 @@ def _impact_in_plan(plan, point, pd=5, radius=.46):
                     cz - sz / 2 - 1e-6 <= z <= cz + sz / 2 + 1e-6):
                 return entity.id
     return None
+
+
+def setUpModule():
+    test_legacy_fixture.use()
 
 
 class _Impact:
@@ -116,7 +126,7 @@ class DistrictRuptureTest(unittest.TestCase):
         return _ProbeStructure(client, self.est)
 
     def test_primary_house_leads_the_package(self):
-        self.assertEqual(list(self.plans), ['B', 'A'])
+        self.assertEqual(list(self.plans)[:2], ['B', 'A'])
         self.assertNotEqual(self.layout, neighborhood.houses(self.doc, 'A')[1])
 
     def test_each_house_keeps_its_own_damage(self):
@@ -241,28 +251,167 @@ class CreatureBreachTest(unittest.TestCase):
         self.assertNotIn('inert', event)
         self.assertTrue(payload)
 
-    def test_launcher_uses_direct_engine_without_case_fd(self):
-        from unittest import mock
-        src = (ROOT / 'incident.py').read_text(encoding='utf-8')
-        self.assertNotIn('--case-fd', src)
-        self.assertNotIn('socketpair', src)
-        resolved = {
-            'id': 'vig-001',
-            'manifest': {'elenco': 'venn', 'criaturas': []},
-            'manifest_path': ROOT / 'occurrences' / 'vig-001.json',
-            'is_legacy': True,
-            'package': ROOT / 'nao-existe.vig',
-            'index': ROOT / 'nao-existe.edit.json',
-            'structure': self.root / 'ausente.estrutura',
-            'plan_path': project.PLAN,
-        }
-        with mock.patch.object(incident.occurrence, 'resolve', return_value=resolved), \
-                mock.patch.object(incident, 'require_species'), \
-                mock.patch.object(incident.bake, 'require_base'), \
-                mock.patch('sys.argv', ['incident.py']):
-            with self.assertRaises(SystemExit) as cm:
-                incident.main()
-        self.assertIn('ausente.estrutura', str(cm.exception))
+
+class LaunchTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = root = Path(temp.name).resolve()
+        (root / 'projeto.json').write_text(json.dumps(dict(nome='Prova', planta='plan.json', bairro='district.json')))
+        self.enterContext(mock.patch.dict(os.environ, UMBRA_PROJECT=str(root)))
+        project.SCENES.mkdir()
+        self.scene = project.SCENES / 'district.json'
+        self.scene.write_text(json.dumps(dict(format=district.FORMAT, buildings=[
+            dict(id='lote', position=[0, 0, 0], size=[18, 10, 18], classification='scenery')])))
+        library = root / 'luz'
+        library.touch()
+        self.enterContext(mock.patch.object(occurrence, 'LIBRARY', library))
+        manifest = occurrence_editing.template(())
+        manifest.update(id='prova', titulo='Prova', local=dict(bairro=self.scene.name, casa=None, revisao=''))
+        manifest['contrato'].update(contratante='A', cliente='B', endereco='C', pedido='Vá ao bairro.')
+        manifest['vestigios'] = [dict(id='marca', titulo='Marca', nota='Recente.', posicao=[0, 1, 2], alcance=1.6)]
+        manifest['abertura']['frente'] = [0, 0, 2]  # A aprovação do pacote não normaliza a autoria.
+        self.manifest = occurrence._manifest_path('prova')
+        self.manifest.parent.mkdir()
+        self.manifest.write_text(json.dumps(manifest))
+        project.BUILD.mkdir()
+        for name in incident.SHARED_PACKAGES:
+            (project.BUILD / name).write_bytes(b'pacote compartilhado')
+        self.bake = self.enterContext(mock.patch.object(neighborhood, 'build', side_effect=self.generate))
+        self.exec = self.enterContext(mock.patch.object(incident.os, 'execvpe'))
+        self.windows_exec = self.enterContext(mock.patch.object(incident.subprocess, 'call'))
+
+    def run_case(self, *arguments):
+        with mock.patch('sys.argv', ['incident.py', '--ocorrencia', 'prova', *map(str, arguments)]):
+            return incident.main()
+
+    @staticmethod
+    def generate(doc, impacts, package, library, *, primary):
+        _, layout = neighborhood.houses(doc, primary)
+        package.write_bytes(bake.MAGIC.ljust(bake.HEADER.size, b'\0'))
+        package.with_suffix('.edit.json').write_text(json.dumps(dict(layout=layout)))
+        for suffix in ('.studio', '.estrutura', '.report.json', '.sectors'):
+            package.with_suffix(suffix).write_bytes(suffix.encode())
+
+    def change_scene(self):
+        data = house.read_json(self.scene)
+        data['buildings'][0]['position'][0] += 1
+        self.scene.write_text(json.dumps(data))
+        return self.scene
+
+    def no_exec(self):
+        self.exec.assert_not_called()
+        self.windows_exec.assert_not_called()
+
+    def test_ready_package_is_reused_and_launcher_keeps_its_arguments(self):
+        self.run_case()
+        self.bake.reset_mock()
+        self.exec.reset_mock()
+        self.windows_exec.reset_mock()
+        resolved = occurrence.resolve('prova')
+        rescue = self.root / 'resgate'
+        fd, writer = os.pipe()
+        try:
+            self.run_case('--validation', '--weather', 'storm', '--dlss', 'quality', '--raios',
+                          '--sim-fps', 60, '--resgate', rescue, '--headless', '--live-fd', fd)
+        finally:
+            os.close(fd)
+            os.close(writer)
+        self.bake.assert_not_called()
+        command = [str(incident.BUILD / incident.ENGINE_EXE), '--packages', str(project.BUILD),
+                   '--ocorrencia', str(self.manifest), '--package', str(resolved['package']),
+                   '--weather', 'storm', '--dlss', 'quality', '--raios', '--validation', '--headless',
+                   '--resgate', str(rescue), '--sim-fps', '60', '--live-fd', str(fd)]
+        if incident.WINDOWS:
+            self.windows_exec.assert_called_once()
+            self.assertEqual(self.windows_exec.call_args.args, (command,))
+            env = self.windows_exec.call_args.kwargs['env']
+        else:
+            self.exec.assert_called_once()
+            executable, args, env = self.exec.call_args.args
+            self.assertEqual((executable, args), (command[0], command))
+        self.assertEqual(env['XDG_DATA_HOME'], str(rescue / 'dados'))
+        self.assertEqual(env['UMBRA_PROJECT'], str(self.root))
+
+    def test_prepares_missing_structure_incomplete_index_and_new_scene_revision(self):
+        original = house.read_json(self.manifest)
+        self.run_case()
+        resolved = occurrence.resolve('prova')
+        for damage in (lambda: resolved['structure'].unlink(),
+                       lambda: resolved['index'].write_text('{}'), self.change_scene):
+            with self.subTest(damage=damage):
+                self.bake.reset_mock()
+                damage()
+                self.run_case()
+                self.bake.assert_called_once()
+                self.assertTrue(resolved['structure'].is_file())
+                self.assertTrue(resolved['package'].with_suffix('.sectors').is_file())
+                latest = house.read_json(self.manifest)
+                self.assertEqual(latest['local']['revisao'],
+                                 studio.package_revision(editing.Document(self.scene, neighborhood=True)))
+                original['local']['revisao'] = latest['local']['revisao']
+                self.assertEqual(latest, original)
+
+    def test_bake_failure_does_not_open_or_mark_ready(self):
+        self.bake.side_effect = ValueError('Falhou a geração da estrutura.')
+        with self.assertRaisesRegex(SystemExit, 'Falhou a geração da estrutura'):
+            self.run_case()
+        self.no_exec()
+        self.assertEqual(house.read_json(self.manifest)['local']['revisao'], '')
+
+    def test_edits_during_bake_are_not_overwritten_and_never_open(self):
+        original = house.read_json(self.manifest)
+
+        def edit_manifest():
+            authored = house.read_json(self.manifest)
+            authored['contrato']['pedido'] = 'Autoria concorrente'
+            occurrence_editing.Desk(self.root).update('prova', authored,
+                                                       occurrence_editing.token(occurrence.load('prova')))
+            return self.manifest
+
+        for edit, cause in ((edit_manifest, 'ocorrência mudou'), (self.change_scene, 'cena mudou')):
+            with self.subTest(cause=cause):
+                persisted = {}
+
+                def build_then_edit(*args, **kwargs):
+                    self.generate(*args, **kwargs)
+                    path = edit()
+                    persisted[path] = path.read_bytes()
+
+                self.bake.side_effect = build_then_edit
+                with self.assertRaisesRegex(SystemExit, cause):
+                    self.run_case()
+                self.no_exec()
+                for path, data in persisted.items():
+                    self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(house.read_json(self.manifest)['local']['revisao'], '')
+                self.assertFalse(occurrence.resolve('prova')['package'].exists())
+                self.manifest.write_text(json.dumps(original))
+
+    def test_prepared_only_does_not_rebuild_if_authoring_or_package_changed(self):
+        report = self.root / 'jogar.json'
+        result = occurrence.resolve('prova')
+
+        def change_title():
+            data = house.read_json(self.manifest)
+            data['titulo'] = 'Título salvo depois da verificação'
+            self.manifest.write_text(json.dumps(data))
+
+        for damage, cause in ((change_title, 'ocorrência ou a cena mudou'),
+                              (lambda: result['structure'].write_bytes(b'outro pacote'), 'pacote mudou'),
+                              (self.change_scene, 'cena mudou'),
+                              (lambda: (project.BUILD / 'audio.pack').unlink(), 'audio.pack')):
+            with self.subTest(cause=cause):
+                authored = occurrence_editing.token(occurrence.load('prova'))
+                self.run_case('--prepare-only', report, '--expected-token', authored)
+                self.no_exec()
+                self.assertEqual(house.read_json(report)['phase'], 'ready')
+                self.bake.reset_mock()
+                damage()
+                with self.assertRaisesRegex(SystemExit, cause):
+                    self.run_case('--prepared-only', report)
+                self.no_exec()
+                self.bake.assert_not_called()
 
 
 if __name__ == '__main__':

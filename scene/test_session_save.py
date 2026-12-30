@@ -1,4 +1,4 @@
-"""Partida salva sem ocorrência (venn/session.cpp), na sala sintética de `targets_probe.cpp`, sem GPU.
+"""Partida salva sem ocorrência (src/gameplay/session.cpp), na sala sintética de `targets_probe.cpp`, sem GPU.
 
 Cada `play` é uma execução do jogo: salvar numa e carregar noutra é fechar e abrir. A energia, a hora, o período e o céu são
 de main.cpp e só se conferem no jogo; aqui um lugar falso faz as vezes dele. Rodar: `python3 -m unittest test_session_save`.
@@ -52,12 +52,27 @@ class SessionSave(Bench):
         self.assertEqual(answer, f'Sessão salva recusada: {cause}. {SAVED}')
         self.assertEqual(after, before)
 
+    def test_distant_position_requires_terrain_and_survives_reopening(self):
+        feet = [12000.125, 0, -13000.375]
+        moved, saved = self.play(('mover', ['jogador', feet]), ('salvar', str(self.file)), grade_extensa=True)
+        self.assertEqual((moved, saved), ('', ''))
+        self.assertEqual(self.document()['exploracao']['posicao_xz'], [feet[0], feet[2]])
+        loaded, at = self.play(('carregar', str(self.file)), ('lugar', 'jogador'), grade_extensa=True)
+        self.assertEqual(loaded, '')
+        self.near(at, feet)
+        self.refused('o arquivo está incompleto ou foi alterado')
+
+    def test_occupied_destination_preserves_player_and_camera(self):
+        before, refusal, after = self.play(('partida', 0), ('mover', ['jogador', [-3, 0, 1]]), ('partida', 0))
+        self.assertIn('não há espaço', refusal)
+        self.assertEqual(after, before)
+
     def test_everything_comes_back_after_closing(self):
         cena = scenario()
         act = [('mover', ['jogador', [-1, 0, .5]]), ('quadros', 1), ('abrir', 0), ('olhar', [-.11, 1.2, .5]), ('usar', 0),
                ('olhar', [-3, .5, 1]), ('pedir', False), ('quadros', 300)]
         saved = self.play(*act, ('salvar', str(self.file)), ('partida', 0), cena=cena)
-        self.assertEqual(saved[1:4], ['[E] Acionar', True, ''])
+        self.assertEqual(saved[1:4], ['[E] Interruptor de luz', True, ''])
         look = [('luzes', 0), ('folha', 0), ('dica', 0), ('mira', 0), ('lugar', BOX), ('desenhos', 0), ('avisos', 0)]
         empty, partida, *now = self.play(('carregar', str(self.file)), ('partida', 0), *look, cena=cena)
         self.assertEqual(empty, '')
@@ -104,7 +119,10 @@ class SessionSave(Bench):
             with self.subTest(name):
                 self.file.write_bytes(data)
                 self.refused(broken)
-        self.file.write_text(json.dumps(document | {'versao': 2}), encoding='utf-8')
+        self.assertEqual(document['versao'], 2)
+        self.file.write_text(json.dumps(document | {'versao': 1}), encoding='utf-8')
+        self.assertEqual(self.play(('carregar', str(self.file)))[0], '')
+        self.file.write_text(json.dumps(document | {'versao': 3}), encoding='utf-8')
         self.refused('a versão do arquivo não serve para esta versão do jogo')
         self.file.write_text(json.dumps(document | {'mundo': {'lugar': {}}}), encoding='utf-8')
         self.refused('falta a hora')

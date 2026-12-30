@@ -5,6 +5,7 @@ esvaziados por `null` (exceto seções fixas como `instances`) e limpando valore
 """
 from contextlib import contextmanager
 from copy import deepcopy
+import json
 from pathlib import Path
 
 import acoustics
@@ -15,6 +16,7 @@ import district
 import editing
 import furniture
 import guide
+import house
 import life
 import library_blueprints
 import player_actions
@@ -26,12 +28,18 @@ import stretch
 import works
 from structure import Invalid, vector
 import studio
+import terrain
+import terrain_grid
+import terrain_heightmap
+import terrain_ops
+from terrain_ops import WORLD_SPECS
 
-SECTIONS = ('district', 'construction', 'content', 'studio', 'blueprint', 'scene')
+SECTIONS = ('district', 'construction', 'content', 'studio', 'blueprint', 'scene', 'world')
 DISTRICT_SPECS = {
     'create':    dict(required=('position', 'size'), optional=('kind',)),
     'street':    dict(required=('path',), optional=('kind', 'width')),
     'house':     dict(required=('position',), optional=()),
+    'block':     dict(required=('prefix', 'position', 'spacing', 'columns', 'rows', 'seed', 'width'), optional=('template',)),
     'place':     dict(required=('id', 'position'), optional=('size',)),
     'fields':    dict(required=('id', 'fields'), optional=()),
     'path':      dict(required=('id', 'path'), optional=()),
@@ -73,7 +81,7 @@ CONTENT_OPS = tuple(CONTENT_SPECS)
 STUDIO_SECTIONS = (
     'finishes', 'ambients', 'exterior', 'acoustics', 'motion', 'treatments',
     'npcs', 'lights', 'sounds', 'objects', 'instances', 'devices',
-    'players', 'life', 'rules', 'properties', 'items', 'actions', 'creatures', 'start',
+    'players', 'life', 'rules', 'properties', 'items', 'actions', 'creatures', 'start', 'spatial',
 )
 
 
@@ -96,7 +104,7 @@ STUDIO_TRIMMERS = {
 }
 SHOW_SECTIONS = (
     'district', *STUDIO_SECTIONS, 'imports', 'prefabs', 'removed', 'graphs', 'bindings', 'origins',
-    'studio', 'blueprint', 'construction', 'scene',
+    'studio', 'blueprint', 'construction', 'scene', 'world',
 )
 FIX = 'Corrija o campo indicado e gere outra prévia'
 
@@ -113,7 +121,11 @@ def _section(name, field):
         yield
     except Invalid as error:
         detail = error.detail
-        raise Invalid(name, field, f"{detail['entity']}.{detail['field']}: {detail['cause']}", detail['fix']) from error
+        wrapped = Invalid(name, field, f"{detail['entity']}.{detail['field']}: {detail['cause']}",
+                          detail['fix'], code=detail['code'])
+        wrapped.detail['target'] = dict(entity=detail['entity'], field=detail['field'])
+        wrapped.detail['path'] = name + ('' if field.startswith('[') else '.') + field + '.' + detail['field']
+        raise wrapped from error
     except ValueError as error:
         raise _refused(name, field, error) from error
 
@@ -122,7 +134,8 @@ def _input(path):
     try:
         return blueprint._input(path)
     except (OSError, ValueError) as error:
-        raise Invalid('change', 'arquivo', str(error), 'Informe um JSON válido com --changes ou --proposal') from error
+        raise Invalid('change', 'arquivo', str(error), 'Informe um JSON válido com --changes ou --proposal',
+                      code='file_error' if isinstance(error, OSError) else 'invalid_json') from error
 
 
 def _document(args):
@@ -132,8 +145,11 @@ def _document(args):
         if args.district is not None:
             return editing.Document(Path(args.district), neighborhood=True)
         return editing.Document(*project.main_place())
+    except Invalid:
+        raise
     except (OSError, ValueError) as error:
-        raise Invalid('change', 'source', str(error), 'Informe um arquivo válido em --plan ou --district') from error
+        raise Invalid('change', 'source', str(error), 'Informe um arquivo válido em --plan ou --district',
+                      code='file_error' if isinstance(error, OSError) else 'invalid_source') from error
 
 
 def _sections(value):
@@ -176,7 +192,7 @@ def _district(doc, section, data):
             if op == 'exterior':
                 raise Invalid('exterior', 'op', 'operação exterior já é coberta por studio.exterior',
                               'Use a seção studio.exterior')
-            if op not in DISTRICT_SPECS:
+            if not isinstance(op, str) or op not in DISTRICT_SPECS:
                 raise ValueError(f'operação de bairro inválida: use {", ".join(DISTRICT_OPS)}')
             spec = DISTRICT_SPECS[op]
             allowed = {'op', *spec['required'], *spec['optional']}
@@ -185,7 +201,8 @@ def _district(doc, section, data):
                 raise ValueError(f'{op}: campos desconhecidos: {", ".join(extra)}')
             for req in spec['required']:
                 if req not in raw:
-                    raise ValueError(f'{op}: campo obrigatório ausente: {req}')
+                    raise Invalid(raw.get('id', op), req, 'campo obrigatório ausente',
+                                  f'Informe {req}', code='missing_field')
             if 'id' in raw and (not isinstance(raw['id'], str) or not raw['id']):
                 raise Invalid(str(raw['id']), 'id', 'lote inválido', 'Informe o ID do lote em texto')
             if op == 'fields' and not isinstance(raw['fields'], dict):
@@ -240,7 +257,8 @@ def _content(doc, data, items):
     created = []
     for index, item in enumerate(items):
         with _section('content', f'[{index}]'):
-            if not isinstance(item, dict) or item.get('op') not in CONTENT_SPECS:
+            op = item.get('op') if isinstance(item, dict) else None
+            if not isinstance(op, str) or op not in CONTENT_SPECS:
                 raise ValueError(f'operação de conteúdo inválida: use {", ".join(CONTENT_OPS)}')
             options = dict(item)
             command = options.pop('op')
@@ -251,7 +269,8 @@ def _content(doc, data, items):
                 raise ValueError(f'{command}: campos desconhecidos: {", ".join(extra)}')
             for req in spec['required']:
                 if req not in options:
-                    raise ValueError(f'{command}: campo obrigatório ausente: {req}')
+                    raise Invalid(options.get('entity', options.get('house', command)), req,
+                                  'campo obrigatório ausente', f'Informe {req}', code='missing_field')
             for field in spec.get('texts', ()):
                 if not isinstance(options[field], str) or not options[field]:
                     raise Invalid(str(options[field]), field, f'{command}: {field} deve ser um texto não vazio',
@@ -374,6 +393,7 @@ def _operations(sections):
         studio=sorted((sections.get('studio') or {}).keys()),
         blueprint=sorted(f'{key}:{name}' for key in ('graphs', 'bindings') for name in blueprint_section.get(key, {})),
         scene=[item.get('id') for item in (sections.get('scene') or [])],
+        **({'world': [sections['world']['op']]} if 'world' in sections else {}),
     )
 
 
@@ -381,7 +401,8 @@ def _preview(doc, value, revision):
     sections = _sections(value)
     token = studio.revision(doc)
     if revision not in (None, token):
-        raise Invalid('studio', 'revision', 'revisão mudou', 'Consulte novamente antes de gerar outra prévia')
+        raise Invalid('studio', 'revision', 'revisão mudou', 'Consulte novamente antes de gerar outra prévia',
+                      code='stale_revision')
     data = deepcopy(studio.contents(doc.data))
     if sections.get('district') is not None:
         lots, district_created, data = _district(doc, sections['district'], data)
@@ -414,7 +435,8 @@ def _preview(doc, value, revision):
              else item for item in scene]
     scene += [dict(id=key, after=dict(position=position)) for key, position in moved.items() if key not in asked]
     try:
-        report = doc.preview(scene, studio=data, token=token, layout=preview_layout, buildings=lots)
+        report = doc.preview(scene, studio=data, token=token, layout=preview_layout, buildings=lots,
+                         world_change={'operation': sections['world']} if 'world' in sections else None)
     except Invalid:
         raise
     except ValueError as error:
@@ -469,6 +491,7 @@ def _motion_catalog():
 
 
 def _studio_catalog():
+    import bar_cmd_space
     clips = sorted(acoustics.clips())
     materials = list(acoustics.MATERIALS)
     defaults = studio._player_defaults()
@@ -498,14 +521,20 @@ def _studio_catalog():
                 ),
             ),
             lights=light_fields,
-            exterior=_fields_from_table(studio._EXTERIOR_FIELDS),
+            exterior=_fields_from_table(studio._EXTERIOR_FIELDS, units=dict(haze_start='m', hour='h'),
+                                        types=dict(haze_color='vec3', dusk='vec3', precipitation='string'),
+                                        enums=dict(precipitation=studio.PRECIPITATION)),
             distances=_fields_from_table(studio._DISTANCE_FIELDS, units=dict(facade='m', detail='px')),
         ),
         ambients=dict(
             trimmed_defaults=True,
             fields=_fields_from_range(studio.AMBIENT_RANGE),
         ),
-        exterior=_fields_from_range(studio.EXTERIOR_RANGE, units=dict(view='m', detail='x', budget='MiB')),
+        exterior=_fields_from_range(studio.EXTERIOR_RANGE, units=dict(view='m', detail='x', budget='MiB', echo='x', small='m')) |
+                 dict(atmosphere=_fields_from_table(studio._EXTERIOR_FIELDS, units=dict(haze_start='m', hour='h'),
+                                                    types=dict(haze_color='vec3', dusk='vec3',
+                                                               precipitation='string'),
+                                                    enums=dict(precipitation=studio.PRECIPITATION))),
         acoustics=dict(values=materials),
         motion=_motion_catalog(),
         npcs=dict(
@@ -546,7 +575,7 @@ def _studio_catalog():
                 clip=dict(values=clips, default=acoustics.DEFAULT_CLIP),
                 **_fields_from_table(
                     studio._SOUND_FIELDS,
-                    units=dict(position='m', range='m'),
+                    units=dict(position='m', range='m', pause='s'),
                     types=dict(position='vec3'),
                 ),
             ),
@@ -622,6 +651,23 @@ def _studio_catalog():
             fields=dict(
                 position=dict(type='vec3', unit='m'),
                 yaw=dict(type='number', unit='deg'),
+            ),
+        ),
+        spatial=dict(
+            fields=dict(
+                regions=dict(type='rect', axes='xmin,zmin,xmax,zmax', unit='m'),
+                tags=dict(type='list'),
+                hidden=dict(type='bool'),
+                constraints=dict(
+                    required=['rect'],
+                    fields=dict(
+                        rect=dict(type='rect', axes='xmin,zmin,xmax,zmax', unit='m'),
+                        slope_max=dict(min=0, max=bar_cmd_space.SLOPE_MAX, unit='deg'),
+                        clearance=dict(min=0, unit='m'),
+                        forbidden=dict(type='bool'),
+                    ),
+                ),
+                protected=dict(type='bool'),
             ),
         ),
         players=dict(
@@ -708,6 +754,8 @@ def _district_catalog():
             scenery_fields[name] = dict(type='bool')
         elif name == 'angle':
             scenery_fields[name] = dict(type='number', unit='deg')
+        elif name == 'canopy':
+            scenery_fields[name] = dict(min=scenery.CANOPY[0], max=scenery.CANOPY[1], default=1)
         else:
             scenery_fields[name] = {}
     return dict(
@@ -737,11 +785,8 @@ def _district_catalog():
     )
 
 
-def _catalog():
-    wcat = works.catalog()
-    scat = authoring._catalog()
-    editable = scat['editable']['asset']
-    content_ops = {
+def _content_operations():
+    return {
         op: dict(
             required=list(spec['required']),
             optional=list(spec['optional']),
@@ -750,33 +795,131 @@ def _catalog():
         )
         for op, spec in CONTENT_SPECS.items()
     }
+
+
+_UNITS = dict(length='m', angle='deg', speed='m/s', impulse='N·s', memory='MiB', deviation='px', time='h')
+
+
+def biome_preset():
+    """Predefinição de bioma do projeto ativo, ou None quando ausente; é só sugestão para biome-set."""
+    root = project.ROOT.resolve()
+    path = (root / 'superficies' / 'bioma.json').resolve()
+    if not path.is_relative_to(root):
+        raise Invalid('world', 'preset', 'caminho fora do projeto', 'Use superficies/bioma.json sob a raiz do projeto')
+    if not path.is_file():
+        return None
+    return house.read_json(path)
+
+
+def _catalog_section(section):
+    if section == 'district':
+        return _district_catalog()
+    if section == 'construction':
+        table = works.catalog()
+        return {k: table[k] for k in ('unit', 'operations', 'cores', 'openings', 'axes', 'constraints')}
+    if section == 'content':
+        return dict(operations=_content_operations(), device_kinds=list(studio.DEVICE_KINDS),
+                    categories=['npc', *studio.DEVICE_KINDS], clips=sorted(acoustics.clips()),
+                    default_clip=acoustics.DEFAULT_CLIP)
+    if section == 'studio':
+        return dict(
+            accepted=list(STUDIO_SECTIONS),
+            patch='JSON Merge Patch (RFC 7386: null remove), com poda de objetos esvaziados por null (exceto seções fixas como instances) e limpeza de valores padrão',
+            sections=_studio_catalog(),
+        )
+    if section == 'blueprint':
+        return dict(maps=['graphs', 'bindings'], nodes=sorted(blueprint.catalog()),
+                    library=[entry['id'] for entry in library_blueprints.all_ready()],
+                    sets={entry['id']: entry['prontos'] for entry in library_blueprints.sets()})
+    if section == 'world':
+        import pcg_schema  # Local: o catálogo do PCG carrega só quando o terminal o pede.
+        return dict(operations=WORLD_SPECS, units=_UNITS,
+                    tools=['raise', 'lower', 'smooth', 'level', 'ramp', 'noise', 'erosion', 'paint', 'mask-paint'],
+                    formats=['f32le', 'u16le'], orientations=['+z', '-z'], preset=biome_preset(),
+                    pcg_catalog=pcg_schema.CATALOG, pcg_format=pcg_schema.FORMAT)
+    editable = list(house.TRANSFORM)
+    return dict(editable=editable, components={k: authoring.COMPONENTS[k] for k in editable})
+
+
+def _operation_catalog(section, op):
+    if section == 'construction':
+        fields = works.OPERATIONS.get(op)
+        spec = None if fields is None else dict(required=list(fields), optional=[])
+    else:
+        specs = DISTRICT_SPECS if section == 'district' else CONTENT_SPECS
+        row = specs.get(op)
+        spec = None if row is None else {key: row[key] for key in ('required', 'optional', 'house', 'target') if key in row}
+    if spec is None:
+        raise Invalid(section, 'op', f'operação desconhecida: {op}', f'Consulte change catalog --section {section}',
+                      code='unknown_operation')
+    required, optional = spec['required'], spec['optional']
+    target = 'A/room/sala/asset/sofa'
+    wall = 'A/wall/cozinha/south'
+    values = dict(
+        house='A', id=target, entity=target, owner=target, name='Exemplo', position=[1, 0, 2],
+        size=[6, 3, 6], path=[[200, -60], [226, -45], [245, -45]], width=8,
+        yaw=0, offset=[0.5, 0, 0], floor=0, rect=[20, 20, 24, 24], a=[1, 1], b=[3, 1],
+        core='wood', floorCore='wood', ceilingCore='wood', flooring='parquet', ceiling='limewash',
+        bearing=False, thickness=0.12, height=2.6, line=3, opening='door', center=2,
+        reverse=False, clearance=0.24, auto=True, value=1, kind='tv', category='tv',
+        model='ID_DO_MODELO', clip=acoustics.DEFAULT_CLIP, source='/caminho/modelo.glb', selection=[target],
+        library='vestigio', refs={}, values={}, fields=dict(name='Rua Exemplo'),
+        lines=dict(categories=[dict(name='Geral', lines=[dict(text='Olá.')])]),
+    )
+    lengths = {'position', 'size', 'path', 'width', 'offset', 'rect', 'a', 'b',
+               'thickness', 'height', 'line', 'center', 'clearance'}
+    if section == 'district':
+        values.update(id='R1' if op in ('fields', 'path') else 'B', position=[200, -60],
+                      kind='residencial' if op == 'street' else 'casa')
+    elif section == 'construction':
+        values.update(id='A/room/sala' if op == 'slab' else wall)
+        if op == 'pillar':
+            values['b'] = values['a']
+        elif op == 'opening':
+            values['width'] = 1.2
+    elif op == 'import':
+        values['category'] = 'movel'
+    elif op == 'rule':
+        values['id'] = values['entity'] = 'A/regra/exemplo'
+    elif op == 'blueprint_set':
+        values['library'] = 'investigacao-basica'
+    elif op == 'dialogue':
+        values['entity'] = 'A/npc/exemplo'
+    elif op == 'property':
+        values['name'] = 'pagador'
+    types = {str: 'string', list: 'array', dict: 'object', int: 'integer', float: 'number', bool: 'boolean'}
+    fields = {}
+    for field in (*required, *optional):
+        kind = types[type(values[field])]
+        if kind == 'integer' and (field in lengths or field in ('yaw', 'value')):
+            kind = 'number'
+        fields[field] = dict(type=kind, required=field in required)
+        if name := {'position': 'XYZ' if section == 'content' else 'XZ',
+                    'size': 'XYZ', 'a': 'XZ', 'b': 'XZ', 'offset': 'XYZ', 'path': 'XZ por ponto'}.get(field):
+            fields[field]['axes'] = name
+        if field in lengths or field == 'yaw':
+            fields[field]['unit'] = 'deg' if field == 'yaw' else 'm'
+    example = dict(op=op, **{field: values[field] for field in required})
+    if spec.get('target'):
+        example['id'] = values['id']
+    if op == 'rule':
+        example['auto'] = True
+    if section == 'content':
+        changes = {section: [example]}
+    else:
+        changes = {section: dict(actions=[example])}
+        if section == 'construction':
+            changes[section]['house'] = 'A'
+    return dict(ok=True, section=section, op=op, fields=fields, example=changes,
+                **({'target': ['id', 'entity']} if spec.get('target') else {}))
+
+
+def _catalog():
     return dict(
         ok=True,
         order=list(SECTIONS),
-        units=dict(length='m', angle='deg', speed='m/s', impulse='N·s', memory='MiB', deviation='px', time='h'),
-        sections=dict(
-            district=_district_catalog(),
-            construction={k: wcat[k] for k in ('unit', 'operations', 'cores', 'openings', 'axes', 'constraints')},
-            content=dict(
-                operations=content_ops,
-                device_kinds=list(studio.DEVICE_KINDS),
-                categories=['npc', *studio.DEVICE_KINDS],
-                clips=sorted(acoustics.clips()),
-                default_clip=acoustics.DEFAULT_CLIP,
-            ),
-            studio=dict(
-                accepted=list(STUDIO_SECTIONS),
-                patch='JSON Merge Patch (RFC 7386: null remove), com poda de objetos esvaziados por null (exceto seções fixas como instances) e limpeza de valores padrão',
-                sections=_studio_catalog(),
-            ),
-            blueprint=dict(maps=['graphs', 'bindings'], nodes=sorted(blueprint.catalog()),
-                           library=[entry['id'] for entry in library_blueprints.all_ready()],
-                           sets={entry['id']: entry['prontos'] for entry in library_blueprints.sets()}),
-            scene=dict(
-                editable=editable,
-                components={k: scat['components'][k] for k in editable},
-            ),
-        ),
+        units=_UNITS,
+        sections={section: _catalog_section(section) for section in SECTIONS},
     )
 
 
@@ -786,6 +929,21 @@ def _show(doc, section, entity=None):
                       f'Use uma das seções aceitas: {", ".join(SHOW_SECTIONS)}')
     token = studio.revision(doc)
     data = studio.contents(doc.data)
+    if section == 'world':
+        if not doc.neighborhood:
+            raise Invalid('world', 'source', 'planta isolada não tem mundo',
+                          'Use --district com um arquivo de bairro')
+        if entity is not None:
+            raise Invalid(entity, 'world', 'mundo não tem entidades por ID',
+                          'Consulte change show --section world sem --entity')
+        response = dict(ok=True, section='world', revision=token, source=str(doc.path), data=doc.data.get('world'))
+        if doc.world is not None:
+            import neighborhood
+            d = studio.contents(doc.data)
+            response['atlas'] = (neighborhood.terrain_budget(doc, d, doc.world)
+                                 if 'surface' in doc.world or 'pcg' in doc.world
+                                 else neighborhood.terrain_capacity(doc, d))
+        return response
     if section == 'district':
         if not doc.neighborhood:
             raise Invalid('district', 'source', 'planta isolada não tem lotes nem ruas',
@@ -863,11 +1021,49 @@ def _receipt(report):
         affected.add('district')
     if 'construction' in report:
         affected.add(report['construction']['house'])
+    if 'world_change' in report:
+        affected.add('world')
     return dict(ok=True, affected=sorted(affected))
 
 
 def _preview_command(args):
-    return _preview(_document(args), _input(args.changes), args.revision)
+    if args.summary and args.output is None:
+        raise Invalid('change', 'output', 'destino da proposta ausente', 'Informe --output ARQUIVO com --summary',
+                      code='missing_field')
+    doc = _document(args)
+    report = _preview(doc, _input(args.changes), args.revision)
+    if args.output is None:
+        return report
+    try:
+        text = json.dumps(report, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n'
+        with args.output.open('x', encoding='utf-8') as handle:
+            handle.write(text)
+    except FileExistsError as error:
+        raise Invalid('change', 'output', f'o arquivo já existe: {args.output}', 'Escolha um arquivo novo',
+                      code='output_exists') from error
+    except OSError as error:
+        raise Invalid('change', 'output', str(error), 'Confira a pasta e a permissão de escrita',
+                      code='file_error') from error
+    output = dict(ok=True, proposal=str(args.output.resolve()))
+    if args.summary:
+        before = doc.data.get('studio', {}).get('imports', {})
+        warnings = [dict(entity=name, message=message)
+                    for name, item in report['data'].get('imports', {}).items() if item != before.get(name)
+                    for message in item.get('warnings', ())]
+        world = report.get('world_summary')
+        if world is not None:
+            warnings += [dict(entity='world', message=message) for message in world.get('warnings', ())]
+        affected = set(_receipt(report)['affected'])
+        if 'buildings' in report:
+            old = {row['id']: row for row in doc.data['buildings']}
+            new = {row['id']: row for row in report['buildings']}
+            affected.update(ident for ident in old.keys() | new.keys() if old.get(ident) != new.get(ident))
+        output.update(revision=report['revision'], affected=sorted(affected),
+                      created=sorted({ident for item in report['created'] for ident in item['created']}),
+                      warnings=warnings)
+        if world is not None:
+            output['world_summary'] = world
+    return output
 
 
 def _apply_command(args):
@@ -878,8 +1074,20 @@ def _history_command(args):
     return _receipt(_document(args).publish(args.history))
 
 
-def _catalog_command(_args):
-    return _catalog()
+def _catalog_command(args):
+    section, op = args.section, args.op
+    if op is None:
+        return (_catalog() if section is None else
+                dict(ok=True, section=section, units=_UNITS, data=_catalog_section(section)))
+    if section == 'world':
+        if op not in WORLD_SPECS:
+            raise Invalid('world', 'op', f'operação desconhecida: {op}', 'Use ' + ', '.join(WORLD_SPECS),
+                          code='unknown_operation')
+        return dict(ok=True, section=section, op=op, fields=WORLD_SPECS[op])
+    if section not in ('district', 'content', 'construction'):
+        raise Invalid('change', 'section', '--op requer uma seção com operações',
+                      'Escolha --section district, content, construction ou world', code='invalid_arguments')
+    return _operation_catalog(section, op)
 
 
 def _show_command(args):
@@ -890,9 +1098,67 @@ def _guard(function):
     def handler(args):
         try:
             return function(args)
-        except Invalid as error:
+        except (OSError, ValueError) as error:
+            if not isinstance(error, Invalid):
+                error = (Invalid('change', 'file', str(error), 'Confira o caminho e a permissão de acesso', code='file_error')
+                         if isinstance(error, OSError) else _refused('change', args.operation, error))
             return dict(ok=False, error=str(error), detail=error.detail)
     return handler
+
+
+def _terrain_world(args):
+    doc = _document(args)
+    if not doc.neighborhood:
+        raise Invalid('world', 'source', 'planta isolada não tem mundo', 'Use --district com um arquivo de bairro')
+    world = doc.data.get('world')
+    if world is None:
+        raise Invalid('world', 'world', 'world ausente', 'Informe um bairro com a seção world')
+    return doc, world
+
+
+def _terrain_new(args):
+    return dict(ok=True, source=str(district.start_empty(args.name)))
+
+
+def _terrain_estimate(args):
+    return dict(ok=True, estimate=terrain_grid.estimate(_input(args.grid)))
+
+
+def _terrain_sample(args):
+    doc, world = _terrain_world(args)
+    hit = terrain_ops.sample(world, *args.xz)
+    if hit is None:
+        raise Invalid('world', 'xz', 'ponto fora da grade', 'Consulte terrain-estimate para ver os limites da grade')
+    return dict(ok=True, surface=hit._asdict(), revision=studio.revision(doc))
+
+
+def _terrain_export(args):
+    _, world = _terrain_world(args)
+    return export_terrain(world, _input(args.spec), args.output, args.confirm_loss)
+
+
+def export_terrain(world, spec, output, confirm_loss):
+    # Grava o relevo em `output` (novo) e o spec ao lado; compartilhado pelo terminal e pela sessão do editor.
+    step = terrain_heightmap.precision(spec)
+    if step > 0 and not confirm_loss:
+        raise Invalid('terrain', 'spec', f'a exportação perde precisão: passo de {step:g} m',
+                      'Use --confirm-loss para aceitar a perda')
+    raw = terrain_heightmap.encode(terrain.compose(world), spec)
+    meta = Path(f'{output}.json')
+    created = []
+    try:
+        with open(output, 'xb') as stream:
+            created.append(Path(output))
+            stream.write(raw)
+        with open(meta, 'x', encoding='utf-8') as stream:
+            created.append(meta)
+            json.dump(spec, stream, ensure_ascii=False, indent=2)
+    except OSError as error:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise Invalid('change', 'output', str(error), 'Escolha um destino novo ou confira a pasta e a permissão de escrita',
+                      code='file_error') from error
+    return dict(ok=True, output=str(output), spec=spec, precision=step)
 
 
 def _scope(parser):
@@ -916,6 +1182,8 @@ def register(commands):
     )
     preview.add_argument('--changes', required=True, help='Arquivo JSON ou - para stdin')
     preview.add_argument('--revision', help='Revisão consultada; recusa se a cena mudou')
+    preview.add_argument('--output', type=Path, help='Gravar a proposta em um novo arquivo, em vez de imprimir')
+    preview.add_argument('--summary', action='store_true', help='Retornar revisão, IDs afetados e avisos; exige --output')
     _scope(preview)
     preview.set_defaults(handler=_guard(_preview_command))
     apply = operations.add_parser('apply', help='Gravar uma prévia com a revisão consultada', allow_abbrev=False)
@@ -929,6 +1197,8 @@ def register(commands):
         history.set_defaults(handler=_guard(_history_command), history=name)
     catalog = operations.add_parser('catalog', help='Listar operações, campos, limites e unidades',
                                     allow_abbrev=False)
+    catalog.add_argument('--section', choices=SECTIONS, help='Mostrar somente uma seção')
+    catalog.add_argument('--op', help='Mostrar somente uma operação da seção')
     catalog.set_defaults(handler=_guard(_catalog_command))
     show = operations.add_parser('show', help='Consultar conteúdo atual de uma seção e a revisão',
                                  allow_abbrev=False)
@@ -936,3 +1206,23 @@ def register(commands):
     show.add_argument('--entity', default=None, help='ID opcional da entidade dentro da seção')
     _scope(show)
     show.set_defaults(handler=_guard(_show_command))
+    empty = operations.add_parser('terrain-new', help='Criar um bairro vazio, sem construções, com o nome dado sem extensão; depois use world create por preview e apply',
+                                  allow_abbrev=False)
+    empty.add_argument('--name', required=True, type=str, help='Nome do bairro, sem extensão')
+    empty.set_defaults(handler=_guard(_terrain_new))
+    estimate = operations.add_parser('terrain-estimate', help='Estimar amostras, regiões, RAM e disco da grade do relevo',
+                                     allow_abbrev=False)
+    estimate.add_argument('--grid', required=True, help='Grade do relevo (JSON) ou - para entrada padrão')
+    estimate.set_defaults(handler=_guard(_terrain_estimate))
+    sample = operations.add_parser('terrain-sample', help='Amostrar a superfície do relevo em um ponto (x, z)',
+                                   allow_abbrev=False)
+    _scope(sample)
+    sample.add_argument('--xz', required=True, nargs=2, type=float, metavar=('X', 'Z'), help='Ponto (x, z) em metros')
+    sample.set_defaults(handler=_guard(_terrain_sample))
+    export = operations.add_parser('terrain-export', help='Exportar o mapa de alturas do relevo com metadados JSON',
+                                   allow_abbrev=False)
+    _scope(export)
+    export.add_argument('--spec', required=True, help='Especificação do formato (JSON) ou - para entrada padrão')
+    export.add_argument('--output', required=True, type=Path, help='Arquivo binário de destino; o JSON ao lado recebe .json')
+    export.add_argument('--confirm-loss', action='store_true', help='Aceitar a perda de precisão da especificação')
+    export.set_defaults(handler=_guard(_terrain_export))

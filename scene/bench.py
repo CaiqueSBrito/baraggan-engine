@@ -17,7 +17,7 @@ WAYLAND_DISPLAY, MAX_JOBS = 'vigilia-bench', 3
 LOCK_NAMES = ('compila', 'gpu', 'tela')
 FETCHCONTENT_DEPS = ('IMGUI', 'JSON', 'JOLT', 'MESHOPTIMIZER')
 ENGINE_FILES = ('vigilia-engine', 'umbra-menu', 'libdaylight.so')
-PROJECT_PACKAGE_FILES = ('casa.vig', 'casa.edit.json', 'casa.estrutura', 'casa.studio', 'casa.sectors', 'audio.pack', 'audio_credits.txt',
+PROJECT_PACKAGE_FILES = ('casa.vig', 'casa.edit.json', 'casa.estrutura', 'casa.studio', 'casa.sectors', 'casa.texhi', 'audio.pack', 'audio_credits.txt',
                          'elenco.vig', 'movimento.vig', 'elenco_creditos.txt', 'pacotes.json')
 EDITOR_ENGINE_LINKS = ('dlss', 'libdaylight.so', 'CMakeCache.txt')
 DLSS_GLOB, PNG_MAGIC = 'libnvidia-ngx-dlss.so.*', b'\x89PNG\r\n\x1a\n'
@@ -253,8 +253,15 @@ def _sync_tree(src_dir: Path, dst_dir: Path, *, exclude_top: set[str] | None = N
 
 def _normalize_head_path(arg: str) -> str:
     clean = arg.replace('\\', '/').lstrip('./')
-    if clean.startswith('engine/'): return clean
-    return f'engine/{clean}' if clean.startswith(('venn/', 'scene/', 'assets/')) or clean == 'CMakeLists.txt' else f'engine/venn/{clean}'
+    if clean.startswith('engine/'):
+        return clean
+    if '/' not in clean and clean != 'CMakeLists.txt':
+        matches = [p for p in (ENGINE / 'src').rglob('*') if p.name == clean and p.is_file()]
+        if len(matches) > 1:
+            raise Invalid('bench.build', 'head', f'nome ambíguo: {arg}', 'Informe o caminho a partir de engine/.')
+        if matches:
+            return 'engine/' + matches[0].relative_to(ENGINE).as_posix()
+    return f'engine/{clean}'
 
 
 def _apply_head_files(head_args: list[str], src_engine: Path):
@@ -426,8 +433,16 @@ def _collect_engine_installables(src_build: Path, dest: Path) -> list[str]:
             and not (s.is_symlink() and _same_file_target(s, dest / n))]
 
 
+def _package_files(folder):
+    import cast_store
+    index = folder / 'elenco.vig'
+    if index.is_file():
+        yield from map(str, cast_store.files(index))
+    yield from PROJECT_PACKAGE_FILES
+
+
 def _collect_package_installables(src_packages: Path, pkg_dest: Path) -> list[str]:
-    return [n for n in PROJECT_PACKAGE_FILES if ((s := src_packages / n).is_file() or s.is_symlink())
+    return [n for n in _package_files(src_packages) if ((s := src_packages / n).is_file() or s.is_symlink())
             and not (s.is_symlink() and _same_file_target(s, pkg_dest / n))]
 
 
@@ -536,7 +551,8 @@ def _cmd_install(args) -> dict:
         for name in engine_names:
             staged_engine.append((name, _stage_copy(src_build / name, dest, prefix=f'.bench-inst-{name}-', mtime_ns=install_mtime_ns)))
         for name in package_names:
-            staged_packages.append((name, _stage_copy(src_packages / name, pkg_dest, prefix=f'.bench-inst-{name}-')))
+            target = pkg_dest / name
+            staged_packages.append((name, _stage_copy(src_packages / name, target.parent, prefix=f'.bench-inst-{target.name}-')))
     except BaseException:
         for _, tmp_path in (*staged_engine, *staged_packages): tmp_path.unlink(missing_ok=True)
         raise
@@ -660,8 +676,9 @@ def _prepare_editor_sandbox(session_root: Path, scene_src: Path, scene_flag: str
     # Cópia gravável do projeto para isolar edições da sessão.
     if (project.ROOT / 'projeto.json').is_file():
         _safe_copy_file(project.ROOT / 'projeto.json', repo_project / 'projeto.json')
-    if project.INTERVIEWS.is_file():
-        _safe_copy_file(project.INTERVIEWS, repo_project / project.INTERVIEWS.name)
+    for source in (project.INTERVIEWS, project.CASTS):
+        if source.is_file():
+            _safe_copy_file(source, repo_project / source.name)
     for folder_name, target in (('ocorrencias', project.OCCURRENCES), ('criaturas', project.CREATURES)):
         if target.is_dir():
             shutil.copytree(target, repo_project / folder_name, dirs_exist_ok=True)
@@ -675,7 +692,10 @@ def _prepare_editor_sandbox(session_root: Path, scene_src: Path, scene_flag: str
     if project.CAST.is_file():
         for entry in project.CAST.parent.rglob('*'):
             if entry.is_file(): _hardlink_or_copy(entry.resolve(), repo_project / 'elenco' / entry.relative_to(project.CAST.parent))
-    for link_name, target in (('modelos', project.MODELS), ('vozes', project.VOICES), ('sons', project.SOUNDS.parent)):
+    # A Biblioteca publica fichas e novos GLBs por troca atômica. As pastas da sessão devem ser próprias.
+    if project.MODELS.is_dir():
+        _hardlink_tree_readonly(project.MODELS, repo_project / 'modelos')
+    for link_name, target in (('vozes', project.VOICES), ('sons', project.SOUNDS.parent)):
         if target.exists():
             _safe_symlink(repo_project / link_name, target.resolve())
 
@@ -708,7 +728,7 @@ def _prepare_editor_sandbox(session_root: Path, scene_src: Path, scene_flag: str
                           f'pacote ausente em {src_packages}',
                           'Gere os pacotes do projeto com ./engine/run project build.')
 
-    for name in ('venn', 'blueprints', 'assets', 'templates', 'LICENSE', 'TERCEIROS.md', 'CMakeLists.txt'):
+    for name in ('src', 'shaders', 'blueprints', 'assets', 'templates', 'LICENSE', 'TERCEIROS.md', 'CMakeLists.txt'):
         if (ENGINE / name).exists(): _safe_symlink(repo_engine / name, (ENGINE / name).resolve())
     _safe_copy_file((override_build or BUILD) / 'vigilia-engine', repo_build / 'vigilia-engine')
     menu_src = (override_build / 'umbra-menu') if (override_build and (override_build / 'umbra-menu').is_file()) else (BUILD / 'umbra-menu')
@@ -726,7 +746,7 @@ def _prepare_editor_sandbox(session_root: Path, scene_src: Path, scene_flag: str
         _safe_symlink(repo_build / dlss.name, dlss.resolve())
     if (BUILD / 'dev' / 'bake-cache').is_dir(): _hardlink_tree_readonly(BUILD / 'dev' / 'bake-cache', repo_build / 'dev' / 'bake-cache')
 
-    for name in PROJECT_PACKAGE_FILES:
+    for name in _package_files(src_packages):
         src = src_packages / name
         if not src.is_file():
             continue

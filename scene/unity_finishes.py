@@ -1,6 +1,6 @@
 """Fontes Unity anexadas ao atlas do VG10, depois das camadas nativas.
 
-Contrato do runtime (engine/venn/finishes.cpp): camadas nativas editáveis ficam
+Contrato do runtime (engine/src/world/finishes.cpp): camadas nativas editáveis ficam
 em 6..79 e as fontes Unity começam sempre em 80, com o prefixo exato "Unity: ".
 Cada Layer resultante usa o layout nativo:
 
@@ -19,10 +19,10 @@ from pathlib import Path
 
 SOURCE_DIR = Path(__file__).resolve().parents[1] / 'assets' / 'Source'
 
-# Geometria e edição nativas ocupam 6..79; fontes Unity ocupam 80..191.
+# Geometria e edição nativas ocupam 6..79; fontes Unity e páginas de detalhe usam o restante.
 # Igual a atlasLayerLimit em scene.hpp e a pages[] em light.slang.
 NATIVE_LAYER_LIMIT = 80
-ATLAS_LAYER_LIMIT = 192
+ATLAS_LAYER_LIMIT = 2048
 LAYER_SIZE = 1024
 UNITY_PREFIX = 'Unity: '
 DEFAULT_ROUGHNESS = 0.79  # Lit sem roughness informado: smoothness .21
@@ -269,7 +269,18 @@ def build_layers() -> list[tuple[np.ndarray, np.ndarray]]:
     return result
 
 
-def append_layers(layers, layer_names, factory, build=build_layers) -> int:
+def neutral():
+    import numpy as np
+    maps = []
+    for color in ((128, 128, 128, 204), (128, 128, 255, 0)):
+        pixels = np.empty((LAYER_SIZE, LAYER_SIZE, 4), dtype=np.uint8)
+        pixels[:] = color
+        pixels.flags.writeable = False
+        maps.append(pixels)
+    return maps
+
+
+def append_layers(layers, layer_names, factory, build, reserve) -> int:
     """Anexa as fontes Unity ao atlas nativo e devolve quantas foram anexadas.
 
     `factory` é o construtor Layer de bake.py (evita import circular), e `build`
@@ -277,7 +288,6 @@ def append_layers(layers, layer_names, factory, build=build_layers) -> int:
     camadas nativas ficam em 0..79; se houver lacunas em 6..79, entram camadas
     neutras de reserva para que a primeira fonte Unity continue em 80.
     """
-    import numpy as np
     if len(layers) != len(layer_names):
         raise ValueError('camadas e rótulos nativos divergentes')
     if len(layers) > NATIVE_LAYER_LIMIT:
@@ -290,17 +300,11 @@ def append_layers(layers, layer_names, factory, build=build_layers) -> int:
         raise ValueError('catálogo Unity divergente ao montar as camadas')
     if NATIVE_LAYER_LIMIT + len(built) > ATLAS_LAYER_LIMIT:
         raise ValueError(f'mais de {ATLAS_LAYER_LIMIT} camadas no atlas')
-    while len(layers) < NATIVE_LAYER_LIMIT:
-        index = len(layers)
-        base = np.empty((LAYER_SIZE, LAYER_SIZE, 4), dtype=np.uint8)
-        base[..., :3] = 128
-        base[..., 3] = 204
-        normal = np.empty((LAYER_SIZE, LAYER_SIZE, 4), dtype=np.uint8)
-        normal[..., :2] = 128
-        normal[..., 2] = 255
-        normal[..., 3] = 0
-        layers.append(factory(base, normal))
-        layer_names.append(f'reserva nativa {index}')
+    if len(layers) < NATIVE_LAYER_LIMIT:
+        padding = reserve()
+        for index in range(len(layers), NATIVE_LAYER_LIMIT):
+            layers.append(padding)
+            layer_names.append(f'reserva nativa {index}')
     for name, (base, normal) in zip(names, built):
         layers.append(factory(base, normal))
         layer_names.append(name)

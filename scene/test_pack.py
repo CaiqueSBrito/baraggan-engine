@@ -24,9 +24,11 @@ _LIVRE_FILES = {
 }
 
 
-def _fake_bake(_scene, _plan, _library, output, removed=(), report_path=None, progress=None):
+def _fake_bake(_scene, _plan, _library, output, removed=(), concealed=frozenset(), report_path=None, progress=None):
     if progress:
-        progress('Assando cena', 0.5)
+        progress('Montando a casa', 0.0)
+        progress('Calculando a luz', 0.5)
+        progress('Gravando a cena', 0.9)
     output.write_bytes(b'VG10-FAKE')
     output.with_suffix('.edit.json').write_text(json.dumps({'bytes': 9, 'layout': 'abc', 'objects': []}), encoding='utf-8')
     output.with_suffix('.estrutura').write_text('{}', encoding='utf-8')
@@ -42,7 +44,6 @@ def _fake_stage(_source, output, root='A', neighborhood=False):
 def _fake_voices(_catalog, output, **_kw):
     output.write_bytes(b'AUDIO-FAKE')
     output.with_name('audio_credits.txt').write_text('creditos\n', encoding='utf-8')
-    output.with_name('dialogue.inc').write_text('// temporario\n', encoding='utf-8')
 
 
 class PackTests(unittest.TestCase):
@@ -94,14 +95,16 @@ class PackTests(unittest.TestCase):
 
         patcher, fake_bake, fake_stage, fake_voices = self._patch_generators()
         with patcher:
-            first = pack.build(quiet=True)
+            shares = []
+            first = pack.build(quiet=True, progress=lambda stage, share: shares.append(share))
+            self.assertEqual(shares, sorted(shares))
+            self.assertEqual(shares[-1], 1.0)
             self.assertTrue(first['ok'])
             self.assertEqual(first['reconstruidos'], ['casa', 'studio', 'audio', 'elenco', 'movimento'])
             self.assertEqual(first['reaproveitados'], [])
             for name in ('casa.vig', 'casa.edit.json', 'casa.estrutura', 'casa.studio', 'audio.pack', 'audio_credits.txt',
                          'elenco.vig', 'elenco_creditos.txt', 'movimento.vig', 'pacotes.json'):
                 self.assertTrue((umbra / name).is_file(), name)
-            self.assertFalse((umbra / 'dialogue.inc').exists())
             self.assertEqual(cover.read_bytes(), b'CAPA')
             self.assertEqual(list(umbra.glob('.build-*')), [])
 
@@ -120,7 +123,9 @@ class PackTests(unittest.TestCase):
             # Alterar uma entrada de áudio refaz apenas audio.
             voice_file = self.proj / 'vozes' / 'fala_teste.ogg'
             voice_file.write_bytes(b'OGG-1')
-            third = pack.build(quiet=True)
+            shares.clear()
+            third = pack.build(quiet=True, progress=lambda stage, share: shares.append(share))
+            self.assertEqual((shares[0], shares[-1]), (0.0, 1.0))
             self.assertEqual(third['reconstruidos'], ['audio'])
             self.assertEqual(third['reaproveitados'], ['casa', 'studio', 'elenco', 'movimento'])
             fake_bake.bake.assert_not_called()
@@ -224,6 +229,87 @@ class PackTests(unittest.TestCase):
         bundled = cast.bundle_motion(with_mov)
         self.assertIn('@m1', bundled)
         self.assertEqual(bundled['@m1']['name'], 'Mov 1')
+
+    def test_interrupted_publication_is_completed_without_preparing_again(self):
+        umbra = self.proj / '.umbra'
+        patcher, _, _, _ = self._patch_generators()
+        with patcher:
+            pack.build(quiet=True)
+
+        plan = project.PLAN
+        data = json.loads(plan.read_text(encoding='utf-8'))
+        data['nota'] = 'outra geometria'
+        plan.write_text(json.dumps(data), encoding='utf-8')
+
+        def new_bake(_scene, _plan, _library, output, **_kw):
+            _fake_bake(_scene, _plan, _library, output)
+            output.write_bytes(b'VG10-NOVO')
+
+        def new_stage(_source, output, **_kw):
+            output.write_bytes(b'STUDIO-NOVO')
+
+        real_replace = os.replace
+
+        def interrupted(source, target):
+            if Path(target).name == 'casa.studio':
+                raise KeyboardInterrupt
+            real_replace(source, target)
+
+        patcher, fake_bake, _, _ = self._patch_generators(bake_fn=new_bake, stage_fn=new_stage)
+        with patcher:
+            with mock.patch.object(pack.os, 'replace', interrupted), self.assertRaises(KeyboardInterrupt):
+                pack.build(quiet=True)
+            # Metade da geração está no lugar: nada conta como atual.
+            self.assertIn('casa', pack.stale())
+            fake_bake.bake.reset_mock()
+            pack.ensure(announce=False, quiet=True)
+            fake_bake.bake.assert_not_called()
+            self.assertEqual(pack.stale(), [])
+        self.assertEqual((umbra / 'casa.vig').read_bytes(), b'VG10-NOVO')
+        self.assertEqual((umbra / 'casa.studio').read_bytes(), b'STUDIO-NOVO')
+        self.assertEqual([*umbra.glob('.build-*'), *umbra.glob('.publish-*')], [])
+        self.assertFalse((umbra / 'publicacao.json').exists())
+
+    def test_gameplay_in_the_plan_does_not_bake_the_house_again(self):
+        patcher, fake_bake, _, _ = self._patch_generators()
+        with patcher:
+            pack.build(quiet=True)
+            data = json.loads(project.PLAN.read_text(encoding='utf-8'))
+            data.setdefault('studio', {})['rules'] = {'vitoria': {}}
+            project.PLAN.write_text(json.dumps(data), encoding='utf-8')
+            self.assertEqual(pack.build(quiet=True)['reconstruidos'], ['studio'])
+            data['studio']['removed'] = {'A/cadeira': True}
+            project.PLAN.write_text(json.dumps(data), encoding='utf-8')
+            self.assertIn('casa', pack.build(quiet=True)['reconstruidos'])
+
+    def test_world_content_is_published_over_the_same_base(self):
+        manifest = self.proj / 'projeto.json'
+        data = json.loads(manifest.read_text(encoding='utf-8'))
+        data.pop('bairro', None)
+        data['mundo'] = 'mundo.json'
+        manifest.write_text(json.dumps(data), encoding='utf-8')
+        world = self.proj / 'cenas' / 'mundo.json'
+        world.write_text(json.dumps({'buildings': [], 'studio': {}}), encoding='utf-8')
+        creatures = self.proj / 'criaturas'
+        creatures.mkdir(exist_ok=True)
+        (creatures / 'bicho.json').write_text('{"passo": 1}', encoding='utf-8')
+
+        def digests():
+            return pack._digest_world(dependencies=True), pack._digest_world()
+
+        base, published = digests()
+        changes = (
+            lambda: world.write_text(json.dumps({'buildings': [], 'studio': {'rules': {'x': {}}}}), encoding='utf-8'),
+            lambda: (creatures / 'bicho.json').write_text('{"passo": 2}', encoding='utf-8'),
+        )
+        for change in changes:
+            change()
+            after = digests()
+            self.assertEqual(after[0], base)
+            self.assertNotEqual(after[1], published)
+            published = after[1]
+        (self.fake_engine_build / 'libdaylight.so').write_bytes(b'OUTRA')
+        self.assertNotEqual(digests()[0], base)
 
     def test_live_address_changes_per_project(self):
         other = self.root / 'OutroProjeto'

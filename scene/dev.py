@@ -1,18 +1,17 @@
-"""Ponto de entrada das ferramentas de desenvolvimento de VIGÍLIA."""
+"""Ponto de entrada das ferramentas de desenvolvimento da Baraggan Engine."""
 import argparse
-import fcntl
+from host import DAYLIGHT, WINDOWS, lock_file
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 
-import bench
 import cast_cli
-import change
 import diagnostics
 import import_unity
 import live
+import native_module
 import play
 import profiling
 import project
@@ -23,6 +22,7 @@ import route
 import species_cli
 from structure import Invalid
 import verification
+import vehicle_authoring
 
 ENGINE = Path(__file__).resolve().parents[1]
 BUILD = ENGINE / 'build'
@@ -32,7 +32,7 @@ DEV = BUILD / 'dev'
 def compile_resources(args):
     DEV.mkdir(parents=True, exist_ok=True)
     with (DEV / 'build.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_file(lock)
         return compile_locked(args)
 
 
@@ -59,12 +59,22 @@ def compile_locked(args):
     cache = BUILD / 'CMakeCache.txt'
     lines = cache.read_text().splitlines() if cache.is_file() else []
     configured = (BUILD / 'build.ninja').is_file() and 'VIGILIA_DEVELOPMENT:BOOL=ON' in lines
-    if not configured or (args.command == 'build' and not args.affected):
+    with_module = getattr(args, 'module', False)
+    source = ''
+    has_project = bool(os.environ.get('UMBRA_PROJECT')) or (ENGINE.parent / 'projeto' / 'projeto.json').is_file()
+    trusted = args.command == 'build' and has_project and native_module.trusted_source()
+    if with_module and not project.native_module():
+        raise ValueError('Defina modulo em projeto.json antes de usar build --module.')
+    if with_module or trusted:
+        source = project.ROOT / 'nativo'
+        targets.append('modulo')
+    cached_module = any(line.startswith('BARAGGAN_MODULO:') and line.partition('=')[2] for line in lines)
+    if not configured or source or cached_module or (args.command == 'build' and not args.affected):
         commands.append(['cmake', '-S', ENGINE, '-B', BUILD, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
-                         '-DVIGILIA_DEVELOPMENT=ON'])
+                         '-DVIGILIA_DEVELOPMENT=ON', f'-DBARAGGAN_MODULO={source}'])
     commands.append(['cmake', '--build', BUILD, '--parallel', '1', '--target', *targets])
     if args.command == 'rebuild':
-        commands.append([sys.executable, ENGINE / 'scene/bake.py', BUILD / 'libdaylight.so',
+        commands.append([sys.executable, ENGINE / 'scene/bake.py', BUILD / DAYLIGHT,
                          project.BUILD / 'casa.vig', '--room', args.room])
     result = dict(ok=True, target=targets[0] if len(targets) == 1 else targets, log=str(log))
     with log.open('w', encoding='utf-8') as out:
@@ -84,12 +94,14 @@ def compile_locked(args):
                 out.flush()
                 return dict(ok=False, error=log.read_text()[-3000:], log=str(log))
     if args.command == 'build':
-        if not getattr(args, 'engine_only', False):
-            has_project = bool(os.environ.get('UMBRA_PROJECT')) or (ENGINE.parent / 'projeto' / 'projeto.json').is_file()
-            if has_project:
-                import pack
+        if source:
+            result.update(native_module.approve(args))
+            if with_module:
+                native_module.trust_source()
+        if not getattr(args, 'engine_only', False) and has_project:
+            import pack
 
-                result['packages'] = pack.build(quiet=args.json)
+            result['packages'] = pack.build(quiet=args.json)
         diagnostics.snapshot()
     else:
         result['live'] = live.request('reload', resource=args.resource, optional=args.command == 'rebuild') \
@@ -98,13 +110,20 @@ def compile_locked(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog='./engine/run', description='Baraggan Engine 1.0.0 · desenvolvimento',
+    parser = argparse.ArgumentParser(prog='./engine/run', description='Baraggan Engine · Pré-alpha',
         epilog='Também: ./engine/run [opções do jogo] | editor | projects | scene | blueprint. Use --json após o subcomando.')
     parser.add_argument('--json', action='store_true', help='Saída compacta para automação')
+    if '--version' in sys.argv:
+        print('Baraggan Engine', diagnostics._version(diagnostics.MANIFEST.read_text(encoding='utf-8')))
+        return 0
     commands = parser.add_subparsers(dest='command', required=True)
     build = commands.add_parser('build', help='Configurar e compilar o executável de desenvolvimento')
     build.add_argument('--affected', action='store_true', help='Reaproveitar o grafo de dependências do Ninja')
-    build.add_argument('--engine-only', action='store_true', help='Compilar apenas a engine, sem gerar pacotes do projeto')
+    modes = build.add_mutually_exclusive_group()
+    modes.add_argument('--engine-only', action='store_true', help='Compilar apenas a engine, sem gerar pacotes do projeto')
+    modes.add_argument('--module', action='store_true', help='Compilar e autorizar também o código nativo do projeto confiável')
+    trust = commands.add_parser('module-trust', help='Autorizar o binário nativo atual de um projeto confiável')
+    trust.set_defaults(handler=native_module.approve)
     build.set_defaults(handler=compile_resources)
     reload = commands.add_parser('reload', help='Recompilar e publicar na janela live aberta')
     reload.add_argument('resource', choices=('shaders', 'materials', 'textures', 'models'))
@@ -113,7 +132,13 @@ def main():
     rebuild.add_argument('resource', choices=('lighting',))
     rebuild.add_argument('--room', required=True)
     rebuild.set_defaults(handler=compile_resources)
-    for module in (bench, cast_cli, change, diagnostics, live, play, projects, replay, render, profiling, verification, import_unity, species_cli):
+    if not WINDOWS:
+        import bench
+        bench.register(commands)
+    import animation_cli
+    import change
+    for module in (animation_cli, cast_cli, change, diagnostics, live, play, projects, replay, render, profiling, verification,
+                   import_unity, species_cli, vehicle_authoring):
         module.register(commands)
     route.register(commands)
     args = parser.parse_args([arg for arg in sys.argv[1:] if arg != '--json'])

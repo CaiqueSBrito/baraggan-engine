@@ -1,4 +1,4 @@
-"""Os prontos que cruzam domínios, com todos os sistemas de venn/domains abertos juntos como no jogo (`dominios_probe.cpp`).
+"""Os prontos que cruzam domínios, com todos os sistemas de src/blueprint/domains abertos juntos como no jogo (`dominios_probe.cpp`).
 
 A sala é a de test_casa, com a parede de madeira que se rompe, e a criatura é a de test_criaturas_blueprint. Cada `play` é
 uma execução do jogo. Rodar: `python3 -m unittest test_dominios`. Compila com a build existente (ver test_ragdoll.compile_probe).
@@ -20,7 +20,9 @@ from test_caso_blueprint import LINES, clue
 from test_targets import ANA, BOX, DOOR, PICTURE, RUG, TABLE
 
 SOURCES = tuple(dict.fromkeys(source for test in (test_casa, test_itens, test_pessoas, test_caso_blueprint, test_criaturas_blueprint)
-                              for source in test.SOURCES if not source.startswith('scene/'))) + ('scene/dominios_probe.cpp',)
+                              for source in test.SOURCES if not source.startswith('tests/native/'))) + (
+                                  'src/blueprint/domains/veiculo.cpp', 'tests/native/dominios_probe.cpp')
+ASIDE = [3, 0, -.5]  # O caixote fora do caminho: o jogador só vai para onde cabe.
 BEAST, RUI, REFUGE, YARD = 'criatura/fera', test_pessoas.RUI, test_pessoas.REFUGE, test_pessoas.YARD
 AT_ANA, OVER_ANA = ('ir', [[-1.5, 0, 1], [-1.5, 1.1, 2.3]]), ('ir', [[-1.5, 0, 1], [-1.5, .2, 2.3]])
 AT_WALL = ('ir', [[-1.2, 0, -1], [0, 1.4, -1]])
@@ -107,6 +109,13 @@ class Scene(test_casa.Walls):
         self.assertEqual((opened, again), ('', straight))
         return again
 
+
+    def test_boarding_without_a_vehicle_follows_the_refusal_wire(self):
+        rule = graph({'e': ('evento.inicio', {}), 'car': ('veiculo.embarcar', {}),
+                      'v': ('tela.avisar', {'segundos': 1})},
+                     'e.saida car.entrada', 'car.recusado v.entrada', 'car.motivo v.texto')
+        notices = self.play(('quadros', 2), SHOWN, cena=world(rules={'entrar': rule}))[-1]
+        self.assertEqual(notices, ['Esta cena não tem veículo dirigível.'])
 
     def test_take_all_the_equipment(self):
         def depot(**values):
@@ -247,7 +256,16 @@ class Scene(test_casa.Walls):
         left, out = self.both([AT_BOX, enter, ('quadros', 2)], [enter, ('quadros', 2), player], cena=cena)
         self.assertEqual((left, out['sentado']), ('regra', False))
         self.near(out['pes'], [-2, 0, -2.5])
-        self.assertFalse(self.play(('mover', ['jogador', [4.6, 0, 2.6]]), enter, player, cena=cena)[-1]['sentado'])
+        # O canto antigo contém um sólido. A recusa mantém o jogador onde estava.
+        before, refused, after = self.play(player, ('mover', ['jogador', [4.6, 0, 2.6]]), player, cena=cena)
+        self.assertIn('não há espaço', refused)
+        self.assertEqual(before, after)
+        # Longe do assento E de ambas as saídas: a regra permite entrar por qualquer uma delas.
+        moved, far, _, still = self.play(('mover', ['jogador', [4, 0, 1]]), player, enter, player, cena=cena)
+        self.assertEqual(moved, '')
+        self.near(far['pes'], [4, 0, 1])
+        self.near(still['pes'], far['pes'])
+        self.assertFalse(still['sentado'])
 
     def test_devices_note_who_they_register_during_the_chosen_hours(self):
         wall = ('ir', [[-1.4, 0, .3], [-.1, 1.4, .3]])
@@ -422,7 +440,11 @@ class Scene(test_casa.Walls):
         self.assertEqual((told, now['empunhado']), (['Na mão.'], 'espingarda'))
         self.assertEqual(self.play(('quadros', 2), self.FIRE, **options), [''])  # Sem ela na mão, a tecla fica livre.
         self.assertEqual(self.play(*self.DRAW, SHOWN, cena=world('arma-de-fogo', values={'arma-de-fogo': {'comeca_com': 0}}))[-1], ['Você não tem uma arma.'])
-        self.assertEqual(self.play(*self.DRAW, ('apertar', 'brace'), ('firme', 0), ('quadros', 480), ('firme', 0), **options)[-2:], [True, False])
+        # A mira é mantida; só a respiração presa se esgota. Outra pressão baixa a arma.
+        *_, aiming, held, spent, steady, _, lowered = self.play(
+            *self.DRAW, ('apertar', 'brace'), ('firme', 0), ('quadros', 480), ('respirar', 1),
+            ('respirar', 479), ('firme', 0), ('apertar', 'brace'), ('firme', 0), **options)
+        self.assertEqual((aiming, held, spent, steady, lowered), (True, True, False, True, False))
 
     def test_the_wound_tells_a_shot_from_a_blow(self):
         cena = world('arma-de-fogo', 'ferramenta-de-golpe', 'ferimento-de-pessoa', 'luto-e-desconfianca')
@@ -743,7 +765,7 @@ class Scene(test_casa.Walls):
     PARTS = [[0, [-.3, .8, -.3], [.3, 1.2, .3]], [1, [-.3, 0, -.3], [.3, .5, .3]], [2, [-.3, .5, -.3], [.3, .8, .3]]]  # Cabeça, pata e núcleo.
 
     def test_a_shot_tears_the_part_it_hits_and_the_beast_flees(self):
-        cena = lambda dano: world('arma-de-fogo', 'criatura-que-morre', 'criatura-que-ataca', 'criatura-que-foge', beast=[-3, 0, -1.2], properties={YARD: {'refugio': 1}},
+        cena = lambda dano: world('arma-de-fogo', 'criatura-que-morre', 'criatura-que-ataca', 'criatura-que-foge', beast=[-3, 0, -1.2], properties={YARD: {'refugio': 1}}, layout={BOX: ASIDE},
                      refs={'criatura-que-foge': {'saida': YARD}}, values={'criatura-que-morre': {'dano_projetil': dano}}, rules={'ouve': heard('escapou', 'ameaca_eliminada')})
         shoot = [*self.DRAW, ('ir', [[-3, 0, 1.6], [-3, .25, -1.2]]), self.FIRE, ('quadros', 3)]
         out = self.play(*shoot, ('criatura', 'fera'), ('quadros', 240), ('criatura', 'fera'), SHOWN, cena=cena(.3), caixas=self.PARTS)
@@ -756,7 +778,7 @@ class Scene(test_casa.Walls):
     def test_an_attack_wounds_whoever_it_hits(self):
         spec = test_criaturas_blueprint.test_species()
         rules = ('criatura-que-ataca', 'saude-do-jogador', 'ferimento-de-pessoa')
-        cena = world(*rules, beast=[-3, 0, -1.2], species=spec, values={'criatura-que-ataca': {'som_percebeu': 'field_strike'}})
+        cena = world(*rules, beast=[-3, 0, -1.2], species=spec, layout={BOX: ASIDE}, values={'criatura-que-ataca': {'som_percebeu': 'field_strike'}})
         *_, health, clips, told = self.play(('mover', [RUI, [4, 0, 2]]), ('mover', [ANA, [4, 0, -2]]), ('ir', [[-3, 0, .6], [-3, 1, -1.2]]), ('quadros', 150), ('saude', 0), ('sons', 0), SHOWN, cena=cena)
         self.assertLess(health['vida'], 90)
         self.assertGreater(health['feridas'], 0)
@@ -812,7 +834,7 @@ class Scene(test_casa.Walls):
     def test_a_change_of_form_in_sight_is_noted(self):
         feed = (graph({'e': ('acao.pedida', {'acao': 'evacuate'}), 'dar': ('criatura.alimentar', {'criatura': 'c', 'alimento': 'carne', 'quantidade': 1})},
                       'e.saida dar.entrada', parameters=dict(c='alvo')), dict(c=BEAST))
-        cena = world('criatura-que-muda', beast=[-3, 0, -1.2], rules={'dar': feed})
+        cena = world('criatura-que-muda', beast=[-3, 0, -1.2], rules={'dar': feed}, layout={BOX: ASIDE})
         for look, noted in (([-3, .6, -1.2], [('nota', 'Fera mudou de forma.')]), ([-3, 1.6, 3], [])):
             self.assertEqual(self.notes(('ir', [[-3, 0, 1.2], look]), ('apertar', 'evacuate'), ('quadros', 60), cena=cena), noted)
         # Salva no meio da mudança, ela termina e é anotada na partida carregada.

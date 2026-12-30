@@ -1,24 +1,27 @@
-"""Itens, aparelhos, sons e golpe sem ocorrência (venn/domains/itens.cpp e som.cpp), e os prontos de engine/blueprints que os
+"""Itens, aparelhos, sons e golpe sem ocorrência (src/blueprint/domains/itens.cpp e som.cpp), e os prontos de engine/blueprints que os
 usam, na sala sintética de `targets_probe.cpp`, sem GPU nem som.
 
 Cada `play` é uma execução do jogo: salvar numa e carregar noutra é fechar e abrir. O que aparece na tela só se confere no
 jogo. Rodar: `python3 -m unittest test_itens`.
 """
 import json
+import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+import project
 import test_targets
 from test_blueprint_machine import graph
 from test_creature import ENGINE, compile_probe
 from test_panel import IMGUI
+from test_ragdoll import MESHOPT
 from test_targets import ANA, BOX, PICTURE, scene
 
-SOURCES = tuple({'scene/blueprint_probe_park.cpp': 'venn/nodes/energia.cpp', 'scene/targets_probe.cpp': 'scene/itens_probe.cpp'}.get(s, s)
+SOURCES = tuple({'tests/native/blueprint_probe_park.cpp': 'src/blueprint/nodes/energia.cpp', 'tests/native/targets_probe.cpp': 'tests/native/itens_probe.cpp'}.get(s, s)
                 for s in test_targets.SOURCES) + (
-    'venn/domains/itens.cpp', 'venn/domains/som.cpp', 'venn/devices.cpp', 'venn/devices_camera.cpp', 'venn/creature.cpp',
-    'venn/player_actions.cpp',
+    'src/blueprint/domains/itens.cpp', 'src/blueprint/domains/som.cpp', 'src/gameplay/devices.cpp', 'src/gameplay/devices_camera.cpp', 'src/actors/creature.cpp',
+    'src/gameplay/player_actions.cpp', 'src/animation/motion.cpp',
     *(IMGUI + f'imgui{part}.cpp' for part in ('', '_draw', '_tables', '_widgets')))
 RIGHT, DOWN, ESCAPE, ONE, TWO, FOUR, FIVE = 79, 81, 41, 30, 31, 33, 34  # Teclas, pelo número da SDL.
 ANVIL = {'bigorna': dict(nome='Bigorna', modelo='kit_amostras', maximo=3)}
@@ -50,7 +53,7 @@ class ItemsBench(test_targets.Bench):
     def setUpClass(cls):
         folder = TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
-        cls.probe = compile_probe(Path(folder.name) / 'agora', SOURCES, ('-iquote', ENGINE / 'venn'))
+        cls.probe = compile_probe(Path(folder.name) / 'agora', SOURCES, ('-iquote', ENGINE / 'src'), libraries=(MESHOPT,))
 
     def setUp(self):
         folder = TemporaryDirectory()
@@ -227,6 +230,47 @@ class Ready(ItemsBench):
         self.near(one['colocados'].popitem()[1]['lugar'], [-3, -.02, -.5], .001)  # Os pés da caixa de 20 cm; o meio dela fica a 8 cm do piso.
 
     GUN = {'arma-de-fogo': dict(capacidade=6, municao_inicial=8)}
+
+    def test_animated_gun_rejects_actions_until_the_gesture_ends(self):
+        package = project.BUILD / 'elenco.vig'
+        if not package.is_file():
+            self.skipTest('elenco do projeto não preparado')
+        options = dict(cena=ready('arma-de-fogo', values={'arma-de-fogo': {
+            'capacidade': 3, 'municao_na_arma': 3, 'municao_inicial': 8, 'recarga': 0.2,
+            'som_tiro': 'tiro',
+        }}), elenco=str(package), primeira=True, leva=['espingarda'])
+        (clips,) = self.play(('clipes-arma', 0), **options)
+        recoil, pump, reload = clips
+        self.assertGreater(recoil, 0)
+        self.assertGreater(pump, 0)
+        self.assertGreater(reload, 0.3)
+        middle = math.floor((recoil + pump / 2) * 60)
+        before_end = math.floor((recoil + pump) * 60) - 1
+        reload_before_end = math.floor(reload * 60) - 3
+        fire, load, stock, sounds, gesture = (('apertar', 'fire'), ('apertar', 'reload'),
+                                              ('itens', 0), ('sons', 0), ('gesto-arma', 0))
+        answers = self.play(('quadros', 2), ('apertar', 'shotgun'), fire, fire,
+                            ('quadros', middle - 2), gesture, load, fire,
+                            ('quadros', before_end - middle - 2), fire, stock, sounds,
+                            ('quadros', 4), gesture, fire, stock, sounds,
+                            ('quadros', math.ceil((recoil + pump) * 60)), load, gesture,
+                            ('quadros', reload_before_end), fire, stock, gesture,
+                            ('quadros', 4), stock, gesture, **options)
+        samples = [a['quantos']['municao'] for a in answers if isinstance(a, dict)]
+        self.assertEqual(samples, [{'mao': 8, 'arma': 2}, {'mao': 8, 'arma': 1}, {'mao': 8, 'arma': 1}, {'mao': 6, 'arma': 3}])
+        self.assertEqual([a.count('tiro') for a in answers if isinstance(a, list)], [1, 1])
+        self.assertEqual([a for a in answers if a in ('bombeada', 'livre', 'recarga')],
+                         ['bombeada', 'livre', 'recarga', 'recarga', 'livre'])
+
+    def test_putting_away_the_gun_interrupts_reload_without_moving_ammunition(self):
+        cena = ready('arma-de-fogo', values={'arma-de-fogo': {
+            'capacidade': 3, 'municao_na_arma': 0, 'municao_inicial': 8, 'recarga': 0.5,
+        }})
+        answers = self.play(('quadros', 2), ('apertar', 'shotgun'), ('apertar', 'reload'), ('empunhar', ''),
+                            ('quadros', 60), ('itens', 0), ('apertar', 'shotgun'), ('apertar', 'reload'),
+                            ('quadros', 60), ('itens', 0), cena=cena, leva=['espingarda'])
+        self.assertEqual([a['quantos']['municao'] for a in answers if isinstance(a, dict)],
+                         [{'mao': 8}, {'mao': 5, 'arma': 3}])
 
     def test_hammer(self):
         cena = ready('ferramenta-de-golpe', rules={'A/regra/ouve': (told_hits(), {})})

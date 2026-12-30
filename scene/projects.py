@@ -1,18 +1,19 @@
 """Cadastro, modelos, validação e protocolo de projetos da engine."""
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-import fcntl
 import json
 import os
 from pathlib import Path
-import selectors
+from queue import Empty, SimpleQueue
+import select
 import shutil
-import signal
-import socket
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 
+from host import MENU_EXE, lock_file, try_lock_file, unlock_file
+import ipc
 import project
 from structure import Invalid
 
@@ -28,7 +29,7 @@ def _config_path():
     # Calcula a cada chamada para respeitar mudanças em XDG_CONFIG_HOME.
     xdg = os.environ.get('XDG_CONFIG_HOME')
     base = Path(xdg) if xdg else Path.home() / '.config'
-    return base / 'vigilia' / 'projetos.json'
+    return base / 'baraggan' / 'projetos.json'
 
 
 def _default_registry():
@@ -48,11 +49,14 @@ def _lock_registry(config_path):
     config_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = config_path.parent / 'projetos.lock'
     with lock_path.open('a', encoding='utf-8') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_file(lock)
         try:
+            legacy = config_path.parent.parent / 'vigilia' / config_path.name
+            if not config_path.exists() and legacy.is_file():
+                config_path.write_bytes(legacy.read_bytes())
             yield
         finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            unlock_file(lock)
 
 
 def _write_atomic(config_path, data):
@@ -186,6 +190,7 @@ def describe(pasta):
         'pasta': str(root),
         'planta': state['planta'],
         'bairro': state['bairro'],
+        'mundo': state['mundo'],
         'capa': capa,
         'casas': casas,
         'bairros': bairros,
@@ -386,8 +391,10 @@ def create(name, directory, template='casa', *, register=True, opened=False):
             'descricao': '',
             'planta': tpl_desc['planta'],
         }
-        if tpl_desc['bairro'] is not None:
-            manifest['bairro'] = tpl_desc['bairro']
+        for place in ('mundo', 'bairro'):
+            if tpl_desc[place] is not None:
+                manifest[place] = tpl_desc[place]
+                break
         (staging / 'projeto.json').write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + '\n',
             encoding='utf-8',
@@ -556,7 +563,7 @@ def open_project(project_id):
     return desc['pasta']
 
 
-def _send_line(channel, payload):
+def send_line(channel, payload):
     raw = (json.dumps(payload, ensure_ascii=False) + '\n').encode('utf-8')
     channel.sendall(raw)
 
@@ -568,7 +575,11 @@ def _error_dict(error):
 
 def _cleanup_staging(folder):
     build_dir = Path(folder) / '.umbra'
-    if build_dir.is_dir():
+    if not build_dir.is_dir():
+        return
+    with (build_dir / '.build.lock').open('a') as lock:
+        if not try_lock_file(lock):
+            return  # Outro publicador já assumiu a limpeza.
         for entry in build_dir.glob('.build-*'):
             if entry.is_dir():
                 shutil.rmtree(entry, ignore_errors=True)
@@ -576,21 +587,14 @@ def _cleanup_staging(folder):
                 entry.unlink(missing_ok=True)
 
 
-def _stop_group(process):
-    if process.poll() is not None:
-        return
+def _read_prepare_output(tag, stream, output):
     try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    try:
-        process.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait()
+        while chunk := stream.read1(4096):
+            output.put((tag, chunk))
+    except OSError as error:
+        output.put((tag, error))
+    finally:
+        output.put((tag, b''))
 
 
 def _extract_prepare_error(last_json, stderr_text):
@@ -610,124 +614,109 @@ def _extract_prepare_error(last_json, stderr_text):
     }
 
 
-def prepare_project(folder, name, channel):
+def _prepare_object(line):
+    try:
+        value = json.loads(line.decode('utf-8', errors='replace'))
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def prepare_project(folder, name, channel, *, scene=True):
     """Prepara os pacotes do projeto em subprocesso enviando progresso e aceitando cancelamento."""
     env = os.environ.copy()
     env['UMBRA_PROJECT'] = str(folder)
-    process = subprocess.Popen(
-        [sys.executable, str(ENGINE / 'scene' / 'pack.py'), 'build', '--progress-json'],
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=False,
-        start_new_session=True,
-    )
-    selector = selectors.DefaultSelector()
-    out_buf = b''
-    err_buf = b''
-    chan_buf = b''
-    last_json = None
     try:
-        os.set_blocking(process.stdout.fileno(), False)
-        os.set_blocking(process.stderr.fileno(), False)
-        selector.register(process.stdout, selectors.EVENT_READ, 'stdout')
-        selector.register(process.stderr, selectors.EVENT_READ, 'stderr')
-        selector.register(channel, selectors.EVENT_READ, 'channel')
+        process = ipc.launch_tree(
+            [sys.executable, str(ENGINE / 'scene' / 'pack.py'), 'build', '--progress-json', '--editor',
+             *([] if scene else ['--no-scene'])],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+    except OSError as error:
+        return {'erro': _extract_prepare_error(None, f'Falha ao iniciar o preparo: {error}')}
+    output = SimpleQueue()
+    streams = {'stdout': process.stdout, 'stderr': process.stderr}
+    readers = []
+    outstanding = len(streams)
+    out_buf = chan_buf = b''
+    err_buf = bytearray()
+    last_json = None
+    stopped = succeeded = False
 
-        open_streams = {'stdout', 'stderr'}
-        while open_streams:
-            for key, _mask in selector.select(timeout=0.2):
-                tag = key.data
-                if tag == 'channel':
-                    try:
-                        chunk = channel.recv(4096)
-                    except OSError:
-                        chunk = b''
-                    if not chunk:
-                        _stop_group(process)
-                        _cleanup_staging(folder)
-                        return 'fechado'
-                    chan_buf += chunk
-                    while b'\n' in chan_buf:
-                        raw_line, chan_buf = chan_buf.split(b'\n', 1)
-                        line = raw_line.decode('utf-8', errors='replace').strip()
-                        if not line:
-                            continue
-                        try:
-                            req = json.loads(line)
-                        except ValueError:
-                            continue
-                        if isinstance(req, dict) and req.get('op') == 'cancelar':
-                            _stop_group(process)
-                            _cleanup_staging(folder)
-                            return 'cancelado'
+    def on_stdout(line):
+        nonlocal last_json
+        event = _prepare_object(line)
+        if event is None:
+            return
+        if 'etapa' in event:
+            send_line(channel, {'preparando': {
+                'nome': name, 'pasta': folder, 'etapa': event['etapa'], 'progresso': event.get('progresso'),
+            }})
+        else:
+            last_json = event
+
+    try:
+        for tag, stream in streams.items():
+            reader = Thread(target=_read_prepare_output, args=(tag, stream, output))
+            reader.start()
+            readers.append(reader)
+        while True:
+            # Só esta rotina lê o canal durante o preparo; os leitores drenam apenas os pipes.
+            if select.select([channel], [], [], 0.05 if output.empty() else 0)[0]:
+                try:
+                    chunk = channel.recv(4096)
+                except OSError:
+                    chunk = b''
+                if not chunk:
+                    return 'fechado'
+                *lines, chan_buf = (chan_buf + chunk).split(b'\n')
+                for line in lines:
+                    request = _prepare_object(line)
+                    if request is not None and request.get('op') == 'cancelar':
+                        return 'cancelado'
+            # Volta ao canal mesmo se o filho produzir saída continuamente.
+            for _ in range(64):
+                try:
+                    tag, chunk = output.get_nowait()
+                except Empty:
+                    break
+                if isinstance(chunk, OSError):
+                    raise chunk
+                if not chunk:
+                    if tag == 'stdout' and out_buf:
+                        on_stdout(out_buf)
+                    outstanding -= 1
+                elif tag == 'stderr':
+                    err_buf.extend(chunk)
                 else:
-                    chunk = os.read(key.fileobj.fileno(), 4096)
-                    if not chunk:
-                        selector.unregister(key.fileobj)
-                        open_streams.discard(tag)
-                        continue
-                    if tag == 'stderr':
-                        err_buf += chunk
-                    else:
-                        out_buf += chunk
-                        while b'\n' in out_buf:
-                            raw_line, out_buf = out_buf.split(b'\n', 1)
-                            line = raw_line.decode('utf-8', errors='replace').strip()
-                            if not line:
-                                continue
-                            try:
-                                event = json.loads(line)
-                            except ValueError:
-                                continue
-                            if isinstance(event, dict) and 'etapa' in event:
-                                _send_line(channel, {
-                                    'preparando': {
-                                        'nome': name,
-                                        'pasta': folder,
-                                        'etapa': event['etapa'],
-                                        'progresso': event.get('progresso'),
-                                    }
-                                })
-                            elif isinstance(event, dict):
-                                last_json = event
-        process.wait()
-        if out_buf.strip():
-            try:
-                event = json.loads(out_buf.decode('utf-8', errors='replace').strip())
-                if isinstance(event, dict):
-                    last_json = event
-            except ValueError:
-                pass
+                    *lines, out_buf = (out_buf + chunk).split(b'\n')
+                    for line in lines:
+                        on_stdout(line)
+            if not stopped and process.poll() is not None:
+                ipc.close_tree(process, grace=2)
+                stopped = True
+            if stopped and not outstanding:
+                break
         if process.returncode != 0:
-            _cleanup_staging(folder)
             return {'erro': _extract_prepare_error(last_json, err_buf.decode('utf-8', errors='replace'))}
+        succeeded = True
         return {'ok': True}
-    except (BrokenPipeError, ConnectionResetError):
-        _stop_group(process)
-        _cleanup_staging(folder)
+    except ConnectionError:
         return 'fechado'
     finally:
-        selector.close()
-        if process.poll() is None:
-            _stop_group(process)
+        try:
+            if not stopped:
+                ipc.close_tree(process, grace=2)
+        finally:
+            for reader in readers:
+                reader.join()
+            for stream in streams.values():
+                stream.close()
+        if not succeeded:
             _cleanup_staging(folder)
-        process.stdout.close()
-        process.stderr.close()
 
 
-def _peek_project(project_id):
-    config_path = _config_path()
-    with _lock_registry(config_path):
-        data, _warning = _load_registry_locked(config_path)
-        idx = _find_entry_index(data['projetos'], project_id)
-        if idx is None:
-            raise Invalid(str(project_id), 'id', 'projeto não está na lista',
-                          'Atualize a lista de projetos')
-        return describe(data['projetos'][idx]['pasta'])
-
-
-def _state_response(tela, *, erro=None, aberto=None, include_preparing=False):
+def _state_response(tela, *, erro=None, aberto=None):
     state = list_state(tela=tela)
     response = {
         'projetos': state['projetos'],
@@ -738,12 +727,10 @@ def _state_response(tela, *, erro=None, aberto=None, include_preparing=False):
         'erro': erro,
         'aberto': aberto,
     }
-    if include_preparing:
-        response['preparando'] = None
     return response, state
 
 
-def serve(channel, tela='projetos', prepare=None):
+def serve(channel, tela='projetos'):
     """Atende pedidos JSON por linha de um cliente do menu de projetos."""
     first = True
     while True:
@@ -760,7 +747,6 @@ def serve(channel, tela='projetos', prepare=None):
             continue
         erro = None
         aberto = None
-        cancelled = False
         try:
             req = json.loads(line)
             if not isinstance(req, dict):
@@ -769,47 +755,14 @@ def serve(channel, tela='projetos', prepare=None):
             if op == 'estado':
                 pass
             elif op == 'criar':
-                if prepare is not None:
-                    desc = create(
-                        req.get('nome'),
-                        req.get('pasta'),
-                        req.get('modelo', 'casa'),
-                        register=True,
-                        opened=False,
-                    )
-                    _send_line(channel, {
-                        'preparando': {
-                            'nome': desc['nome'],
-                            'pasta': desc['pasta'],
-                            'etapa': 'Verificando pacotes',
-                            'progresso': None,
-                        }
-                    })
-                    outcome = prepare(desc['pasta'], desc['nome'], channel)
-                    if outcome == 'fechado':
-                        return None
-                    if outcome == 'cancelado':
-                        cancelled = True
-                    elif isinstance(outcome, dict) and outcome.get('erro'):
-                        erro = outcome['erro']
-                    elif outcome is False:
-                        erro = {
-                            'campo': 'pacotes',
-                            'causa': 'falha ao preparar pacotes',
-                            'correcao': 'Verifique os arquivos do projeto e execute ./engine/run project build.',
-                        }
-                    else:
-                        mark_opened(desc['pasta'])
-                        aberto = desc['pasta']
-                else:
-                    desc = create(
-                        req.get('nome'),
-                        req.get('pasta'),
-                        req.get('modelo', 'casa'),
-                        register=True,
-                        opened=True,
-                    )
-                    aberto = desc['pasta']
+                desc = create(
+                    req.get('nome'),
+                    req.get('pasta'),
+                    req.get('modelo', 'casa'),
+                    register=True,
+                    opened=True,
+                )
+                aberto = desc['pasta']
             elif op == 'adicionar':
                 add_project(req.get('pasta'))
             elif op == 'localizar':
@@ -821,36 +774,7 @@ def serve(channel, tela='projetos', prepare=None):
             elif op == 'preferencia':
                 set_preference(req.get('abrir_ultimo', False))
             elif op == 'abrir':
-                if prepare is not None:
-                    desc = _peek_project(req.get('id'))
-                    _send_line(channel, {
-                        'preparando': {
-                            'nome': desc['nome'],
-                            'pasta': desc['pasta'],
-                            'etapa': 'Verificando pacotes',
-                            'progresso': None,
-                        }
-                    })
-                    outcome = prepare(desc['pasta'], desc['nome'], channel)
-                    if outcome == 'fechado':
-                        return None
-                    if outcome == 'cancelado':
-                        cancelled = True
-                    elif isinstance(outcome, dict) and outcome.get('erro'):
-                        erro = outcome['erro']
-                    elif outcome is False:
-                        erro = {
-                            'campo': 'pacotes',
-                            'causa': 'falha ao preparar pacotes',
-                            'correcao': 'Verifique os arquivos do projeto e execute ./engine/run project build.',
-                        }
-                    else:
-                        mark_opened(desc['pasta'])
-                        aberto = desc['pasta']
-                else:
-                    aberto = open_project(req.get('id'))
-            elif op == 'cancelar':
-                pass
+                aberto = open_project(req.get('id'))
             else:
                 raise Invalid('protocol', 'op', f'operação desconhecida: {op}',
                               'Use estado, criar, adicionar, localizar, esquecer, favorito, preferencia ou abrir')
@@ -860,17 +784,7 @@ def serve(channel, tela='projetos', prepare=None):
             else:
                 erro = {'campo': 'pedido', 'causa': f'JSON inválido: {error}',
                         'correcao': 'Envie uma linha JSON válida'}
-        if cancelled:
-            response, _state = _state_response(tela, erro=None, aberto=None, include_preparing=True)
-            _send_line(channel, response)
-            first = False
-            continue
-        response, state = _state_response(
-            tela,
-            erro=erro,
-            aberto=aberto,
-            include_preparing=(prepare is not None and erro is not None),
-        )
+        response, state = _state_response(tela, erro=erro, aberto=aberto)
         if first and erro is None and state['aviso']:
             response['erro'] = {
                 'campo': 'cadastro',
@@ -878,34 +792,26 @@ def serve(channel, tela='projetos', prepare=None):
                 'correcao': 'Adicione novamente suas pastas com Abrir pasta...',
             }
         first = False
-        _send_line(channel, response)
+        send_line(channel, response)
         if aberto is not None:
             return aberto
 
 
-def choose(tela='projetos', *, prepare=None):
+def choose(tela='projetos'):
     """Abre o menu gráfico de projetos via socketpair e devolve a pasta escolhida."""
     seed_default()
-    binary = ENGINE / 'build' / 'umbra-menu'
+    binary = ENGINE / 'build' / MENU_EXE
     if not binary.is_file():
         raise Invalid('projects', 'umbra-menu', f'menu ausente: {binary}',
                       'Compile a engine com ./engine/run build.')
-    parent, child = socket.socketpair()
-    process = None
+    parent, process = ipc.launch_channel([str(binary)], '--fd')
     try:
-        process = subprocess.Popen(
-            [str(binary), '--fd', str(child.fileno())],
-            pass_fds=(child.fileno(),),
-        )
-        child.close()
-        return serve(parent, tela=tela, prepare=prepare)
-    except (BrokenPipeError, ConnectionResetError):
+        with parent:
+            return serve(parent, tela=tela)
+    except ConnectionError:
         return None  # A janela foi fechada no meio de um pedido.
     finally:
-        child.close()
-        parent.close()
-        if process is not None:
-            process.wait()
+        ipc.finish_window(process)
 
 
 def _guard(function):

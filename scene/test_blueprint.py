@@ -294,15 +294,15 @@ class BlueprintTargets(unittest.TestCase):
                        ['a.resultado b.a', 'b.resultado a.a'])
 
     def test_every_domain_is_listed_for_both_languages(self):
-        venn = ENGINE / 'venn'
-        listed = {line.split('"')[1].removeprefix('nodes/') for line in (venn / 'nodes.inc').read_text(encoding='utf-8').splitlines()
+        blueprints = ENGINE / 'src/blueprint'
+        listed = {line.split('"')[1].removeprefix('nodes/') for line in (blueprints / 'nodes.inc').read_text(encoding='utf-8').splitlines()
                   if line.startswith('#include')}
         # nodes.inc também cita, sob __has_include, os domínios que ainda não têm arquivo.
-        self.assertLessEqual({path.name for path in (venn / 'nodes').glob('*.inc')}, listed)
+        self.assertLessEqual({path.name for path in (blueprints / 'nodes').glob('*.inc')}, listed)
 
 
 # Banco de prova compilado com a mesma base do footing, trocando só a sonda.
-SOURCES = tuple(s for s in test_footing.SOURCES if s != 'scene/footing_probe.cpp') + ('scene/blueprint_probe.cpp',)
+SOURCES = tuple(s for s in test_footing.SOURCES if s != 'tests/native/footing_probe.cpp') + ('tests/native/blueprint_probe.cpp',)
 NPC = 'casa/npc/ana'
 FERIDA = dict(kind='Ferida', part='Tronco', side='Frente', along=.5, radius=.06, amount=1, age=0)
 MARCA = dict(tipo='Ferida', parte='Tronco', lado='Frente', altura=.5, raio=.06, forca=1, idade=0)
@@ -338,7 +338,7 @@ class BlueprintMarks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = TemporaryDirectory()
-        cls.probe = compile_probe(Path(cls.tmp.name) / 'agora', SOURCES, ('-iquote', ENGINE / 'venn'))
+        cls.probe = compile_probe(Path(cls.tmp.name) / 'agora', SOURCES, ('-iquote', ENGINE / 'src'))
 
     @classmethod
     def tearDownClass(cls):

@@ -56,6 +56,94 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(probe.returncode, 0, probe.stderr)
         self.assertEqual(Path(probe.stdout.strip()).resolve(), expected_root)
 
+    def test_module_approval_is_local_and_bound_to_binary(self):
+        import native_module
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'projeto.json').write_text(json.dumps(dict(nome='Teste', planta='casa.json', modulo='teste')))
+            with mock.patch.dict(os.environ, UMBRA_PROJECT=tmp, XDG_CONFIG_HOME=str(root / 'config')), \
+                    mock.patch.object(native_module, 'STAMP', root / 'sem-stamp.hpp'):
+                module = project.native_module()
+                module.parent.mkdir(parents=True)
+                with self.assertRaisesRegex(ValueError, 'ausente'):
+                    native_module.arguments()
+                module.write_bytes(b'v1')
+                with self.assertRaisesRegex(ValueError, 'não autorizado'):
+                    native_module.arguments()
+                native_module.approve(None)
+                self.assertEqual(native_module.arguments(), ['--modulo', str(module)])
+                module.write_bytes(b'v2')
+                with self.assertRaisesRegex(ValueError, 'não autorizado'):
+                    native_module.arguments()
+
+    def test_module_rejects_module_from_other_engine_build(self):
+        import native_module
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'projeto.json').write_text(json.dumps(dict(nome='Teste', planta='casa.json', modulo='teste')))
+            motor = root / 'motor'
+            motor.mkdir()
+            stamp = motor / 'baraggan_build.hpp'
+            exe = motor / 'vigilia-engine'
+            stamp.write_text('#define BARAGGAN_BUILD "' + 'a' * 64 + '"\n')
+            exe.write_bytes(b'exe')
+            os.utime(stamp, ns=(1_000_000_000, 1_000_000_000))
+            os.utime(exe, ns=(2_000_000_000, 2_000_000_000))
+            with mock.patch.dict(os.environ, UMBRA_PROJECT=tmp, XDG_CONFIG_HOME=str(root / 'config')), \
+                    mock.patch.object(native_module, 'STAMP', stamp), mock.patch.object(native_module, 'EXE', exe):
+                module = project.native_module()
+                module.parent.mkdir(parents=True)
+                module.write_bytes(b'modulo sem o hash')
+                native_module.approve(None)
+                with self.assertRaisesRegex(ValueError, 'outra compilação'):
+                    native_module.arguments()
+                module.write_bytes(b'modulo ' + ('a' * 64).encode())
+                native_module.approve(None)
+                self.assertEqual(native_module.arguments(), ['--modulo', str(module)])
+
+    def test_build_recompiles_module_only_after_trust(self):
+        import argparse
+        import dev
+        import native_module
+        commands = []
+
+        class FakeProcess:
+            def __init__(self, command, **kwargs):
+                commands.append(command)
+                self.stdout = []
+                self.returncode = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'projeto.json').write_text(json.dumps(dict(nome='Teste', planta='casa.json', modulo='teste')))
+            (root / 'nativo').mkdir()
+            (root / 'nativo' / 'CMakeLists.txt').write_text('')
+            build = root / 'build'
+            dev_dir = build / 'dev'
+            dev_dir.mkdir(parents=True)
+            args = argparse.Namespace(command='build', engine_only=True, module=False, affected=False, json=True)
+            with mock.patch.dict(os.environ, UMBRA_PROJECT=str(root), XDG_CONFIG_HOME=str(root / 'config')), \
+                    mock.patch.object(dev, 'BUILD', build), mock.patch.object(dev, 'DEV', dev_dir), \
+                    mock.patch.object(dev.subprocess, 'Popen', FakeProcess), \
+                    mock.patch.object(dev.diagnostics, 'snapshot'):
+                dev.compile_locked(args)
+                self.assertNotIn('modulo', commands[-1])
+                module = project.native_module()
+                module.parent.mkdir(parents=True, exist_ok=True)
+                module.write_bytes(b'modulo')
+                native_module.approve(None)
+                native_module.trust_source()
+                commands.clear()
+                dev.compile_locked(args)
+                self.assertIn('modulo', commands[-1])
+                self.assertIn(f'-DBARAGGAN_MODULO={project.ROOT / "nativo"}', commands[0])
+
     def test_custom_project_via_env_and_cli_flag(self):
         with TemporaryDirectory() as temp:
             custom = Path(temp).resolve() / 'meu-jogo'

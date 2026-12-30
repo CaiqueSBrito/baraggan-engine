@@ -22,19 +22,29 @@ _WOOD = 'skirting'
 _PLASTER = 'limewash'
 _BARK = 'frame_recess'
 _IVORY = 'electrical_ivory'
+_SOIL, _SOIL_METERS = 'rua_terra', .75
+_GRASS = _LEAF, 'paint_moss', 'paint_ochre'
+_GRASS_REACH = 1.42
 
 MATERIALS = {
-    _CONCRETE: {'color': [152, 144, 128], 'roughness': .91, 'metalness': 0, 'pattern': 'plaster'},
-    _EARTH: {'color': [102, 85, 65], 'roughness': .98, 'metalness': 0, 'pattern': 'plaster'},
+    _CONCRETE: {'color': [145, 139, 126], 'roughness': .91, 'metalness': 0, 'pattern': 'plaster', 'scan': 'concreto-usado', 'detail2k': True},
+    _EARTH: {'color': [109, 88, 65], 'roughness': .94, 'metalness': 0, 'pattern': 'terrain_splat',
+             'scan': 'terra-quintal', 'detail2k': ['grounds_sand', 'grounds_gravel']},
     _CLAY: {'color': [112, 72, 57], 'roughness': .86, 'metalness': 0, 'pattern': 'plaster'},
-    _IRON: {'color': [80, 84, 75], 'roughness': .65, 'metalness': .72},
+    _IRON: {'color': [80, 84, 75], 'roughness': .65, 'metalness': .72, 'pattern': 'metal'},
     _LEAF: {'color': [104, 117, 70], 'roughness': .83, 'metalness': 0},
 }
+MESH_MATERIALS = (*MATERIALS, _WOOD, _PLASTER, _BARK, _IVORY, *_GRASS[1:])
+MATERIALS.update({
+    'grounds_sand': {'color': [162, 136, 98], 'roughness': .93, 'metalness': 0, 'scan': 'areia'},
+    'grounds_gravel': {'color': [113, 106, 90], 'roughness': .76, 'metalness': 0, 'scan': 'cascalho'},
+})
 
 _LOT_LEFT, _LOT_RIGHT, _STREET, _BACK = -7., 12., -7., 20.
 ROOMS = -6.2, 11.2, -5.5, 19.  # Onde pode haver cômodo: X e Z, no eixo das paredes.
 _WALL = .05  # Do eixo à face externa da parede.
 _GATE = 4.03  # Meio do portão.
+_GATE_HINGE = 3.10, _STREET + .09
 _BACK_PATH = 3.65  # Porta dos fundos que alinha as placas do quintal.
 # Os vasos acompanham a casa a partir desta posição de referência.
 _SIDE_AT, _FRONT_AT = -2.54, -.78
@@ -50,6 +60,7 @@ _BACK_POTS = ((7.95, 17.01, .32, .52), (8.63, 17.14, .27, .42), (8.36, 17.80, .2
 _WEEDS = ((-6.48, 3.73), (-6.32, 8.74), (-6.42, 12.02), (11.29, .14), (11.36, 3.45), (11.19, 9.10), (11.35, 12.58))
 _EAVE, _GUTTER = .37, .18  # Beiral além da parede e calha além do beiral.
 _PITCH = 2.18 / 7.41
+_COAT, _BREACH = .024, .04  # Reboco posto sobre um muro pronto e fundo de uma falha aberta na própria parede.
 _LOW_RISE = .85  # Telhado encostado em um pavimento: fica abaixo das janelas de cima.
 
 _Vec = tuple[float, float, float]
@@ -123,12 +134,13 @@ class _Surface:
         self.faces.extend(((a, b, c), (a, c, d)))
 
     def block(self, x0: float, x1: float, y0: float, y1: float, z0: float, z1: float,
-              ao: float = 1., *, across: bool = False) -> None:
+              ao: float = 1., *, across: bool = False, front: bool = True) -> None:
         a, b, c, d = (x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)
         e, f, g, h = (x0, y1, z0), (x1, y1, z0), (x1, y1, z1), (x0, y1, z1)
         self.polygon((a, b, c, d), ao, along=(0., 0., 1.) if across else None)
         self.polygon((e, h, g, f), ao, along=(0., 0., 1.) if across else None)
-        self.polygon((a, e, f, b), ao, along=(1., 0., 0.))
+        if front:
+            self.polygon((a, e, f, b), ao, along=(1., 0., 0.))
         self.polygon((b, f, g, c), ao, along=(0., 0., 1.))
         self.polygon((c, g, h, d), ao, along=(1., 0., 0.))
         self.polygon((d, h, e, a), ao, along=(0., 0., 1.))
@@ -324,7 +336,9 @@ def build(outlines: _Outlines, entrances) -> tuple[list[_Box], list[dict]]:
     for lo, hi in ((_LOT_LEFT, 3.10), (4.96, _LOT_RIGHT)):
         _box(boxes, _CONCRETE, lo, hi, -.04, .63, _STREET, -6.77)
         boxes[-1]['part'] = 'boundary/front-left' if lo == _LOT_LEFT else 'boundary/front-right'
-    _box(boxes, _IRON, 3.10, 4.96, -.02, .64, _STREET, -6.82)
+    # Aberto para dentro, tanto na planta avulsa quanto no bairro.
+    hx, hz = _GATE_HINGE
+    _box(boxes, _IRON, hx - .09, hx + .09, -.02, .64, hz, hz + 1.86)
     boxes[-1]['part'] = 'gate/front'
     for x in (2.96, 5.10):
         _box(boxes, _CONCRETE, x - .15, x + .15, -.03, 1.40, _STREET, -6.66)
@@ -351,7 +365,7 @@ def build(outlines: _Outlines, entrances) -> tuple[list[_Box], list[dict]]:
 
 
 def _ground(surface: _Surface, x0: float, x1: float, z0: float, z1: float, *,
-            y: float = 0., ao: float = 1., sample: float = 0.) -> None:
+            y: float = 0., ao: float = 1., sample: float = 0., meters: float = 1.) -> None:
     nx, nz = (ceil((x1 - x0) / sample), ceil((z1 - z0) / sample)) if sample else (1, 1)
     base = len(surface.positions)
     for j in range(nz + 1):
@@ -364,7 +378,7 @@ def _ground(surface: _Surface, x0: float, x1: float, z0: float, z1: float, *,
                 edge = min(x + 7., 12. - x, z + 7., 20. - z)
                 shade -= .11 * max(0., 1. - edge / .8)
                 shade -= .045 * (.5 + .5 * sin(x * 1.83 + z * 1.38) * cos(z * 2.17 - x))
-            q = surface.vertex((x, y, z), (0., 1., 0.), (x, -z), shade)
+            q = surface.vertex((x, y, z), (0., 1., 0.), (x/meters, -z/meters), shade)
             if i and j:
                 a = base + (j - 1) * (nx + 1) + i - 1
                 surface.quad(a, q - 1, q, a + 1)
@@ -391,10 +405,45 @@ def _joints(start: float, end: float) -> list[float]:
 def _paving(s: _Surfaces, site: _Site) -> None:
     earth = s[_EARTH]
     left, front, right, rear = site.left, site.front, site.right, site.rear
+    rng = Random(9821)
+    foliage = Random(9822)
+    pots = [(x,z,r) for x,z,r,_ in site.pots]
+    if site.tree:
+        pots.append((_TREE_X,_TREE_Z,.32))
 
     def soil(x0: float, z0: float, x1: float, z1: float, ao: float, sample: float) -> None:
-        if x1 > x0 and z1 > z0:
-            _ground(earth, x0, x1, z0, z1, ao=ao, sample=sample)
+        if x1 <= x0 or z1 <= z0:
+            return
+        first = len(earth.positions)
+        near_bed = site.bed and z0 < _BED[-1][3] + 1 and z1 > _BED[-1][2] - 1
+        _ground(earth, x0, x1, z0, z1, ao=ao, sample=min(sample, .36 if near_bed else .72), meters=.75)
+        # Pintura de vértices: duas máscaras interpoladas; UV métrica reconstruída no shader.
+        for i in range(first, len(earth.positions)):
+            x, _, z = earth.positions[i]
+            edge = min(x-_LOT_LEFT, _LOT_RIGHT-x, z-_STREET, _BACK-z,
+                       *(hypot(max(a-x, x-c, 0), max(b-z, z-d, 0)) for a,b,c,d in site.outline))
+            bed = min(hypot(max(a-x, x-b, 0), max(c-z, z-d, 0)) for a,b,c,d in _BED) if site.bed else 10.
+            sand = max(0., 1. - bed / 1.15)
+            gravel = max(0., 1. - min(edge / .92, bed / .29))
+            earth.uv[i] = (64. + sand, gravel)
+        width = min(x1-x0,z1-z0)
+        if ao >= .98 or width < .50:
+            return  # A terra fica exposta nas trilhas de passagem.
+        for _ in range(min(13,round((x1-x0)*(z1-z0)*.68))):
+            gx, gz = (a+(b-a)*(.5-.5*cos(pi*rng.random())) for a,b in ((x0,x1),(z0,z1)))
+            dry = rng.uniform(.1,.49)
+            for _ in range(rng.randint(2,4)):
+                h = min(rng.uniform(.13,.23),width*.34)
+                margin = _GRASS_REACH*h
+                x = min(max(gx+rng.uniform(-.29,.29),x0+margin),x1-margin)
+                z = min(max(gz+rng.uniform(-.29,.29),z0+margin),z1-margin)
+                if any(hypot(x-u,z-v) < r+margin for u,v,r in pots):
+                    continue
+                if site.bed and any(a-margin < x < b+margin and c-margin < z < d+margin for a,b,c,d in _BED):
+                    continue
+                _grass(s,(x,0.,z),h,round(h*145),.0055,dry,rng)
+                if h > .18 and foliage.random() < .25:
+                    _tuft(s, (x, 0., z), margin * .72, h * 1.9, 12, foliage)
 
     # Trilhas mais compactadas junto às laterais, sem sobrepor o solo adjacente.
     for x0, x1, shade in ((_LOT_LEFT, -6.04, .89), (-6.04, -5.28, .98), (-5.28, left, .92)):
@@ -469,8 +518,237 @@ def _tube(s: _Surface, start: _Vec, end: _Vec, r0: float, r1: float, sides: int,
         s.polygon([s.positions[base + 2 * j + 1] for j in range(sides)], ao)
 
 
+def _fade(s: _Surface, rows, z: float) -> None:
+    """Faixa colada à parede virada para -Z: `rows` sobem, de +X para -X, com (x, y, sombra) por ponto."""
+    count = len(rows[0])
+    for j, row in enumerate(rows):
+        for i, (x, y, ao) in enumerate(row):
+            q = s.vertex((x, y, z), (0., 0., -1.), (-x, y), ao)
+            if i and j:
+                s.quad(q - count - 1, q - count, q, q - 1)
+
+
+def _damp(s: _Surface, rng: Random, x0: float, x1: float, low: float, high: float, z: float,
+          dry: Callable[[float], float]) -> None:
+    """Umidade que sobe do chão: a própria pintura, escura embaixo e igual a `dry` na borda irregular."""
+    count = max(2, round((x1 - x0) / .32))
+    spots = [(x1 - (x1 - x0) * i / count, low + (high - low) * rng.uniform(.25, 1.)) for i in range(count + 1)]
+    rows = [[(x, low, rng.uniform(.51, .66)) for x, _ in spots],
+            [(x, low + .5 * (top - low), rng.uniform(.65, .79)) for x, top in spots],
+            [(x, top, dry(top)) for x, top in spots]]
+    _fade(s, rows, z)
+
+
+def _moisture(rng: Random, x0: float, x1: float, top: float, dry: float) -> Callable[[float, float], float]:
+    """Sombra (x, y) de um muro úmido: escuro no chão, `dry` no meio e escorrido sob a tampa."""
+    count = max(2, round((x1 - x0) / .32))
+    columns = [(rng.uniform(.51, .66), rng.uniform(.65, .79), top * rng.uniform(.2, .8), rng.uniform(dry - .3, dry))
+               for _ in range(count + 1)]
+
+    def shade(x: float, y: float) -> float:
+        at = (x - x0) / (x1 - x0) * count
+        i = min(count - 1, max(0, int(at)))
+        tones = []
+        for foot, middle, rise, drip in columns[i:i + 2]:
+            half = rise / 2
+            tones.append(foot + (middle - foot) * y / half if y < half else
+                         middle + (dry - middle) * (y - half) / half if y < rise else
+                         dry + (drip - dry) * (y - rise) / (top - rise))
+        return tones[0] + (tones[1] - tones[0]) * (at - i)
+
+    return shade
+
+
+class _Wound(NamedTuple):
+    """Falha de reboco numa parede virada para -Z."""
+    rect: _Rect  # x0, x1, y0, y1: o trecho da parede refeito em volta da falha.
+    rim: list[tuple[_UV, _UV]]  # Ponta esquerda e direita da borda quebrada, de baixo para cima.
+
+    def bands(self) -> list[list[_UV]]:
+        """A abertura em faixas convexas, na ordem de `polygons`."""
+        return [[a, c, d, b] for (a, b), (c, d) in pairwise(self.rim)]
+
+
+def _wound(rng: Random, x0: float, x1: float, y0: float, y1: float, *, grounded: bool) -> _Wound:
+    """Sorteia uma falha dentro do trecho dado: larga na base se `grounded`, ou uma mancha no alto da parede."""
+    low, high, middle, half = y0 + .02, y1 - .02, (x0 + x1) / 2, (x1 - x0) / 2 - .03
+    count = max(4, round((high - low) / .065))
+    step, rim = (high - low) / count, []
+    left, right = rng.uniform(.6, 1.), rng.uniform(.6, 1.)
+    for j in range(count + 1):
+        t = j / count
+        reach = half * (1. - .85 * t ** 3 if grounded else sqrt(sin(pi * (.004 + .992 * t))))
+        # As pontas ficam em nível; no meio, cada lado quebra por conta própria.
+        a, b = (low + step * (j + (rng.uniform(-.3, .3) if 0 < j < count else 0.)) for _ in range(2))
+        rim.append(((middle - reach * left, a), (middle + reach * right, b)))
+        left, right = (min(1., max(.45, side + rng.uniform(-.28, .28))) for side in (left, right))
+    return _Wound((x0, x1, y0, y1), rim)
+
+
+def _lines(low: float, high: float, cuts, cell: float) -> list[float]:
+    """Cortes de uma parede: as bordas dos vãos e, entre elas, passos de até `cell`."""
+    edges = [low]
+    for cut in (*sorted(cut for cut in cuts if cut < high - .004), high):
+        if cut - edges[-1] > .004:
+            edges.append(cut)
+    result = [low]
+    for a, b in pairwise(edges):
+        count = ceil((b - a) / cell)
+        result.extend(a + (b - a) * (i + 1) / count for i in range(count))
+    return result
+
+
+def _facing(s: _Surface, *corners: int) -> None:
+    """Leque de triângulos virado para -Z, seja qual for o sentido dos vértices."""
+    for b, c in pairwise(corners[1:]):
+        (x, y, _), (x1, y1, _), (x2, y2, _) = (s.positions[i] for i in (corners[0], b, c))
+        s.faces.append((corners[0], b, c) if (x1 - x) * (y2 - y) < (y1 - y) * (x2 - x) else (corners[0], c, b))
+
+
+def _lace(s: _Surface, one: Sequence[int], other: Sequence[int], axis: int) -> None:
+    """Costura duas linhas paralelas de vértices, ordenadas em `axis`, sem deixar vértice solto numa aresta."""
+    i = j = 0
+    while i + 1 < len(one) or j + 1 < len(other):
+        if j + 1 == len(other) or (i + 1 < len(one) and
+                                   s.positions[one[i + 1]][axis] <= s.positions[other[j + 1]][axis]):
+            _facing(s, one[i], one[i + 1], other[j])
+            i += 1
+        else:
+            _facing(s, one[i], other[j + 1], other[j])
+            j += 1
+
+
+def _sheet(s: _Surface, x0: float, x1: float, y0: float, y1: float, shade: Callable[[float, float], float],
+           holes: Sequence[_Rect] = (), wounds: Sequence[_Wound] = (), *, z: float = 0., cell: float = 1.7) -> None:
+    """Parede virada para -Z, dividida para receber a luz indireta e aberta em `holes` (x0, x1, y0, y1) e `wounds`."""
+    gaps = [*holes, *(wound.rect for wound in wounds)]
+    us = _lines(x0, x1, [u for gap in gaps for u in gap[:2]], cell)
+    vs = _lines(y0, y1, [v for gap in gaps for v in gap[2:]], cell)
+    corners: dict[tuple[int, int], int] = {}
+
+    def vertex(x: float, y: float) -> int:
+        return s.vertex((x, y, z), (0., 0., -1.), (-x, y), shade(x, y))
+
+    def corner(i: int, j: int) -> int:
+        if (i, j) not in corners:
+            corners[i, j] = vertex(us[i], vs[j])
+        return corners[i, j]
+
+    for j, (low, high) in enumerate(pairwise(vs)):
+        for i, (a, b) in enumerate(pairwise(us)):
+            u, v = (a + b) / 2, (low + high) / 2
+            if not any(left < u < right and bottom < v < top for left, right, bottom, top in gaps):
+                s.quad(corner(i + 1, j), corner(i, j), corner(i, j + 1), corner(i + 1, j + 1))
+
+    def nearest(lines: Sequence[float], value: float) -> int:
+        return min(range(len(lines)), key=lambda k: abs(lines[k] - value))
+
+    for (left, right, bottom, top), rim in wounds:
+        i0, i1, j0, j1 = nearest(us, left), nearest(us, right), nearest(vs, bottom), nearest(vs, top)
+        # Uma moldura estreita liga a malha regular da parede às alturas da borda quebrada.
+        a, b, c, d = us[i0] + .012, us[i1] - .012, vs[j0] + .012, vs[j1] - .012
+        west, east = ([vertex(x, y) for y in (c, *(pair[side][1] for pair in rim), d)]
+                      for side, x in enumerate((a, b)))
+        near, far = ([vertex(*pair[side]) for pair in rim] for side in (0, 1))
+        _lace(s, [corner(i0, j) for j in range(j0, j1 + 1)], west, 1)
+        _lace(s, [corner(i1, j) for j in range(j0, j1 + 1)], east, 1)
+        _lace(s, [corner(i, j0) for i in range(i0, i1 + 1)], (west[0], east[0]), 0)
+        _lace(s, [corner(i, j1) for i in range(i0, i1 + 1)], (west[-1], east[-1]), 0)
+        for outer, inner in ((west, near), (east, far)):
+            _facing(s, outer[0], outer[1], inner[0])
+            _facing(s, outer[-1], outer[-2], inner[-1])
+            for j in range(len(inner) - 1):
+                _facing(s, outer[j + 1], inner[j], inner[j + 1], outer[j + 2])
+        _facing(s, west[0], east[0], far[0], near[0])
+        _facing(s, west[-1], east[-1], far[-1], near[-1])
+
+
+def _across(rim: Sequence[tuple[_UV, _UV]], y: float) -> tuple[float, float]:
+    """Pontas esquerda e direita da falha na altura `y`."""
+    ends = []
+    for side in (0, 1):
+        chain = [pair[side] for pair in rim]
+        (x, low), (x1, high) = next(((a, b) for a, b in pairwise(chain) if y <= b[1]), chain[-2:])
+        ends.append(x + (x1 - x) * min(1., max(0., (y - low) / (high - low))))
+    return ends[0], ends[1]
+
+
+def _bare(s: _Surfaces, detail: _Surfaces, rng: Random, wound: _Wound, *,
+          z: float = 0., depth: float = _BREACH, skin: float = 0.) -> None:
+    """Interior de uma falha já aberta no plano `z`: borda quebrada do reboco, argamassa no fundo e tijolos salientes.
+
+    `skin` é a espessura do que cobre a parede ali. Os tijolos e a argamassa vão em `detail`; de longe fica o barro."""
+    concrete, back = s[_CONCRETE], z + depth
+    inner = []
+    for j, ((a, low), (b, high)) in enumerate(wound.rim):
+        lift = .006 if j == 0 else -.008 if j == len(wound.rim) - 1 else 0.
+        left, right = (min(rng.uniform(.006, .022), .3 * (b - a)) for _ in range(2))
+        inner.append(((a + left, low + lift), (b - right, high + lift)))
+    # A volta sobe pela esquerda e desce pela direita: a borda inclinada olha para dentro da falha.
+    outside, inside = ([*(a for a, _ in rim), *(b for _, b in reversed(rim))] for rim in (wound.rim, inner))
+    worn = [rng.uniform(.74, .98) for _ in outside]
+    for i in range(len(outside)):
+        p, q, r, t = outside[i - 1], outside[i], inside[i], inside[i - 1]
+        concrete.polygon(((*p, z - skin), (*q, z - skin), (*r, back), (*t, back)))
+        concrete.ao[-4:] = worn[i - 1], worn[i], .42, .42
+
+    if detail is not s:
+        _fade(s[_CLAY], [[(*b, .66), (*a, .66)] for a, b in inner], back)
+    rows = []
+    for j, ((a, low), (b, high)) in enumerate(inner):
+        margin, tone = min(.07, .3 * (b - a)), 1. - .3 * j / (len(inner) - 1)  # O reboco de cima sombreia o fundo.
+        deep = .4 if 0 < j < len(inner) - 1 else .34
+        rows.append([(b, high, deep * tone), (b - margin, high, .64 * tone), (a + margin, low, .64 * tone),
+                     (a, low, deep * tone)])
+    _fade(detail[_CONCRETE], rows, back - .004)
+
+    clay = detail[_CLAY]
+    low, high = inner[0][0][1], inner[-1][0][1]
+    courses = max(2, round((high - low) / .075))
+    pitch = (high - low) / courses
+    for j in range(courses):
+        y0, y1 = low + pitch * j + .006, low + pitch * (j + 1) - .006
+        limits = _across(inner, y0), _across(inner, y1)
+        x = wound.rect[0] - .11 * (j % 2)
+        while x < wound.rect[1]:
+            (a0, b0), (a1, b1) = ((max(x, a), min(x + .208, b)) for a, b in limits)
+            x += .22
+            if min(b0 - a0, b1 - a1) < .035 or rng.random() < .06:
+                continue
+            # Na beira, o tijolo acaba na linha do reboco; as quinas são gastas e uma ou outra está lascada.
+            base = (b0, y0), (a0, y0), (a1, y1), (b1, y1)
+            front, chip = z + depth * rng.uniform(.25, .55), rng.randrange(12)
+            face = []
+            for k, (u, v) in enumerate(base):
+                bite = rng.uniform(.008, .015) if k == chip else rng.uniform(.002, .005)
+                face.append((u + (bite if k in (1, 2) else -bite), v + (bite if k < 2 else -bite), front))
+            tone = rng.uniform(.66, 1.)
+            clay.polygon(face, tone, along=(-1., 0., 0.))
+            clay.ao[-4:] = (tone * (.72 if cut else 1.) for cut in (b0 == limits[0][1], a0 == limits[0][0],
+                                                                    a1 == limits[1][0], b1 == limits[1][1]))
+            for k in range(4):
+                # O leito de baixo e o topo só aparecem a quem olha de baixo ou de cima.
+                if k == 0 and y0 < 1.2 or k == 2 and y0 > 2.1:
+                    continue
+                n = (k + 1) % 4
+                clay.polygon(((*base[k], back), (*base[n], back), face[n], face[k]))
+                clay.ao[-4:] = .36, .36, tone * .7, tone * .7
+
+
+def _render(s: _Surfaces, rng: Random, x0: float, x1: float, top: float, z: float, wounds: Sequence[_Wound],
+            cell: float) -> None:
+    """Reboco sobre o muro maciço cuja face -Z está em `z`: as falhas mostram a alvenaria no plano do muro."""
+    cement, face = s[_CONCRETE], z - _COAT
+    _sheet(cement, x0, x1, 0., top, _moisture(rng, x0, x1, top, 1.), wounds=wounds, z=face, cell=cell)
+    cement.polygon(((x0, top, face), (x0, top, z), (x1, top, z), (x1, top, face)), .86)
+    cement.polygon(((x0, 0., face), (x0, 0., z), (x0, top, z), (x0, top, face)), .8)
+    cement.polygon(((x1, top, face), (x1, top, z), (x1, 0., z), (x1, 0., face)), .8)
+    for wound in wounds:
+        _bare(s, s, rng, wound, z=face, depth=_COAT)
+
+
 def _fencing(s: _Surfaces) -> None:
-    iron, cement, clay = s[_IRON], s[_CONCRETE], s[_CLAY]
+    iron, cement = s[_IRON], s[_CONCRETE]
     for x0, x1 in ((_LOT_LEFT, 2.81), (5.25, _LOT_RIGHT)):
         cement.block(x0, x1, .628, .685, -6.989, -6.738, .95)
         for y in (.74, 1.27):
@@ -482,6 +760,7 @@ def _fencing(s: _Surfaces) -> None:
         cement.block(x - .167, x + .167, 1.396, 1.462, -7., -6.644, .98)
 
     # Portão com travessas, batente central e fecho sobre a chapa inferior.
+    first = len(iron.positions)
     for y in (.623, 1.285):
         iron.block(3.105, 4.955, y, y + .038, -6.935, -6.859)
     for i in range(10):
@@ -494,28 +773,38 @@ def _fencing(s: _Surfaces) -> None:
     iron.block(4.015, 4.045, .03, 1.318, -6.82, -6.787, .69)
     _tube(iron, (3.93, .97, -6.799), (4.14, .97, -6.799), .017, .017, 8, .89, caps=True)
     _tube(iron, (3.93, .97, -6.874), (3.93, .97, -6.798), .026, .020, 8, .87, caps=True)
+    hx, hz = _GATE_HINGE
+    for i in range(first, len(iron.positions)):
+        x, y, z = iron.positions[i]
+        nx, ny, nz = iron.normals[i]
+        iron.positions[i] = hx - (z - hz), y, hz + (x - hx)
+        iron.normals[i] = -nz, ny, nx
 
+    # A mureta da rua mofa na base e perde reboco em trechos irregulares.
+    rng = Random(4127)
+    for x0, x1 in ((_LOT_LEFT, 2.81), (5.25, _LOT_RIGHT)):
+        wounds = []
+        for i in range(int((x1 - x0) / 2.6)):
+            x, half = x0 + 1.1 + 2.6 * i + rng.uniform(-.3, .3), rng.uniform(.28, .65)
+            wounds.append(_wound(rng, x - half, x + half, 0., rng.uniform(.26, .5), grounded=True))
+        _render(s, rng, x0, x1, .628, _STREET, wounds, .34)
     cement.block(-7., 12., 1.714, 1.79, 19.71, 20., .92)
     for x0, x1, top in ((-7., -6.73, 1.534), (11.73, 12., 1.43)):
         cement.block(x0, x1, top - .006, top + .066, -6.77, 19.71, .89, across=True)
-    for x in (-6.53, -2.96, .63, 4.21, 7.79, 11.32):
+    pillars = -6.53, -2.96, .63, 4.21, 7.79, 11.32
+    for x in pillars:
         cement.block(x - .092, x + .092, -.015, 1.716, 19.667, 19.787, .87)
-    # Juntas e perdas pontuais de reboco na face voltada ao pátio.
-    for x0, count in ((-5.88, 5), (-1.97, 6), (5.92, 5), (9.77, 4)):
-        for row in range(3):
-            for i in range(count - row):
-                x = x0 + .22 * (i + .5 * row)
-                y = .082 + .104 * row + .009 * sin(i * 4. + row)
-                z = 19.728 + .008 * cos(i + row)
-                shade = .67 + .09 * sin(i * 2. + row)
-                clay.polygon(((x + .207, y, z), (x, y, z),
-                              (x, y + .081, z), (x + .207, y + .081, z)), shade)
-                clay.polygon(((x, y + .081, z), (x, y + .081, 19.751),
-                              (x + .207, y + .081, 19.751), (x + .207, y + .081, z)), shade)
-    for x in (-5.36, -.72, 5.62, 9.23):
-        cement.polygon(((x - .089, .405, 19.745), (x + .007, .72, 19.745),
-                        (x + .069, .541, 19.745), (x + .092, .144, 19.745),
-                        (x - .04, .148, 19.745)), .65)
+    # Perdas de reboco na face do muro dos fundos voltada ao pátio, fora da passagem.
+    wounds = []
+    for i, (a, b) in enumerate(pairwise(pillars)):
+        if a < _BACK_PATH < b:
+            continue
+        x, half = (a + b) / 2 + rng.uniform(-.7, .7), rng.uniform(.4, .7)
+        wounds.append(_wound(rng, x - half, x + half, 0., rng.uniform(.36, .62), grounded=True))
+        if i % 2:
+            x, half = (a + b) / 2 + rng.uniform(-.9, .9), rng.uniform(.25, .45)
+            wounds.append(_wound(rng, x - half, x + half, .82, rng.uniform(1.2, 1.5), grounded=False))
+    _render(s, rng, -6.76, 11.76, 1.714, 19.75, wounds, .6)
 
 
 def _roof(s: _Surfaces, roof: _Roof) -> None:
@@ -747,6 +1036,43 @@ def _pot(s: _Surfaces, x: float, z: float, radius: float, h: float, *,
     s[_EARTH].polygon(soil, .81)
 
 
+def _litter(s: _Surfaces, site: _Site, entrances) -> None:
+    rng = Random(8163)
+    edges = []
+    for a,b,c,d in site.outline:
+        edges.extend(((a,b,c,b), (c,b,c,d), (a,d,a,b), (c,d,a,d)))
+    if site.bed:
+        edges.extend((*a,*b) for a,b in zip(_BED_EDGE, (*_BED_EDGE[1:], _BED_EDGE[0])))
+    blocked = [*site.outline, *site.walks]
+    if site.bed:
+        blocked.extend((a,c,b,d) for a,b,c,d in _BED)
+    for a,b,c,d in edges:
+        length = hypot(c-a,d-b)
+        dx, dz = (c-a)/length, (d-b)/length
+        for _ in range(round(length*9)):
+            along, gap = rng.random()*length, rng.uniform(.085,.26)
+            x, z = a+dx*along+dz*gap, b+dz*along-dx*gap
+            if not (_LOT_LEFT+.1 < x < _LOT_RIGHT-.1 and _STREET+.1 < z < _BACK-.1):
+                continue
+            if any(u-.08 < x < w+.08 and v-.08 < z < t+.08 for u,v,w,t in blocked):
+                continue
+            if any(abs(x-u)<.9 and abs(z-v)<1.2 for u,v,_ in entrances):
+                continue
+            if any(hypot(x-u,z-v)<r+.09 for u,v,r,_ in site.pots):
+                continue
+            kind = rng.random()
+            if kind < .24:
+                _grass(s, (x,0.,z), rng.uniform(.035,.085), 12, .003, .38, rng)
+            elif kind < .48:
+                angle = rng.random()*tau
+                _leaf(s['paint_ochre'], (x,.002,z), (x+.067*cos(angle),.004,z+.067*sin(angle)),
+                      .014, .006, -.12, rng.uniform(.48,.86))
+            else:
+                r = rng.uniform(.009,.036)
+                _tube(s[rng.choice((_CLAY, _CONCRETE, _BARK))], (x,-.004,z),
+                      (x+.24*r,.56*r,z-.14*r), r, .48*r, 6, rng.uniform(.55,.89), caps=True)
+
+
 def _bed_border(s: _Surfaces) -> None:
     # Segmentos alternados indicam tijolos individuais, sem colidir fora do canteiro.
     clay = s[_CLAY]
@@ -801,6 +1127,35 @@ def _tuft(s: _Surfaces, p: _Vec, spread: float, height: float, count: int, rng: 
         start = _add(p, (.05 * dx, 0., .05 * dz))
         _leaf(s[_LEAF], start, tip, spread * rng.uniform(.09, .17),
               spread * rng.uniform(.038, .10), rng.uniform(-.65, .65), rng.uniform(.75, 1.))
+
+
+def _grass(s: _Surfaces, p: _Vec, size: float, count: int, half: float, dry: float, rng: Random) -> None:
+    """Folhas finas de quatro pontos que sobem e tombam; `dry` é a parcela de palha."""
+    for i in range(count):
+        angle, edge = i*2.399963+rng.uniform(-.5,.5), rng.random()**.5
+        spread = size*.4*edge
+        x, y, z = p[0]+cos(angle)*spread, p[1], p[2]+sin(angle)*spread
+        heading = angle+rng.uniform(-.9,.9)
+        ax, az = cos(heading), sin(heading)
+        tone = rng.random()
+        blade = s[_GRASS[2 if tone < dry else 1 if tone < dry+.3 else 0]]
+        step, width = size*rng.uniform(.4,1.)/3, half*rng.uniform(.6,1.)
+        rise = 1.5-edge*rng.uniform(.1,.95)
+        fall = rise*rng.uniform(.2,.5)
+        roll, shade, base = rng.uniform(-.6,.6), rng.uniform(.78,1.), len(blade.positions)
+        for j, (wide, ao) in enumerate(((.75,.42),(1.,.66),(.7,.86),(0.,1.))):
+            up, flat = cos(rise), sin(rise)
+            normal = _unit((-flat*ax,up+.8,-flat*az))
+            for side in (-1,1) if wide else (0,):
+                out = side*wide*width
+                across, lift = out*cos(roll), out*sin(roll)
+                blade.vertex((x-az*across-flat*ax*lift,max(p[1],y+up*lift),z+ax*across-flat*az*lift), normal,
+                             (x+out,z+j*step),ao*shade)
+            x, y, z = x+ax*up*step, y+flat*step, z+az*up*step
+            rise -= fall
+        blade.quad(base,base+1,base+3,base+2)
+        blade.quad(base+2,base+3,base+5,base+4)
+        blade.faces.append((base+4,base+5,base+6))
 
 
 def _canopy(s: _Surfaces, center: _Vec, radii: _Vec, count: int, length: float, rng: Random) -> None:
@@ -867,12 +1222,8 @@ def _plants(s: _Surfaces, site: _Site) -> None:
         _shrub(s, rng)
     if site.tree:
         _tree(s, rng)
-    for i in range(9):
-        x = -6.48 + .36 * (i % 3)
-        z = -5.62 + .26 * i
-        _tuft(s, (x, 0., z), .12, .19, 4, rng)
     for x, z in site.weeds:
-        _tuft(s, (x, 0., z), .17, .22, 5, rng)
+        _grass(s,(x,0.,z),.11,16,.004,.37,rng)
 
 
 def _bench(s: _Surfaces) -> None:
@@ -939,11 +1290,17 @@ def _clothesline(s: _Surfaces) -> None:
                     cloth.quad(a, a + 1, q, q - 1) if sign < 0 else cloth.quad(a, q - 1, q, a + 1)
 
 
-def meshes(make_mesh: _Baker[_Mesh], layers: Mapping[str, int], outlines: _Outlines, entrances) -> list[_Mesh]:
-    """Entrega uma malha estática por material no contrato do empacotador."""
-    surfaces = {name: _Surface() for name in (*MATERIALS, _WOOD, _PLASTER, _BARK, _IVORY)}
+def meshes(make_mesh: _Baker[_Mesh], layers: Mapping[str, int], outlines: _Outlines, entrances, *,
+           terrain: bool = False) -> list[_Mesh]:
+    """Entrega uma malha estática por material no contrato do empacotador.
+
+    Com `terrain`, o chão é o relevo do mundo: não há pavimentação de lote e
+    superfícies vazias não são devolvidas.
+    """
+    surfaces = {name: _Surface() for name in layers}
     site, roofs = _site(outlines, entrances), _all_roofs(outlines)
-    _paving(surfaces, site)
+    if not terrain:
+        _paving(surfaces, site)
     _fencing(surfaces)
     for level, roof in roofs:
         start = {name: len(s.positions) for name, s in surfaces.items()}
@@ -953,9 +1310,10 @@ def meshes(make_mesh: _Baker[_Mesh], layers: Mapping[str, int], outlines: _Outli
                 s.positions[start[name]:] = [(x, y + 3 * (level - 1), z) for x, y, z in s.positions[start[name]:]]
     _facade(surfaces, outlines, roofs, entrances)
     _plants(surfaces, site)
+    _litter(surfaces, site, entrances)
     if site.bench:
         _bench(surfaces)
     if site.line:
         _clothesline(surfaces)
     return [make_mesh(s.positions, s.normals, s.uv, layers[name], s.ao, s.faces)
-            for name, s in surfaces.items()]
+            for name, s in surfaces.items() if s.faces or not terrain]

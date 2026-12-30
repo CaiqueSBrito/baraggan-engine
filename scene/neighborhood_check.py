@@ -15,6 +15,7 @@ from time import perf_counter
 sys.dont_write_bytecode = True
 
 import project
+from host import DAYLIGHT, ENGINE_EXE, LAUNCH
 
 SCENE = Path(__file__).resolve().parent
 ROOT = SCENE.parents[1]
@@ -25,6 +26,8 @@ ZONE = struct.Struct('<5f48s')
 BATCH = struct.Struct('<6f4I')
 NAVIGATION = struct.Struct('<4s2I')
 DETAIL_BATCH = 4
+# Bytes por amostra da grade: 1 = altura f32; 3 = altura f32 mais seis índices e seis pesos u8 (16 bytes).
+SAMPLE_BYTES = {1: 4, 3: 16}
 PROOFS = ('início em A', 'porta A acionada', 'porta A aberta', 'saída de A', 'portão A cruzado',
           'entrada na rua', 'rua entre os lotes', 'rua atravessada', 'portão B cruzado',
           'porta B acionada', 'porta B aberta', 'destino em B')
@@ -49,7 +52,22 @@ def studio_block(path):
         size, = read_struct(stream, length)
         data = json.loads(stream.read(size))
         payload, = read_struct(stream, length)
-        require(stream.tell() + payload == path.stat().st_size, f'Studio truncado: {path}')
+        stream.seek(payload, 1)
+        if 'regional' in data:
+            sectors, = read_struct(stream, length)
+            region = data['regional']
+            import world_delta
+            require(sectors == world_delta.prefix_size(region), f'Setores regionais truncados: {path}')
+            stream.seek(sectors, 1)
+        if 'height_grid' not in data:
+            require(stream.tell() == path.stat().st_size, f'Studio truncado: {path}')
+        else:
+            grid = data['height_grid']
+            require(grid.get('format') in SAMPLE_BYTES, f'Formato de grade desconhecido: {path}')
+            heights_bytes, = read_struct(stream, length)
+            sample = SAMPLE_BYTES[grid['format']]
+            require(heights_bytes == sample * (grid['nx'] + 1) * (grid['nz'] + 1), f'Studio truncado: {path}')
+            require(stream.tell() + heights_bytes == path.stat().st_size, f'Studio truncado: {path}')
     return data
 
 
@@ -280,7 +298,7 @@ def compare_packages(before, after):
 
 def invoke(entry, *options, log, replay_dir=None):
     package = entry['package']
-    argv = ['./engine/run', '--package', package, *map(str, options), '--no-hud']
+    argv = [*LAUNCH, '--package', package, *map(str, options), '--no-hud']
     variables = {'VIGILIA_REPLAY_OUTPUT': str(replay_dir)} if replay_dir is not None else {}
     command = ' '.join(f'{name}={shlex.quote(value)}' for name, value in variables.items())
     command = f'{command} {shlex.join(argv)}'.lstrip()
@@ -387,7 +405,7 @@ def source_digests(paths):
 
 
 def ready_library():
-    executable, library = BUILD/'vigilia-engine', BUILD/'libdaylight.so'
+    executable, library = BUILD / ENGINE_EXE, BUILD / DAYLIGHT
     require(executable.is_file() and os.access(executable, os.X_OK) and library.is_file(),
             'Prepare a engine e libdaylight com ./engine/run build antes de rodar a prova')
     return library

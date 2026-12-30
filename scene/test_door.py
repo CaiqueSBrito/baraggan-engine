@@ -1,4 +1,4 @@
-"""Quem abre portas (venn/navigation.cpp) na Navigator de verdade, numa sala com uma porta na parede x = 0.
+"""Quem abre portas (src/world/navigation.cpp) na Navigator de verdade, numa sala com uma porta na parede x = 0.
 Compila `door_probe.cpp` com a build existente. Rodar: `python3 -m unittest test_door`.
 """
 import json
@@ -11,8 +11,8 @@ from tempfile import TemporaryDirectory
 
 from test_creature import BLUEPRINT, ENGINE, compile_probe
 
-SOURCES = ('venn/navigation.cpp', 'venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'venn/acoustics.cpp',
-           *BLUEPRINT, 'venn/dialogue.cpp', 'venn/mark.cpp', 'scene/door_probe.cpp')
+SOURCES = ('src/world/navigation.cpp', 'src/gameplay/exploration.cpp', 'src/gameplay/playable.cpp', 'src/gameplay/footing.cpp', 'src/audio/acoustics.cpp',
+           *BLUEPRINT, 'src/case/dialogue.cpp', 'src/gameplay/mark.cpp', 'tests/native/door_probe.cpp')
 START = [-2., 0., 1.45]  # Do lado de cá da porta, de frente para ela.
 BEYOND = [2., 0., 1.45]  # Do outro lado.
 RADIUS = .25  # Raio do viajante em probe.
@@ -38,7 +38,7 @@ class Door(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = TemporaryDirectory()
-        cls.probe = compile_probe(Path(cls.tmp.name) / 'agora', SOURCES, ('-iquote', ENGINE / 'venn'))
+        cls.probe = compile_probe(Path(cls.tmp.name) / 'agora', SOURCES, ('-iquote', ENGINE / 'src'))
 
     @classmethod
     def tearDownClass(cls):

@@ -10,7 +10,7 @@ SCENE = Path(__file__).resolve().parent
 ENGINE = SCENE.parent
 
 PROBE_CPP = r'''
-#include "venn/settings.hpp"
+#include "src/app/settings.hpp"
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -63,6 +63,7 @@ int main(int argc, char** argv) {
         s.invertY = true;
         s.vibration = false;
         s.subtitleScale = 150;
+        s.showPrompts = s.showNotices = s.showTutorial = false;
         CHECK(venn::saveSettings(dir, s));
 
         int count = 0;
@@ -78,6 +79,7 @@ int main(int argc, char** argv) {
         CHECK(loaded.masterVolume == 70 && loaded.voiceVolume == 55 && loaded.effectsVolume == 40 && loaded.ambientVolume == 25);
         CHECK(approx(loaded.mouseSensitivity, 1.4f) && approx(loaded.padSensitivity, 0.8f));
         CHECK(loaded.invertY == true && loaded.vibration == false && loaded.subtitleScale == 150);
+        CHECK(!loaded.showPrompts && !loaded.showNotices && !loaded.showTutorial);
     }
 
     // 3. Arquivo inválido / formato != 1 / raiz errada -> todos padrões.
@@ -143,7 +145,9 @@ int main(int argc, char** argv) {
         CHECK(s.masterVolume == 100 && s.invertY && s.subtitleScale == 125);
         venn::resetControls(s);
         CHECK(!s.invertY && s.subtitleScale == 125);
+        s.showPrompts = s.showNotices = s.showTutorial = false;
         venn::resetComfort(s);
+        CHECK(s.showPrompts && s.showNotices && s.showTutorial);
         CHECK(s.subtitleScale == 100);
     }
 
@@ -174,12 +178,12 @@ int main(int argc, char** argv) {
 
 def _compile_probe(folder):
     env = probes.environment()
-    command = probes.template('CMakeFiles/vigilia-engine.dir/venn/settings.cpp.o', env)
+    command = probes.template('CMakeFiles/vigilia-engine.dir/src/app/settings.cpp.o', env)
     command.remove('-O3')
     command += ['-O1', '-I', str(ENGINE)]
     probe = folder / 'settings_probe.cpp'
     probe.write_text(PROBE_CPP, encoding='utf-8')
-    objects = probes.compile_all(folder, [(command, 'venn/settings.cpp'), (command, probe)], env)
+    objects = probes.compile_all(folder, [(command, 'src/app/settings.cpp'), (command, probe)], env)
     exe = folder / 'settings_probe'
     subprocess.run([command[0], *objects, '-o', exe], env=env, check=True)
     return exe

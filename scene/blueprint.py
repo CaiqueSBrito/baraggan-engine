@@ -1,4 +1,4 @@
-"""Autoria de blueprints com os mesmos tipos de nós do runtime Venn."""
+"""Autoria de blueprints com os mesmos tipos de nós do runtime da Baraggan."""
 import argparse
 from functools import cache
 import json
@@ -12,7 +12,9 @@ import project
 from structure import Invalid
 
 
-_CATALOG = Path(__file__).resolve().parents[1] / 'venn' / 'blueprint.inc'
+_SRC = Path(__file__).resolve().parents[1] / 'src'
+_CATALOG = _SRC / 'blueprint/blueprint.inc'
+_TABLES = _SRC / 'catalog'
 _NAME = re.compile(r'VENN_(?:POSE|MOOD|GESTURE|MARK_KIND|BODY_PART|BODY_SIDE)\("([^"]+)",\s*([A-Za-z0-9_]+)\)')
 _GEAR = re.compile(r'VENN_GEAR\("([^"]+)",\s*"([^"]+)",\s*([A-Za-z0-9_]+)\)')
 _NODE = re.compile(
@@ -57,7 +59,7 @@ def _pins(text, where):
 @cache
 def _names(table):
     result = []
-    for index, line in enumerate(_CATALOG.with_name(table).read_text(encoding='utf-8').splitlines(), 1):
+    for index, line in enumerate((_TABLES / table).read_text(encoding='utf-8').splitlines(), 1):
         text = line.strip()
         if not text or text.startswith('//'):
             continue
@@ -86,7 +88,7 @@ def gestures():
 def gear():
     """Equipamento que um personagem jogável pode carregar: {id: nome}, na ordem de gear.inc."""
     result = {}
-    for index, line in enumerate(_CATALOG.with_name('gear.inc').read_text(encoding='utf-8').splitlines(), 1):
+    for index, line in enumerate((_TABLES / 'gear.inc').read_text(encoding='utf-8').splitlines(), 1):
         text = line.strip()
         if not text or text.startswith('//'):
             continue
@@ -101,7 +103,7 @@ def gear():
 def treatments():
     """Procedimentos de socorro de fábrica, de treatments.inc: {id: {nome, guia, estoque, etapas, segundos}}."""
     result = {}
-    for index, line in enumerate(_CATALOG.with_name('treatments.inc').read_text(encoding='utf-8').splitlines(), 1):
+    for index, line in enumerate((_TABLES / 'treatments.inc').read_text(encoding='utf-8').splitlines(), 1):
         macro, _, rest = line.partition('(')
         if not rest or line.startswith('//'):
             continue
@@ -135,7 +137,7 @@ def body_sides():
 @cache
 def action_ids():
     """IDs das ações do jogador, na ordem da tabela única."""
-    lines = _CATALOG.with_name('case_actions.hpp').read_text(encoding='utf-8').splitlines()
+    lines = (_SRC / 'gameplay/case_actions.hpp').read_text(encoding='utf-8').splitlines()
     result = tuple(match[1] for match in map(_ACTION.match, lines) if match)
     if not result:
         raise ValueError('case_actions.hpp: nenhuma ação encontrada')
@@ -666,7 +668,13 @@ def _replace_action(graph, old, new):
 
 def _candidate(d, args):
     identifier = args.id
-    if args.changes is not None:
+    if args.text is not None:
+        import blueprint_text
+        if identifier is not None:
+            raise ValueError('--text não aceita --id; declare os IDs no texto')
+        text = sys.stdin.read() if args.text == '-' else Path(args.text).read_text(encoding='utf-8')
+        changes = blueprint_text.parse(text, catalog(), d['graphs'])
+    elif args.changes is not None:
         if identifier is not None:
             raise ValueError('--changes não aceita --id; declare os IDs no lote')
         changes = _object(_input(args.changes), 'changes')
@@ -774,12 +782,14 @@ def _parser():
         source.add_argument('--district', type=Path, help='Arquivo do bairro.')
         if name == 'query':
             command.add_argument('--id', help='ID do grafo ou ID completo da entidade vinculada.')
+            command.add_argument('--compact', action='store_true', help='Texto editável para preview --text.')
         elif name == 'preview':
             command.add_argument('--id', help='ID do grafo ou da entidade para --graph, --binding ou --replace.')
             edit = command.add_mutually_exclusive_group(required=True)
             edit.add_argument('--graph', metavar='ARQUIVO', help='Grafo inteiro em JSON; - lê stdin.')
             edit.add_argument('--binding', metavar='ARQUIVO', help='Vínculo {graph, refs} em JSON; - lê stdin.')
             edit.add_argument('--changes', metavar='ARQUIVO', help='Lote {graphs, bindings} em JSON; - lê stdin.')
+            edit.add_argument('--text', metavar='ARQUIVO', help='Blueprint em texto compacto; - lê stdin.')
             edit.add_argument('--replace', nargs=2, metavar=('AÇÃO_ANTIGA', 'AÇÃO_NOVA'),
                               help='Trocar o tipo de todas as ações correspondentes no grafo.')
             edit.add_argument('--library', metavar='ID', help='Blueprint pronto da biblioteca, com --to, ou conjunto @nome, com --house.')
@@ -839,6 +849,12 @@ def main(argv=None):
                 validate(d, entities)
                 if command == 'query':
                     result = _query(d, revision, args.id)
+                    if args.compact:
+                        import blueprint_text
+                        if args.json:
+                            raise ValueError('--compact e --json são formatos alternativos')
+                        print(blueprint_text.render(upgrade(result)))
+                        return 0
                 elif command == 'validate':
                     result = dict(valid=True, revision=revision)
                 elif command == 'library':

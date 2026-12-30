@@ -2,7 +2,7 @@
 from copy import deepcopy
 from itertools import count
 import json
-from math import cos, isfinite, radians, sin
+from math import cos, isfinite, pi, radians, sin
 from pathlib import Path
 import re
 import unicodedata
@@ -37,15 +37,25 @@ _DECAL_FIELDS = {'position': (-1000, 1000), 'normal': (-1, 1), 'radius': (.02, 3
 _LAMP_FIELDS = {'color': (0, 1), 'range': (.5, 12), 'radius': (.05, 1),
                 'direction': (-1, 1), 'angle': (5, 170), 'bounce': (0, 4)}
 _LIGHT_FIELDS = {'position': (-1000, 1000), 'power': (0, 1000)} | _LAMP_FIELDS
-# `range` é a distância em metros, pelo caminho que o som percorre.
-_SOUND_FIELDS = {'position': (-1000, 1000), 'volume': (0, 1), 'range': (.5, 32)}
-_EXTERIOR_FIELDS = {'sky': (0, 2), 'sun': (0, 2), 'wetness': (0, 2)}
+# `range` é a distância em metros, pelo caminho que o som percorre. `pause`, opcional, é o silêncio médio
+# em segundos entre duas vezes; sem ele o som é contínuo.
+_SOUND_FIELDS = {'position': (-1000, 1000), 'volume': (0, 1), 'range': (.5, 32), 'pause': (0, 120)}
+# `wetness` multiplica a água da chuva e `damp` é o mínimo que fica no chão com tempo seco. `haze` vai de zero a
+# um e começa a `haze_start` metros; `haze_color` e `dusk`, o céu ao entardecer, mudam o matiz e não o brilho.
+# `hour` (h) escolhe o período e a direção do sol, e `precipitation`, a chuva com que a cena abre; sem eles
+# valem os da partida. `sun` e `sky` são independentes.
+_EXTERIOR_FIELDS = {'sky': (0, 2), 'sun': (0, 2), 'wetness': (0, 2), 'damp': (0, 1), 'contrast': (0, 1), 'bloom': (0, 1),
+                    'haze': (0, 1), 'haze_start': (0, 200), 'haze_color': (0, 1), 'dusk': (0, 1),
+                    'hour': (0, 24), 'precipitation': None}
+PRECIPITATION = ('dry', 'rain', 'storm')  # Na ordem dos climas de app/main.cpp.
+NOON = 60  # Elevação solar máxima, em graus, da curva fixa do dia: nasce às 6 h e se põe às 18 h.
 # `facade` é até onde aparece o detalhe das fachadas de cenário, em metros; `detail` é o
 # desvio aceito na silhueta dos modelos simplificados, em pixels.
 _DISTANCE_FIELDS = {'facade': (8, 500), 'detail': (.25, 8)}
-# Bairro inteiro: visão em metros, multiplicador das distâncias de detalhe e memória de vídeo em MiB.
+# Bairro inteiro: visão em metros, multiplicador das distâncias de detalhe, memória de vídeo em MiB e
+# multiplicador da reverberação ao ar livre.
 # Campo: (padrão, mínimo, máximo).
-EXTERIOR_RANGE = {'view': (260., 60, 400), 'detail': (1., .25, 4), 'budget': (192, 64, 1024)}
+EXTERIOR_RANGE = {'view': (260., 60, 400), 'detail': (1., .25, 4), 'budget': (192, 64, 1024), 'echo': (1., 0, 2), 'small': (0., 0, 180)}
 # Ar, som e lente de um cômodo, por `<casa>/<id do cômodo>`: `fog` multiplica a névoa, `low` é quanto dela
 # fica junto ao piso, `reverb` multiplica a reverberação, `blur`, o desfoque do fundo em conversa e foto, e
 # `window` multiplica a luz que as janelas jogam no ar.
@@ -74,13 +84,24 @@ def contents(source):
 
 def revision(doc):
     # Inclui as plantas referenciadas pelo bairro, não só as substituições locais.
-    return editing.digest([doc.data, [e.describe() for b in doc.buildings.values() for e in b.entities.values()]])
+    # Guardada no documento: os dados e as construções dele são trocados, nunca alterados no lugar.
+    cached = doc.__dict__.get('_revision')
+    if cached is None or cached[0] is not doc.data or cached[1] is not doc.buildings:
+        cached = doc.data, doc.buildings, editing.digest(
+            [doc.data, [e.describe() for b in doc.buildings.values() for e in b.entities.values()]])
+        doc._revision = cached
+    return cached[2]
 
 
 def package_revision(doc):
     """Revisão do que o pacote embute: a cena e os movimentos do elenco que ela usa.
     À parte de `revision`, para mudar um movimento não invalidar o histórico da cena."""
     token = revision(doc)
+    world = doc.data.get('world')
+    if world is not None and world['enabled'] and 'surface' in world:
+        # Só o pacote com paleta ativa depende das texturas do solo.
+        import terrain_tiles
+        token = editing.digest([token, terrain_tiles.signature(world)])
     motion = doc.data.get('studio', {}).get('motion', {})
     used = {f'@{mid}' for mid in ((entry or {}).get('movement') for entry in motion.values()) if mid}
     if not used:
@@ -326,7 +347,7 @@ def _validate_lights(doc, lights, planted):
 
 
 def _validate_sounds(doc, sounds):
-    """Sons contínuos criados no editor."""
+    """Sons criados no editor, contínuos ou repetidos com intervalo."""
     result, count = {}, {}
     for name, sound in sounds.items():
         root, sep, local = name.partition('/sound/')
@@ -334,12 +355,12 @@ def _validate_sounds(doc, sounds):
                 doc.buildings[root].entities[root].components['classification'] != 'playable'):
             raise ValueError(f'{name}: som fora de casa jogável')
         key(local, name)
-        _finish_object(sound, name, 'sound', ('name', 'clip', *_SOUND_FIELDS), required=True)
+        _finish_object(sound, name, 'sound', ('name', 'clip', *_SOUND_FIELDS), required=True, optional=('pause',))
         if not _is_valid_text(sound['name']):
             raise ValueError(f'{name}: nome de som inválido')
         if sound['clip'] not in acoustics.clips():
-            raise Invalid(name, 'sound.clip', 'som contínuo desconhecido', f'Use {", ".join(acoustics.clips())}')
-        _finish_controls({k: sound[k] for k in _SOUND_FIELDS}, name, 'sound', _SOUND_FIELDS)
+            raise Invalid(name, 'sound.clip', 'som desconhecido', f'Use {", ".join(acoustics.clips())}')
+        _finish_controls({k: sound[k] for k in _SOUND_FIELDS if k in sound}, name, 'sound', _SOUND_FIELDS)
         count[root] = count.get(root, 0) + 1
         if count[root] > 32:
             raise ValueError(f'{root}: máximo de 32 sons por residência')
@@ -628,7 +649,7 @@ def _validate_players(table):
         if 'view' in item and item['view'] not in ('primeira', 'terceira'):
             raise Invalid(ident, 'players.view', 'vista desconhecida', 'Use "primeira" ou "terceira"')
         usual = item.get('model', body) == body and armed
-        if usual and item.get('view') == 'primeira':
+        if usual and item.get('view') == 'primeira' and not figura['view']:
             raise Invalid(ident, 'players.view', 'este corpo só tem vista em terceira pessoa',
                           'Use "terceira" ou escolha outro corpo')
         values = {}
@@ -868,9 +889,12 @@ def entities(doc, d):
     if (not isinstance(d, dict) or
             set(d) - {'treatments', 'removed', 'finishes', 'npcs', 'devices', 'objects',
                       'lights', 'sounds', 'acoustics', 'exterior', 'motion', 'ambients', 'players', 'life', 'origins',
-                      'rules', 'properties', 'items', 'actions', 'creatures', 'start'} != set(SECTIONS) or
+                      'rules', 'properties', 'items', 'actions', 'creatures', 'start', 'spatial'} != set(SECTIONS) or
             not all(isinstance(v, dict) for k, v in d.items() if k != 'finishes')):
         raise ValueError('Estrutura de biblioteca inválida')
+    if 'spatial' in d:
+        import bar_cmd_space  # Local: os comandos espaciais consultam o studio.
+        bar_cmd_space.validate(d['spatial'])
     result = originals(doc)
     planted = set(result)
     resources = {e['resource'] for e in result.values() if e['kind'] == 'asset'}
@@ -917,8 +941,17 @@ def entities(doc, d):
     if 'rules' in d:
         result.update(_validate_rules(doc, d['rules']))
     if 'exterior' in d:
-        _finish_controls(d['exterior'], 'exterior', 'exterior',
+        exterior = _finish_object(d['exterior'], 'exterior', 'exterior', (*EXTERIOR_RANGE, 'atmosphere'))
+        if 'budget' in exterior:
+            mib = exterior['budget']
+            _, lo, hi = EXTERIOR_RANGE['budget']
+            if type(mib) not in (int, float) or not lo <= mib <= hi or mib != int(mib):
+                raise Invalid('exterior', 'exterior.budget', 'orçamento inválido',
+                              f'Use um número inteiro de {lo} a {hi} MiB')
+        _finish_controls({name: exterior[name] for name in EXTERIOR_RANGE if name in exterior}, 'exterior', 'exterior',
                          {name: limits for name, (_, *limits) in EXTERIOR_RANGE.items()})
+        if 'atmosphere' in exterior:
+            _finish_controls(exterior['atmosphere'], 'exterior', 'exterior.atmosphere', _EXTERIOR_FIELDS)
     if 'ambients' in d:
         _validate_ambients(doc, d['ambients'])
     return result
@@ -945,6 +978,19 @@ def _finish_layer(name, owner, field, editable):
         raise Invalid(owner, field, f'camada não editável: {name}', 'Escolha uma camada editável do atlas da casa')
 
 
+def period_at(hour):
+    """0 dia, 1 entardecer, 2 noite; o mesmo corte de periodAt em world/room_geometry.hpp."""
+    return 2 if hour < 6 or hour >= 19 else 0 if hour < 17 else 1
+
+
+def sun_toward(hour):
+    """Direção para o sol, como sunToward em world/room_geometry.hpp: nasce em +X, passa alto em -Z e se põe
+    em -X. Fica ao menos 3° acima do horizonte, para o dia e o entardecer terem sombra."""
+    turn = min(pi, max(0., pi*(hour-6)/12))
+    elevation = radians(max(3., NOON*sin(turn)))
+    return [cos(elevation)*cos(turn), sin(elevation), -cos(elevation)*sin(turn)]
+
+
 def _finish_controls(value, owner, field, fields, *, required=False, editable=None, sources=None, optional=()):
     _finish_object(value, owner, field, fields, required=required, optional=optional)
     for name, control in value.items():
@@ -956,10 +1002,14 @@ def _finish_controls(value, owner, field, fields, *, required=False, editable=No
             if control not in acoustics.MATERIALS:
                 raise Invalid(owner, path, 'material acústico desconhecido', f'Use {acoustics.NAMES}')
             continue
+        if name == 'precipitation':
+            if control not in PRECIPITATION:
+                raise Invalid(owner, path, 'precipitação desconhecida', f'Use {", ".join(PRECIPITATION)}')
+            continue
         lo, hi = fields[name]
         fix = f'Use valores de {lo:g} a {hi:g}'
         try:
-            values = (vector(control, owner, path) if name in ('color', 'position', 'normal', 'direction')
+            values = (vector(control, owner, path) if name in ('color', 'position', 'normal', 'direction', 'haze_color', 'dusk')
                       else (number(control, owner, path),))
         except OverflowError:
             raise Invalid(owner, path, 'medida fora do intervalo', fix) from None
@@ -1087,8 +1137,9 @@ def affected(old, new):
     targets.update(changed('actions'))
     targets.update(changed('creatures'))
     targets.update(changed('start'))
-    if old.get('life') != new.get('life'):
-        targets.add('life')
+    for section in ('life', 'spatial'):
+        if old.get(section) != new.get(section):
+            targets.add(section)
     for d in (old, new):
         targets.update(k for k, v in d['bindings'].items() if v['graph'] in graphs)
         targets.update(k for k, v in d['instances'].items() if v['resource'] in models)
@@ -1226,8 +1277,10 @@ def _arrange(doc, d, root, action):
         sounds = d.setdefault('sounds', {})
         new_id, number = _next_scoped_id(root, sounds, 'sound', 'som')
         pos, _ = _validate_position_yaw(action, new_id)
-        sounds[new_id] = dict(name=f'Som {number}', clip=action.get('clip', acoustics.DEFAULT_CLIP), position=pos,
-                              volume=.3, range=8.0)
+        clip = action.get('clip', acoustics.DEFAULT_CLIP)
+        sounds[new_id] = dict(name=f'Som {number}', clip=clip, position=pos, volume=.3, range=8.0)
+        if clip in acoustics.occasional():
+            sounds[new_id]['pause'] = 20.0
         return [new_id]
     if op == 'create_object':
         pos, yaw = _validate_position_yaw(action, f'{root}/object')

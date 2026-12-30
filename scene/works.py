@@ -227,9 +227,22 @@ def _execute_occurrence(args):
         rotulo=args.rotulo,
         regras=args.regra,
         district=args.district,
+        casas=args.casa_extra,
+        area=None if args.area is None else _area(args.area, owner),
     )
     import occurrence_rules
     return created | occurrence_rules.upgrade(args.id, apply=True)
+
+
+def _area(text, owner):
+    parts = text.split(',')
+    try:
+        values = [float(part) for part in parts]
+    except ValueError:
+        values = []
+    if len(values) != 4:
+        raise Invalid(owner, 'local.area', f'área inválida: {text!r}', 'Use x0,z0,x1,z1 em coordenadas de mundo.')
+    return values
 
 
 def execute(args):
@@ -309,10 +322,10 @@ def _parser():
     occ_list = occ_sub.add_parser('list', help='Listar ocorrências registradas', allow_abbrev=False)
     occ_list.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
     occ_show = occ_sub.add_parser('show', help='Mostrar manifesto completo de uma ocorrência', allow_abbrev=False)
-    occ_show.add_argument('id', help='ID da ocorrência (ex.: vig-001)')
+    occ_show.add_argument('id', help='ID da ocorrência (ex.: caso-01)')
     occ_show.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
     occ_check = occ_sub.add_parser('check', help='Verificar se a ocorrência pode ser concluída', allow_abbrev=False)
-    occ_check.add_argument('id', help='ID da ocorrência (ex.: vig-001)')
+    occ_check.add_argument('id', help='ID da ocorrência (ex.: caso-01)')
     occ_check.add_argument('--manifesto', type=Path, default=None, metavar='ARQUIVO',
                            help='Verificar este rascunho em vez do manifesto gravado')
     occ_check.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
@@ -321,11 +334,11 @@ def _parser():
     occ_prepare.add_argument('--district', type=Path, default=None, help='Arquivo do bairro (padrão: do manifesto)')
     occ_prepare.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
     occ_upgrade = occ_sub.add_parser('upgrade', help='Pôr as regras que faltam na casa e no manifesto', allow_abbrev=False)
-    occ_upgrade.add_argument('id', help='ID da ocorrência (ex.: vig-001)')
+    occ_upgrade.add_argument('id', help='ID da ocorrência (ex.: caso-01)')
     occ_upgrade.add_argument('--apply', action='store_true', help='Gravar; sem isto, só mostra o que falta')
     occ_upgrade.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
     occ_update = occ_sub.add_parser('update', help='Atualizar manifesto de uma ocorrência existente', allow_abbrev=False)
-    occ_update.add_argument('id', help='ID da ocorrência (ex.: vig-002)')
+    occ_update.add_argument('id', help='ID da ocorrência (ex.: caso-02)')
     occ_update.add_argument('--manifesto', required=True, metavar='ARQUIVO',
                             help='Manifesto JSON atualizado; - lê stdin')
     occ_update.add_argument('--token', required=True, help='Token obtido em works occurrence show')
@@ -356,6 +369,10 @@ def _parser():
     occ_create.add_argument('--rotulo', default=None, help='Rótulo da ocorrência no cabeçalho')
     occ_create.add_argument('--regra', action='append', default=[], metavar='ID',
                             help='Regra da cena que vale nesta ocorrência: <casa>/regra/<chave> (repetível)')
+    occ_create.add_argument('--casa-extra', action='append', default=[], metavar='ID',
+                            help='Outra casa ligada à ocorrência (repetível)')
+    occ_create.add_argument('--area', default=None, metavar='X0,Z0,X1,Z1',
+                            help='Área de interesse em coordenadas de mundo (use --area=... com valores negativos)')
     occ_create.add_argument('--district', type=Path, default=None, help='Arquivo do bairro')
     occ_create.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
     return parser

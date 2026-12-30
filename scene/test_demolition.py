@@ -37,7 +37,7 @@ import test_creature
 SCENE = Path(__file__).resolve().parent
 ENGINE = SCENE.parent
 BUILD = ENGINE / 'build'
-PROBE_SOURCES = ('venn/demolition.cpp', 'scene/demolition_probe.cpp')
+PROBE_SOURCES = ('src/physics/demolition.cpp', 'tests/native/demolition_probe.cpp')
 _WORD = struct.Struct('<I')
 _DEBRIS_LIMIT = 1024
 _SHOTS = 12
@@ -285,7 +285,7 @@ class DemolitionTest(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = TemporaryDirectory()
         cls.root = Path(cls.temp.name)
-        cls.probe = test_creature.compile_probe(cls.root / 'build', PROBE_SOURCES, ('-iquote', ENGINE / 'venn'))
+        cls.probe = test_creature.compile_probe(cls.root / 'build', PROBE_SOURCES, ('-iquote', ENGINE / 'src'))
         cls.ref = _live_ref()
         cls.materials = _materials()
 
@@ -369,18 +369,16 @@ class DemolitionTest(unittest.TestCase):
 
     def test_load_real_packages_and_reject_mismatched_pairs(self):
         client = self._client()
-        for rel in (Path('casa.estrutura'), Path('ocorrencias/vig-002/casa.estrutura')):
-            est = project.BUILD / rel
-            pkg = est.with_suffix('.vig')
-            if not est.is_file():
-                self.fail(f'arquivo ausente: {est}')
-            res = client.load(est, pkg)
-            self.assertTrue(res['ok'], res.get('error'))
-            self.assertLess(res['ms'], 100.0, f'{rel} levou {res["ms"]:.2f} ms')
-            print(f'[load] {rel}: {res["ms"]:.2f} ms')
-
-        good_est = project.BUILD / 'casa.estrutura'
-        good_pkg = project.BUILD / 'casa.vig'
+        good_pkg = occurrence.main_package()
+        good_est = good_pkg.with_suffix('.estrutura')
+        for identifier in ('vig-001', 'vig-002', 'vig-003'):
+            resolved = occurrence.resolve(identifier)
+            self.assertEqual(resolved['package'], good_pkg)
+            self.assertEqual(resolved['structure'], good_est)
+        res = client.load(good_est, good_pkg)
+        self.assertTrue(res['ok'], res.get('error'))
+        self.assertLess(res['ms'], 100.0, f'{good_est} levou {res["ms"]:.2f} ms')
+        print(f'[load] {good_est}: {res["ms"]:.2f} ms')
         data = json.loads(good_est.read_text(encoding='utf-8'))
 
         # Ausente
@@ -411,13 +409,15 @@ class DemolitionTest(unittest.TestCase):
 
         # Tamanho diferente
         wrong_size = self.root / 'wrong_size.vig'
-        wrong_size.write_bytes(good_pkg.read_bytes()[:1024])
+        with good_pkg.open('rb') as stream:
+            wrong_size.write_bytes(stream.read(1024))
         res = client.load(good_est, wrong_size)
         self.assertFalse(res['ok'])
         self.assertIn('Prepare de novo com', res['error'])
 
         # 1 byte alterado no cabeçalho (com digest válido para o cabeçalho intacto)
-        raw_orig = good_pkg.read_bytes()[:bake.STRUCTURE_HEAD_BYTES]
+        with good_pkg.open('rb') as stream:
+            raw_orig = stream.read(bake.STRUCTURE_HEAD_BYTES)
         good_head_pkg = self.root / 'good_head.vig'
         good_head_pkg.write_bytes(raw_orig)
         same_size_est = self.root / 'same_size.estrutura'

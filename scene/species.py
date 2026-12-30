@@ -32,7 +32,7 @@ def _replace(path, raw):
     path.parent.mkdir(parents=True, exist_ok=True)
     with bake.staged(path) as file:
         file.write(raw)
-        if path.exists():
+        if hasattr(os, 'fchmod') and path.exists():
             os.fchmod(file.fileno(), path.stat().st_mode & 0o777)
         bake.replace(file, path)
 

@@ -1,4 +1,4 @@
-"""Alvos da cena (venn/scene_targets.cpp) e a parte de Exploration que os serve, numa sala sintética, sem GPU.
+"""Alvos da cena (src/gameplay/scene_targets.cpp) e a parte de Exploration que os serve, numa sala sintética, sem GPU.
 
 A tabela da cena vem de Studio::update, como no jogo. Rodar: `python3 -m unittest test_targets`. Compila com a build
 existente (ver test_creature.compile_probe).
@@ -14,10 +14,10 @@ import test_footing
 from test_blueprint_machine import graph
 from test_creature import ENGINE, compile_probe
 
-SOURCES = tuple('scene/blueprint_probe_park.cpp' if s == 'venn/nodes/energia.cpp' else s
-                for s in test_footing.SOURCES if s != 'scene/footing_probe.cpp') + (
-    'venn/scene_targets.cpp', 'venn/studio.cpp', 'venn/finishes.cpp', 'venn/city.cpp', 'venn/actors.cpp', 'venn/gesture.cpp',
-    'venn/session.cpp', 'venn/snapshot.cpp', 'scene/targets_probe.cpp')
+SOURCES = tuple('tests/native/blueprint_probe_park.cpp' if s == 'src/blueprint/nodes/energia.cpp' else s
+                for s in test_footing.SOURCES if s != 'tests/native/footing_probe.cpp') + (
+    'src/gameplay/scene_targets.cpp', 'src/world/studio.cpp', 'src/world/finishes.cpp', 'src/world/city.cpp', 'src/actors/actors.cpp', 'src/animation/gesture.cpp',
+    'src/gameplay/session.cpp', 'src/gameplay/snapshot.cpp', 'tests/native/targets_probe.cpp')
 DOOR, SWITCH, LAMP, OTHER, BOX, PICTURE, ANA = (
     'A/wall/meio/door', 'A/switch/parede', 'A/light/teto', 'A/light/canto', 'A/instance/caixa', 'A/instance/quadro', 'A/npc/ana')
 TABLE, CLOSET, RUG, RULE = 'A/asset/mesa', 'A/asset/armario', 'A/asset/tapete', 'A/regra/aviso'
@@ -79,7 +79,7 @@ class Bench(unittest.TestCase):
     def setUpClass(cls):
         folder = TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
-        cls.probe = compile_probe(Path(folder.name) / 'agora', SOURCES, ('-iquote', ENGINE / 'venn'))
+        cls.probe = compile_probe(Path(folder.name) / 'agora', SOURCES, ('-iquote', ENGINE / 'src'))
 
     def run_probe(self, steps, cena=None, citadas=(), **extra):
         plan = dict(cena=cena or scene(), citadas=list(citadas), passos=[dict([step]) for step in steps], **extra)
@@ -304,10 +304,10 @@ class Targets(Bench):
         bare['studio']['bindings'] = {}
         look = [('mover', ['jogador', [-1, 0, .5]]), ('olhar', [-.11, 1.2, .5]), ('quadros', 1), ('acao', 0)]
         out = self.play(*look, ('refazer', bare), ('acao', 0), ('uso', 0))
-        self.assertEqual(out[1:], ['[E] Acionar', '', [False, True]])
+        self.assertEqual(out[1:], ['[E] Interruptor de luz', '', [False, True]])
         # O vínculo continua lá: o próximo passo acha o interruptor outra vez.
         self.assertEqual(self.play(*look, ('refazer', scene()), ('acao', 0), ('quadros', 1), ('acao', 0))[1:],
-                         ['[E] Acionar', '', '[E] Acionar'])
+                         ['[E] Interruptor de luz', '', '[E] Interruptor de luz'])
 
     def test_only_what_the_use_key_does_counts_as_use(self):
         near = {'parede': ([-1, 0, -2], [-.1, 1.2, -2], [False, True]), 'mesa': ([-3, 0, -1], [-3, .6, -2], [False, True]),
@@ -393,7 +393,7 @@ class Targets(Bench):
         for cited, other in (((), True), ((RULE,), False)):
             with self.subTest(cited=cited):
                 out = self.play(*steps, cena=scene(rules, off=(RULE,)), citadas=cited)
-                self.assertEqual(out[1:], [{LAMP: False, OTHER: other}, '[E] Acionar', {LAMP: True, OTHER: other}])
+                self.assertEqual(out[1:], [{LAMP: False, OTHER: other}, '[E] Interruptor de luz', {LAMP: True, OTHER: other}])
 
     def test_cited_rule_that_is_not_here_is_refused(self):
         why = 'a regra "A/regra/outra" não existe neste lugar ou não tem blueprint. Prepare a ocorrência ou tire a regra dela.'

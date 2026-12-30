@@ -13,9 +13,9 @@ import test_creature
 import test_species
 
 IMGUI = 'build/_deps/imgui-src/'
-SOURCES = (*test_creature.SOURCES[:-1], 'venn/habitat.cpp', 'venn/creature_lab.cpp', 'venn/creature_view.cpp',
-           'venn/creature_panel.cpp', 'venn/workspace.cpp', 'venn/palette.cpp', IMGUI + 'imgui.cpp',
-           IMGUI + 'imgui_draw.cpp', IMGUI + 'imgui_tables.cpp', IMGUI + 'imgui_widgets.cpp', 'scene/panel_probe.cpp')
+SOURCES = (*test_creature.SOURCES[:-1], 'src/actors/habitat.cpp', 'src/editor/creature_lab.cpp', 'src/editor/creature_view.cpp',
+           'src/editor/creature_panel.cpp', 'src/ui/workspace.cpp', 'src/editor/palette.cpp', IMGUI + 'imgui.cpp',
+           IMGUI + 'imgui_draw.cpp', IMGUI + 'imgui_tables.cpp', IMGUI + 'imgui_widgets.cpp', 'tests/native/panel_probe.cpp')
 
 
 class PanelTests(test_species.ShelfCase):

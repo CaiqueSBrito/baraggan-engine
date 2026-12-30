@@ -6,6 +6,7 @@ from functools import lru_cache
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import struct
 from urllib.parse import unquote, unquote_to_bytes, urlsplit
@@ -550,7 +551,13 @@ def _thumbnail(file):
 
 
 def _signature(path):
-    stat = path.stat()
+    # No Windows, stat e fstat podem reportar tempos de criação diferentes.
+    # Compare o mesmo tipo de metadado usado pelo descritor de bake.Glb.
+    if os.name == 'nt':
+        with path.open('rb') as file:
+            stat = os.fstat(file.fileno())
+    else:
+        stat = path.stat()
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
@@ -597,6 +604,18 @@ def title(imports, resource):
     if metadata is None:
         return Path(resource).stem
     return metadata.get('name') or Path(metadata.get('source') or metadata['file']).stem
+
+
+def choices(imports, models):
+    """(recurso, nome) dos modelos do projeto e dos importados, em ordem de nome."""
+    rows = [(resource, title(imports, resource)) for resource in {*models, *imports}]
+    return sorted(rows, key=lambda row: (row[1].casefold(), row[0]))
+
+
+def thumbnail(resource):
+    """Miniatura de um modelo da pasta do projeto, do mesmo cache do catálogo."""
+    file = _inside(project.MODELS.resolve(), resource)
+    return _preview(bake.BUILD_DIR / _CACHE, file, _signature(file))[1]
 
 
 def catalog(path, d, entities) -> dict:

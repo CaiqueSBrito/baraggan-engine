@@ -1,7 +1,7 @@
-"""Save do personagem (`caso.jogador`) no Case de verdade (venn/case_save.cpp), no banco de prova `case_probe.cpp`.
-Rodar: `python3 -m unittest test_case_save`. Compila com a build existente (ver test_creature.compile_probe).
+"""Save do personagem (`caso.jogador`) no Case de verdade (src/case/case_save.cpp), no banco de prova `case_probe.cpp`.
+Rodar: `python3 -m unittest test_case_save`. Compila com a build existente (ver test_ragdoll.compile_probe).
 Cada teste grava e carrega numa pasta temporária (VIGILIA_PASTA_SALVA), nunca na do jogador. Sala sintética;
-som, GPU, física e Incident são dublês de ligação.
+som, GPU, quedas, escombros e Incident são dublês de ligação. A física do veículo usa o Jolt.
 """
 import json
 import os
@@ -10,8 +10,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
+import project
 from test_blueprint_machine import graph
-from test_creature import ENGINE, compile_probe
+from test_ragdoll import ENGINE, compile_probe
 from test_criaturas_blueprint import make_scene, test_species as synthetic_species
 
 FERA = 'criatura/fera'
@@ -65,22 +66,26 @@ def creature_fixture(manifesto, steps):
     return dict(especie=species, manifesto=manifesto, individuo=member, cena=cena, passos=steps)
 
 # Fora do banco de prova: entrada, telas e GPU (main, menu, title, renderer, camera, gamepad, audio), Incident e Demolition
-# dublês, a física Jolt (rubble, ragdoll, solids), o contador de alocações (profile, que define o mesmo wrap de new) e o editor.
-LEFT_OUT = {'main.cpp', 'menu.cpp', 'title.cpp', 'camera.cpp', 'gamepad.cpp', 'renderer.cpp',
-            'audio.cpp', 'incident.cpp', 'demolition.cpp', 'rubble.cpp', 'ragdoll.cpp', 'solids.cpp', 'profile.cpp'}
-SOURCES = ('scene/case_probe.cpp', *(f'venn/{p.name}' for p in sorted((ENGINE / 'venn').glob('*.cpp'))
-                                      if p.name not in LEFT_OUT and not p.name.startswith('editor')),
-           *(f'venn/{folder}/{p.name}' for folder in ('nodes', 'domains')
-             for p in sorted((ENGINE / 'venn' / folder).glob('*.cpp'))),
-*(f'build/_deps/imgui-src/{name}.cpp' for name in ('imgui', 'imgui_draw', 'imgui_tables', 'imgui_widgets', 'misc/cpp/imgui_stdlib')))
-FLAGS = ('-I', ENGINE / 'build', '-I', ENGINE / 'build/_deps/jolt-src', '-iquote', ENGINE / 'venn')
+# dublês, as quedas e escombros, o contador de alocações (profile, que define o mesmo wrap de new), o editor e
+# a entrada independente do validador de animação (state_check).
+NATIVE = project.ROOT / 'nativo'
+LEFT_OUT = {'main.cpp', 'module.cpp', 'menu.cpp', 'windows_game.cpp', 'title.cpp', 'camera.cpp', 'gamepad.cpp', 'renderer.cpp',
+            'audio.cpp', 'incident.cpp', 'demolition.cpp', 'rubble.cpp', 'ragdoll.cpp', 'profile.cpp', 'state_check.cpp'}
+PHYSICS = ('src/physics/vehicle.cpp', 'src/physics/solids.cpp')
+SOURCES = ('tests/native/case_probe.cpp',
+           *(str(p) for p in sorted(NATIVE.glob('*.cpp')) if p.name != 'modulo.cpp'),
+           *(p.relative_to(ENGINE).as_posix() for p in sorted((ENGINE / 'src').rglob('*.cpp'))
+             if p.name not in LEFT_OUT and not p.is_relative_to(ENGINE / 'src/editor')),
+           *(f'build/_deps/imgui-src/{name}.cpp' for name in ('imgui', 'imgui_draw', 'imgui_tables', 'imgui_widgets', 'misc/cpp/imgui_stdlib')))
+FLAGS = ('-I', ENGINE / 'build', '-I', ENGINE / 'build/_deps/jolt-src', '-iquote', ENGINE / 'src', '-iquote', NATIVE,
+         '-Wl,--wrap=_Znwm', '-O1')
 
 
 class CaseSave(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = TemporaryDirectory()
-        cls.probe = compile_probe(Path(cls.tmp.name) / 'case', SOURCES, FLAGS)
+        cls.probe = compile_probe(Path(cls.tmp.name) / 'case', SOURCES, PHYSICS, FLAGS)
 
     @classmethod
     def tearDownClass(cls):
@@ -109,6 +114,76 @@ class CaseSave(unittest.TestCase):
         fixture = Path(self.saves.name) / 'ficha.json'
         fixture.write_text(json.dumps(creature_fixture(manifesto, steps)), encoding='utf-8')
         return self.run_probe('criaturas', 'bane', f'ficha={fixture}')['roteiro']
+
+    def travel(self, step, **options):
+        from test_driving import PROFILE
+        path = Path(self.saves.name) / 'viagem-prova.json'
+        path.write_text(json.dumps(dict(perfil=PROFILE, passo=step, **options)))
+        return self.run_probe('viagem', 'bane', f'ficha={path}')
+
+    def test_viagem_preserva_banco_e_nao_repete_estacionamento(self):
+        self.travel('aceitar')
+        start = self.travel('iniciar')
+        self.assertEqual(start['recusa'], '')
+        self.assertTrue(start['embarcado'])
+        self.assertEqual(start['chegada']['assento'], 'motorista')
+        self.assertPosition(start['chegada']['posicao'], [8, 0, 12])
+        free = self.travel('suspender', descer=True, passageiro=True)
+        self.assertTrue(free['embarcado'])
+        self.assertEqual(free['chegada'], start['partida'])
+        self.assertEqual(free['partida']['assento'], 'passageiro')
+        for step in ('retomar', 'reabrir'):
+            with self.subTest(step=step):
+                restored = self.travel(step, descer=step == 'reabrir')
+                self.assertTrue(restored['embarcado'])
+                self.assertEqual(restored['chegada'], free['partida'])
+        foot = self.travel('suspender')
+        self.assertFalse(foot['embarcado'])
+        self.assertNotIn('assento', foot['chegada'])
+        self.assertPosition(foot['pes'], [5, 5])
+        self.assertEqual(self.travel('retomar')['chegada'], foot['partida'])
+
+    def test_viagem_recusada_mantem_veiculo_e_contrato(self):
+        self.travel('aceitar', embarcado=True)
+        path = Path(self.saves.name) / 'viagem.json'
+        original = path.read_bytes()
+        for options in ({'cabine': False}, {'altura': 8}):
+            with self.subTest(options=options):
+                self.assertTrue(self.travel('iniciar', **options)['recusa'])
+                self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.travel('iniciar')['chegada']['assento'], 'motorista')
+
+    def test_veiculo_reabre_sem_repetir_eventos_e_recusa_rotacao_nula(self):
+        from test_driving import PROFILE
+        path = Path(self.saves.name) / 'perfil.json'
+        path.write_text(json.dumps(PROFILE))
+        result = self.run_probe('veiculo', 'bane', f'ficha={path}')
+        self.assertTrue(result['longe'])
+        for action in ('embarque', 'motor', 'salvar', 'saida', 'carregar'):
+            self.assertEqual(result[action], '', action)
+        self.assertGreater(result['em_movimento'], 1)
+        self.assertTrue(result['recusa'])
+        self.assertTrue(result['vaga_invalida'])
+        self.assertTrue(result['sem_deslocamento'])
+        self.assertEqual(result['eventos'], ['embarcou', 'pátio'])
+        before, after = result['antes'], result['depois']
+        self.assertEqual(after['assento'], 'motorista')
+        self.assertLess(result['erro_olhar'], 1e-5)
+        self.assertTrue(after['motor'] and after['farois'])
+        self.assertGreater(after['posicao'][0], 1)
+        self.assertPosition(before['posicao'], after['posicao'])
+        self.assertEqual(result['repetidos'], [])
+        self.assertTrue(result['identidade'])
+        self.assertFalse(result['farois_troca'])
+        self.assertTrue(result['adulterado'])
+        self.assertFalse(result['farois'])
+        self.assertEqual(result['legado'], '')
+        self.assertEqual(result['partida'], '')
+        self.assertGreater(result['velocidade_legado'], 1)
+        self.assertTrue(result['atualizado']['motor'])
+        for state in (before, after, result['atualizado']):
+            self.assertNotIn('combustivel', state)
+            self.assertNotIn('gasto', state)
 
     def test_criaturas_da_ocorrencia_e_elenco_nao_compartilham_ficha(self):
         for manifesto in (False, True):

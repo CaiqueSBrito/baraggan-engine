@@ -11,10 +11,10 @@ _ENGINE_ASSETS = Path(__file__).resolve().parents[1] / 'assets'
 # Catálogos livres, sempre presentes na engine; o projeto soma os seus por cima.
 FREE_CAST = _ENGINE_ASSETS / 'Elenco' / 'elenco.json'
 FREE_SOUNDS = _ENGINE_ASSETS / 'Sounds' / 'sons.json'
-_ALLOWED = frozenset(('formato', 'nome', 'descricao', 'planta', 'bairro'))
+_ALLOWED = frozenset(('formato', 'nome', 'descricao', 'planta', 'bairro', 'mundo', 'ocorrencia_inicial', 'modulo', 'veiculo'))
 _PATH_KEYS = frozenset((
-    'ROOT', 'BUILD', 'SCENES', 'OCCURRENCES', 'CREATURES', 'MODELS',
-    'VOICES', 'INTERVIEWS', 'PLAN', 'DISTRICT', 'EMPTY_PLAN', 'CAST', 'SOUNDS',
+    'ROOT', 'MANIFEST', 'BUILD', 'SCENES', 'OCCURRENCES', 'CREATURES', 'MODELS',
+    'VOICES', 'INTERVIEWS', 'PLAN', 'DISTRICT', 'WORLD', 'EMPTY_PLAN', 'CAST', 'CASTS', 'SOUNDS', 'VEHICLE',
 ))
 _STATE_KEY = None
 _STATE = None
@@ -70,7 +70,7 @@ def read_manifest(pasta, *, require_files=False):
     if unknown:
         field = unknown[0]
         raise Invalid(str(root), field, 'campo desconhecido',
-                      'Use apenas formato, nome, descricao, planta e bairro em projeto.json.')
+                      'Use apenas formato, nome, descricao, planta, mundo, bairro, modulo, ocorrencia_inicial e veiculo em projeto.json.')
 
     if 'formato' in data:
         fmt = data['formato']
@@ -97,6 +97,10 @@ def read_manifest(pasta, *, require_files=False):
     elif not isinstance(descricao, str):
         raise Invalid(str(root), 'descricao', 'descrição inválida', 'Use texto no campo "descricao" de projeto.json.')
 
+    module = data.get('modulo')
+    if module is not None and not (isinstance(module, str) and module.isascii() and module.isidentifier()):
+        raise Invalid(str(root), 'modulo', 'nome de módulo inválido', 'Use um identificador ASCII sem extensão.')
+
     scenes = root / 'cenas'
     planta_rel, planta_path = _resolve_scene_file(
         root, scenes, data.get('planta'), 'planta', required=True, require_files=require_files,
@@ -104,10 +108,25 @@ def read_manifest(pasta, *, require_files=False):
     bairro_info = _resolve_scene_file(
         root, scenes, data.get('bairro'), 'bairro', required=False, require_files=require_files,
     )
-    if bairro_info is None:
-        bairro_rel, bairro_path = None, None
-    else:
-        bairro_rel, bairro_path = bairro_info
+    mundo_info = _resolve_scene_file(
+        root, scenes, data.get('mundo'), 'mundo', required=False, require_files=require_files,
+    )
+    if mundo_info is not None and bairro_info is not None:
+        raise Invalid(str(root), 'mundo', 'mundo e bairro não convivem no mesmo projeto',
+                      'Declare só "mundo": ele é o bairro único do projeto.')
+    mundo_rel, mundo_path = mundo_info or (None, None)
+    # O mundo é um bairro: a infraestrutura de bairro o lê pelo mesmo caminho.
+    bairro_rel, bairro_path = mundo_info or bairro_info or (None, None)
+
+    vehicle = data.get('veiculo')
+    if vehicle is not None:
+        if (not isinstance(vehicle, str) or not vehicle.strip() or '\0' in vehicle
+                or Path(vehicle).is_absolute() or Path(vehicle).suffix.lower() != '.json'
+                or not (root / vehicle).resolve().is_relative_to((root / 'modelos').resolve())):
+            raise Invalid(str(root), 'veiculo', 'caminho inválido', 'Informe um JSON relativo dentro de modelos/.')
+        vehicle = (root / vehicle).resolve()
+        if require_files and not vehicle.is_file():
+            raise Invalid(str(root), 'veiculo', 'arquivo do veículo não encontrado', f'Verifique se {vehicle} existe.')
 
     cast = root / 'elenco' / 'elenco.json'
     sounds = root / 'sons' / 'sons.json'
@@ -117,7 +136,12 @@ def read_manifest(pasta, *, require_files=False):
         'descricao': descricao,
         'planta': planta_rel,
         'bairro': bairro_rel,
+        'mundo': mundo_rel,
+        'ocorrencia_inicial': data.get('ocorrencia_inicial'),
+        'modulo': module,
+        'CASTS': root / 'elencos.json',
         'ROOT': root,
+        'MANIFEST': manifest,
         'BUILD': root / '.umbra',
         'SCENES': scenes,
         'OCCURRENCES': root / 'ocorrencias',
@@ -127,9 +151,11 @@ def read_manifest(pasta, *, require_files=False):
         'INTERVIEWS': root / 'interviews.json',
         'PLAN': planta_path,
         'DISTRICT': bairro_path,
+        'WORLD': mundo_path,
         'EMPTY_PLAN': scenes / 'plantas' / 'vazia.json',
         'CAST': cast if cast.is_file() else FREE_CAST,
         'SOUNDS': sounds if sounds.is_file() else FREE_SOUNDS,
+        'VEHICLE': vehicle,
     }
 
 
@@ -154,9 +180,42 @@ def _load():
     return _STATE
 
 
+def set_overrides():
+    if 'UMBRA_PROJECT' not in os.environ and not (_DEFAULT_ROOT / 'projeto.json').is_file():
+        return {}
+    path = _load()['ROOT'] / 'conjuntos.json'
+    return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+
+
+def native_module():
+    from host import WINDOWS
+    state = _load()
+    if not state['modulo']:
+        return None
+    return state['BUILD'] / 'modulos' / (state['modulo'] + ('.dll' if WINDOWS else '.so'))
+
+
+def initial_occurrence():
+    return _load()['ocorrencia_inicial']
+
+
+def design_references():
+    """Índice opcional do projeto nesta árvore de fontes, nunca de uma pasta externa."""
+    root = _load()['ROOT']
+    if root.resolve() != _DEFAULT_ROOT.resolve():
+        return {}
+    path = root / 'diagnosticos.json'
+    return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+
+
 def district_path():
     """Devolve o caminho do bairro configurado ou None quando ausente."""
     return _load()['DISTRICT']
+
+
+def world_path():
+    """Arquivo do mundo único do projeto ou None: com ele, todas as ocorrências acontecem nele."""
+    return _load()['WORLD']
 
 
 def name():
@@ -171,6 +230,9 @@ def main_place():
 
 
 def __getattr__(attr):
+    if attr == 'WORLD' and _load()['WORLD'] is None:
+        raise Invalid('project', 'mundo', 'este projeto não tem mundo configurado',
+                      'Declare "mundo" em projeto.json.')
     if attr == 'DISTRICT':
         value = _load()['DISTRICT']
         if value is None:
@@ -200,9 +262,11 @@ def show(_args=None):
         'arquivos': {
             'planta': str(state['PLAN']),
             'bairro': str(state['DISTRICT']) if state['DISTRICT'] is not None else None,
+            'mundo': str(state['WORLD']) if state['WORLD'] is not None else None,
             'entrevistas': str(state['INTERVIEWS']),
             'planta_vazia': str(state['EMPTY_PLAN']),
             'elenco': str(state['CAST']),
+            'elencos': str(state['CASTS']),
             'sons': str(state['SOUNDS']),
         },
     }

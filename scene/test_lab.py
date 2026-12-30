@@ -12,7 +12,7 @@ import species_schema as schema
 import test_creature
 from test_creature import acts, attack, climber, hound, part, sense, whisper
 
-SOURCES = (*test_creature.SOURCES[:-1], 'venn/habitat.cpp', 'venn/creature_lab.cpp', 'scene/lab_probe.cpp')
+SOURCES = (*test_creature.SOURCES[:-1], 'src/actors/habitat.cpp', 'src/editor/creature_lab.cpp', 'tests/native/lab_probe.cpp')
 STEP = 1 / 30
 
 

@@ -12,9 +12,11 @@ from unittest import mock
 
 import bake
 import cast
+import casts
 import district
 import editing
 import house
+import test_legacy_fixture
 import library_blueprints
 import neighborhood
 import occurrence
@@ -25,6 +27,7 @@ from occurrence_editing import Desk
 import project
 import studio
 from structure import Invalid
+import vehicle
 import works
 
 
@@ -48,6 +51,10 @@ def write_rules(path, rules):
     path.write_text(json.dumps(data), encoding='utf-8')
 
 
+def setUpModule():
+    test_legacy_fixture.use()
+
+
 class DeskTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -56,7 +63,7 @@ class DeskTests(unittest.TestCase):
         cls.addClassCleanup(temp.cleanup)
         cls.assets = Path(temp.name)
         for source in (project.DISTRICT, project.PLAN):
-            for entry in json.loads(source.read_text(encoding='utf-8'))['studio']['imports'].values():
+            for entry in json.loads(source.read_text(encoding='utf-8')).get('studio', {}).get('imports', {}).values():
                 target = cls.assets / entry['file']
                 if not target.exists():
                     target.parent.mkdir(parents=True, exist_ok=True)
@@ -69,6 +76,7 @@ class DeskTests(unittest.TestCase):
         self.path = root / 'district.json'
         self.path.write_bytes(project.DISTRICT.read_bytes())
         self.path.with_name('plan.json').write_bytes(project.PLAN.read_bytes())
+        shutil.copytree(project.SCENES / 'plantas', root / 'plantas')
         shutil.copytree(self.assets, root, dirs_exist_ok=True, copy_function=os.link)
         self.cases = root / 'ocorrencias'
         self.cases.mkdir()
@@ -110,11 +118,14 @@ class DeskTests(unittest.TestCase):
         package = occurrence.package_root() / identifier / 'casa.vig'
         package.parent.mkdir(parents=True, exist_ok=True)
         package.write_bytes(bake.MAGIC.ljust(bake.HEADER.size, b'\0'))
-        package.with_suffix('.edit.json').write_text('{}')
-        package.with_suffix('.studio').write_bytes(b'')
         manifest = occurrence.load(identifier)
         path = occurrence._resolve_scene_path(manifest['local']['bairro'])
-        manifest['local']['revisao'] = studio.package_revision(editing.Document(path, neighborhood=True))
+        doc = editing.Document(path, neighborhood=True)
+        _, layout = neighborhood.houses(doc, manifest['local']['casa'])
+        package.with_suffix('.edit.json').write_text(json.dumps(dict(layout=layout)))
+        package.with_suffix('.studio').write_bytes(b'')
+        package.with_suffix('.estrutura').write_bytes(b'')
+        manifest['local']['revisao'] = studio.package_revision(doc)
         self.store(manifest)
 
     def test_points_are_stored_and_listed_in_world_coordinates(self):
@@ -134,6 +145,12 @@ class DeskTests(unittest.TestCase):
         self.assertTrue(reply['problems'][0]['text'])
         self.assertEqual({file: file.read_bytes() for file in self.cases.iterdir()}, before)
 
+    def pickup_eye(self):
+        lot = next(row for row in json.loads(self.path.read_bytes())['buildings'] if row['id'] == 'B')
+        x, _, z = lot['position']
+        cx, cz, *_ = vehicle.body(vehicle.load())
+        return [x + cx, 1.48, z + cz]
+
     def test_refusals_point_at_the_field_and_do_not_touch_the_disk(self):
         incomplete = self.draft()
         incomplete['vestigios'][0]['posicao'] = [1, 2]
@@ -143,7 +160,7 @@ class DeskTests(unittest.TestCase):
         self.refuse('/id', self.draft('../fora'))
         self.refuse('/titulo', self.draft(titulo=''))
         stuck = self.draft()
-        stuck['abertura']['olho'] = [27.4, 1.48, -5.2]  # Dentro da picape, diante da casa B.
+        stuck['abertura']['olho'] = self.pickup_eye()
         self.refuse('/abertura/olho', stuck)
         self.refuse('/disjuntor', self.draft(casa=None, disjuntor=[24, 1.5, 3]))
         self.refuse('/local/casa', self.draft(casa='Z'))
@@ -164,7 +181,7 @@ class DeskTests(unittest.TestCase):
 
     def test_start_over_the_pickup_is_free_without_a_house(self):
         manifest = self.draft(casa=None)
-        manifest['abertura']['olho'] = [27.4, 1.48, -5.2]
+        manifest['abertura']['olho'] = self.pickup_eye()
         self.save(manifest)
 
     def test_refuses_to_overwrite_other_work(self):
@@ -217,9 +234,10 @@ class DeskTests(unittest.TestCase):
         self.assertIn('sumiu.json', reply['items'][1]['stale'])
         self.assertEqual(reply['ids'], ['casa', 'perdida', 'prova', 'quebrada', 'terreno'])
         self.assertIn('quebrada.json', reply['errors'][0]['message'])
-        self.assertEqual(reply['places'], [dict(source='district.json', neighborhood=True, houses=['A', 'B']),
+        homes = [row['id'] for row in house.read_json(self.path)['buildings'] if row['classification'] == 'playable']
+        self.assertEqual(reply['places'], [dict(source='district.json', neighborhood=True, houses=homes),
                                            dict(source='plan.json', neighborhood=False, houses=['A'])])
-        self.assertEqual([row['id'] for row in reply['casts']], list(occurrence.CAST_RULES))
+        self.assertEqual([row['id'] for row in reply['casts']], ['', *casts.load()])
         self.assertTrue(all(row['label'] for row in reply['casts']))
 
     def test_ready_follows_the_district_and_the_plans_without_rereading(self):
@@ -366,11 +384,92 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(json.loads(written[0])['regras'], cited['regras'])
         self.assertEqual(written[1], before)
 
-    def test_refuses_to_play_before_preparing(self):
-        self.save(self.draft())
-        with self.assertRaisesRegex(ValueError, 'Preparar'):
-            self.ask(op='play', id='prova')
-        self.assertEqual(self.desk.jobs, {})
+    def play(self, phase, **fields):
+        return self.ask(op='play', phase=phase, **fields)['jobs']['play']
+
+    def status_play(self):
+        return self.ask(op='status')['jobs']['play']
+
+    def finish_prepare_play(self, process, item):
+        job = self.desk.jobs['play']
+        job['path'].write_text(json.dumps(dict(phase='ready', id=item['id'], token=item['token'], revision='cena')))
+        process.poll.return_value = 0
+
+    def test_play_checks_a_missing_or_out_of_date_package_without_opening_until_authorized(self):
+        item = self.save(self.draft())
+        for stale in ('ausente', 'vencido'):
+            with self.subTest(stale=stale):
+                if stale == 'vencido':
+                    self.prepare('prova')
+                    data = house.read_json(self.path)
+                    data['studio']['rules']['B/regra/depois-de-salvar'] = dict(name='Nova regra', auto=False)
+                    self.path.write_text(json.dumps(data))
+                    item = self.save(dict(item['manifest'], titulo='Salva depois da cena'), item['token'])
+                    self.assertIn('mudou', item['stale'])
+                else:
+                    self.assertIn('Falta preparar', item['stale'])
+                with mock.patch.object(occurrence_editing.subprocess, 'Popen') as spawn:
+                    preparing, playing = mock.Mock(), mock.Mock()
+                    preparing.poll.return_value = playing.poll.return_value = None
+                    spawn.side_effect = [preparing, playing]
+                    start = dict(id=item['id'], token=item['token'])
+                    first = self.play('start', **start)
+                    ticket = first['ticket']
+                    self.assertEqual(first['state'], 'checking')
+                    self.assertEqual(self.play('start', **start)['ticket'], ticket)
+                    self.assertEqual(spawn.call_count, 1)
+                    self.assertIn('--prepare-only', spawn.call_args.args[0])
+                    self.desk.jobs['play']['path'].write_text(json.dumps(dict(phase='preparing')))
+                    self.assertEqual(self.status_play()['state'], 'preparing')
+                    self.finish_prepare_play(preparing, item)
+                    self.assertEqual(self.status_play()['state'], 'ready')
+                    self.assertEqual(self.status_play()['state'], 'ready')
+                    self.assertEqual(spawn.call_count, 1)
+                    self.assertEqual(self.play('launch', ticket=ticket)['state'], 'playing')
+                    self.assertIn('--prepared-only', spawn.call_args.args[0])
+                    with self.assertRaisesRegex(ValueError, 'já foi usado'):
+                        self.play('launch', ticket=ticket)
+                    self.assertEqual(spawn.call_count, 2)
+                    playing.poll.return_value = 0
+                    self.assertEqual(self.status_play()['message'], 'Jogo encerrado.')
+
+    def test_play_cancel_before_and_after_ready_never_opens(self):
+        item = self.save(self.draft())
+        for ready in (False, True):
+            with self.subTest(ready=ready), mock.patch.object(occurrence_editing.subprocess, 'Popen') as spawn:
+                process = spawn.return_value
+                process.poll.return_value = None
+                ticket = self.play('start', id=item['id'], token=item['token'])['ticket']
+                if ready:
+                    self.finish_prepare_play(process, item)
+                    self.assertEqual(self.status_play()['state'], 'ready')
+                cancelled = self.play('cancel', ticket=ticket)
+                self.assertEqual(cancelled['state'], 'cancelled')
+                if not ready:
+                    self.assertTrue(cancelled['running'])
+                    for action in (dict(op='prepare', id=item['id']), dict(op='export'),
+                                   dict(op='play', phase='start', id=item['id'], token='novo')):
+                        with self.assertRaisesRegex(ValueError, 'em andamento'):
+                            self.ask(**action)
+                    self.finish_prepare_play(process, item)
+                self.assertEqual(self.status_play()['state'], 'cancelled')
+                with self.assertRaisesRegex(ValueError, 'não está pronto'):
+                    self.play('launch', ticket=ticket)
+                spawn.assert_called_once()
+
+    def test_play_failure_reports_the_reason_and_never_opens(self):
+        item = self.save(self.draft())
+        with mock.patch.object(occurrence_editing.subprocess, 'Popen') as spawn:
+            process = spawn.return_value
+            process.poll.return_value = None
+            ticket = self.play('start', id=item['id'], token=item['token'])['ticket']
+            self.desk.jobs['play']['log'].write_text('Falha na estrutura da cena.\n')
+            process.poll.return_value = 1
+            task = self.status_play()
+            self.assertEqual((task['state'], task['message']), ('failed', 'Falha na estrutura da cena.'))
+            with self.assertRaisesRegex(ValueError, 'não está pronto'):
+                self.play('launch', ticket=ticket)
+            spawn.assert_called_once()
 
 
 if __name__ == '__main__':

@@ -1,15 +1,17 @@
 import math
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 
-_EYE = 1.54  # Altura da âncora panorâmica em venn/lighting.frag.slang.
+_EYE = 1.54  # Altura da âncora panorâmica em shaders/lighting.frag.slang.
 _VERTICAL = math.radians(105)
 _STRIP = 48
 _AA = 3
-_SUN_U = .5 + math.atan2(-1, .36) / math.tau
-_SUN_ELEVATION = math.atan2(.155, math.hypot(1, .36))
+_SUN_U = .5 + math.atan2(-1, -.24) / math.tau
+_SUN_ELEVATION = math.atan2(.198, math.hypot(1, .24))
+HDR_SKY = Path(__file__).resolve().parents[1] / 'assets/Source/Superficies/kloofendal_48d.npz'
 
 _DUSK_LAND = (
     ((62, 77, 100), (114, 124, 144)),
@@ -80,7 +82,31 @@ def _profile(u, heights):
                                       + f * (3 * (b - c) + d - a)))
 
 
-def _sky(fields, u, v):
+def _day_sky(width, height):
+    # O panorama preserva a projeção do vale até 15° e acomoda o zênite acima dela.
+    with np.load(HDR_SKY) as data:
+        sky = data['sky']
+    h, w, _ = sky.shape
+    sy, sx = np.unravel_index(sky[..., 1].argmax(), (h, w))
+    azimuth = .5 + math.atan2(-1, -.36) / math.tau
+    altitude = math.atan2(.49, math.hypot(1, .36))
+    sky = np.roll(sky, round(azimuth*w - .5) - sx, axis=1)
+    angle = (.5 - (np.arange(height//2) + .5) / height) * 105
+    angle += np.maximum(angle - 15, 0)
+    y = np.interp(angle, [0, math.degrees(altitude), 90], [h-1, sy, 0])
+    # Comprimir os destaques para o atlas sRGB. O disco é desenhado na direção da luz.
+    sky /= 1.65 + sky
+    rgb = np.empty((height//2, width, 3), dtype=np.uint8)
+    for c in range(3):
+        channel = Image.fromarray(sky[..., c]).resize((width, h), Image.Resampling.BILINEAR)
+        rows = np.asarray(channel)
+        lo = y.astype(int)
+        values = _lerp(rows[lo], rows[np.minimum(lo+1, h-1)], (y-lo).astype(np.float32)[:, None])
+        rgb[..., c] = np.rint(255 * (1.055 * values ** (1/2.4) - .055)).clip(0,255)
+    return rgb
+
+
+def _sky(fields, u, v, rgb):
     broad, billows, ribs, fine = fields
     drift = .021 * broad.sample(v) + .011 * billows.sample(v)
     horizontal = v + drift
@@ -88,21 +114,10 @@ def _sky(fields, u, v):
     clouds = billows.sample(horizontal * .92 + .029 * bank)
     filaments = ribs.sample(horizontal + .008 * clouds)
     grain = fine.sample(v)
-    # Fendas baixas e descontínuas, sem ponto luminoso que sugira um disco.
-    west = np.exp(-(_wrapped_delta(u, .285) / .084) ** 2)
-    opening = west * np.exp(-((v - .451 - .007 * bank) / .032) ** 2)
-    opening *= _smooth(.57 - .77 * clouds - .29 * filaments)
     deck = _smooth(.77 + .60 * bank + .34 * clouds + .20 * filaments
                    - .31 * np.exp(-((horizontal - .448) / .054) ** 2))
     horizon = _smooth(v / .54)
     light = 8 * bank + 8 * clouds + 5 * filaments + 2 * grain
-    rim = _smooth((deck - .17) * 3) * _smooth((.78 - deck) * 3) * opening
-    rgb = np.empty((*deck.shape, 3), dtype=np.float32)
-    for channel, (top, low, cover, glow) in enumerate(((88, 168, 32, 43),
-                                                        (107, 175, 32, 27),
-                                                        (127, 177, 30, 4))):
-        rgb[..., channel] = _lerp(top, low, horizon) - deck * cover + light + opening * glow + rim * 12
-
     # O halo e o núcleo usam distância angular ao mesmo ponto no céu esférico.
     elevation = (.5 - v) * _VERTICAL
     cos_angle = (np.sin(elevation) * math.sin(_SUN_ELEVATION)
@@ -746,9 +761,11 @@ def valley(width: int, height: int) -> tuple[np.ndarray, np.ndarray, np.ndarray,
     field_edge = .509 + .009 * _profile(ticks, (0, 1, -.3, .65, .5, -.45, .1, 1, .25, .7, 0))
     images = tuple(np.empty((height, width, 3), dtype=np.uint8) for _ in range(3))
     sunward = _sunward(ticks)
+    daylight = _day_sky(width, height)
     for top in range(0, height, _STRIP):
         v = rows[top:top + _STRIP, None]
-        strips = _sky(sky, ticks, v)
+        rgb = daylight[np.minimum(np.arange(top, top+len(v)), len(daylight)-1)].astype(np.float32)
+        strips = _sky(sky, ticks, v, rgb)
         _land(strips, layers, land, field_edge, sunward, ticks, v, height)
         for image, strip in zip(images, strips):
             np.clip(strip, 0, 255, out=strip)

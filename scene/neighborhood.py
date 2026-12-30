@@ -1,10 +1,12 @@
-"""Monta as residências jogáveis no pacote VG10 e as ruas e o cenário nos setores ao lado dele."""
+"""Monta o bairro, suas casas jogáveis e os setores de terreno e cenário."""
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import replace
 from functools import cached_property
-from itertools import combinations
-from math import atan2, ceil, floor, pi
+from itertools import chain, combinations, islice
+from math import atan2, ceil, floor, isfinite, pi
+import json
+import os
 from pathlib import Path
 import struct
 from typing import NamedTuple
@@ -13,6 +15,7 @@ import numpy as np
 
 import acoustics
 import bake
+import bar_cmd_space
 import cast
 import construction
 import editing
@@ -22,6 +25,8 @@ import grounds
 import house
 import life
 import models
+import vehicle
+import vehicle_visual
 import paving
 import polygons
 import project
@@ -31,13 +36,30 @@ import seats
 import stage
 import streets
 import studio
+import terrain_tiles
 from structure import Building, Invalid
 
 
 _MARGIN = 16.  # Terra em volta do último lote ou rua.
 _PLAIN = 260., -.09  # O chão liso que continua até o horizonte: alcance e altura.
 MAX_DOORS, MAX_SOUNDS = 120, 32
-_GATE_HINGE = 3.10, grounds._STREET+.09
+
+
+def preview_region():
+    """Recorte pedido pela janela ao processo da prévia temporária: BARAGGAN_PREVIEW_REGION=[x, z, raio em metros]."""
+    text = os.environ.get('BARAGGAN_PREVIEW_REGION')
+    if text is None:
+        return None
+    values = json.loads(text)
+    if (not isinstance(values, list) or len(values) != 3
+            or not all(type(v) in (int, float) and isfinite(v) for v in values) or values[2] <= 0):
+        raise ValueError(f'BARAGGAN_PREVIEW_REGION inválida: {text}; use [x, z, raio] em metros')
+    return sectors.Region(*map(float, values))
+
+
+def _reaches(region, mesh):
+    x, z = mesh.vertices[:, 0], mesh.vertices[:, 2]
+    return region.touches(x.min(), z.min(), x.max(), z.max())
 
 
 def _point(point, offset):
@@ -56,11 +78,6 @@ def _wall(wall, offset):
     return replace(wall, x=wall.x+x, floor=wall.floor+y, z=wall.z+z)
 
 
-def _open_gate(x, z):
-    a, b = _GATE_HINGE
-    return a-(z-b), b+(x-a)
-
-
 def _world(plan, offset, door_base):
     x, y, z = offset
     moved = set()
@@ -69,13 +86,6 @@ def _world(plan, offset, door_base):
         if id(box) in moved:
             return
         moved.add(id(box))
-        if box.get('part') == 'gate/front':
-            # Mesmo quarto de volta da serralheria em place_lot, sem um mover extra.
-            cx, cy, cz = box['center']
-            w, h, d = box['size']
-            a, b = _open_gate(cx, cz)
-            box['center'] = [a, cy, b]
-            box['size'] = [d, h, w]
         box['center'] = _point(box['center'], offset)
         if 'motion' in box:
             box['motion'] += door_base
@@ -269,28 +279,59 @@ class Outdoors:
             self.plots[key] = polygons.turned(p, x, z, self.angles[key]) if self.angles[key] else p
         self.plan = streets.layout(self.streets)
         self.streets = self.plan.streets
+        world = doc.data.get('world')
+        self.grid = world['grid'] if world is not None else None
+        self.world = world if world is not None and world['enabled'] else None
 
     @cached_property
-    def outer(self):
-        """Retângulo externo do terreno (x0, z0, x1, z1)."""
+    def urban_bounds(self):
+        """Retângulo com margem das construções, lotes e ruas; None sem nenhuma caixa."""
         boxes = [*self.lots.values(), *map(polygons.box, self.plots.values()),
                  *(polygons.box(p) for polys in (*self.plan.roads.values(), *self.plan.walks.values()) for p in polys)]
+        if not boxes:
+            return None
         x0, z0, x1, z1 = zip(*boxes)
         return min(x0)-_MARGIN, min(z0)-_MARGIN, max(x1)+_MARGIN, max(z1)+_MARGIN
 
     @cached_property
+    def outer(self):
+        """Retângulo externo do terreno (x0, z0, x1, z1): o declarado pela grade do mundo, se houver."""
+        if self.world is None:
+            bounds = self.urban_bounds
+            if bounds is not None:
+                return bounds
+        if self.grid is None:
+            # Bairro vazio sem grade: área plana de edição, sem rua nem casa.
+            return -_MARGIN, -_MARGIN, _MARGIN, _MARGIN
+        ox, oz = (float(v) for v in self.grid['origin'])
+        width, depth = (float(v) for v in self.grid['size'])
+        return ox, oz, ox+width, oz+depth
+
+    @cached_property
     def gates(self):
         """Faixas livres diante dos portões das casas jogáveis, até o outro lado da rua."""
-        hinge = _GATE_HINGE[0]
+        hinge = grounds._GATE_HINGE[0]
         return [(x0-grounds._LOT_LEFT+hinge-.6, z0-14., x0-grounds._LOT_LEFT+hinge+2.6, z0)
                 for x0, z0, *_ in self.lots.values()]
+
+    @cached_property
+    def doors(self):
+        """Entradas das construções de cenário, na beira da calçada."""
+        result = []
+        for key, site in self.sites.items():
+            kind, _, w, h, d, _ = self.shape(key)
+            if site.yard is not None and (spot := scenery.porch(key, kind, w, h, d, True)):
+                x, _, z = self.fields[key]['position']
+                u, v = scenery.turned(spot[0], -d/2-site.yard, site.turn+self.angles[key])
+                result.append((x+u, z+v))
+        return result
 
     @cached_property
     def furniture(self):
         signs = streets.signs(self.plan, self.gates)
         result = {}
         for road in self.streets:
-            f = streets.furniture(road, self.plan, self.gates)
+            f = streets.furniture(road, self.plan, self.gates, self.doors)
             result[road.id] = f._replace(items=[*f.items, *signs.get(road.id, ())])
         return result
 
@@ -359,18 +400,30 @@ class Outdoors:
             result += [dict(scenery.oriented(box, x, z, turn), sound='alvenaria', solid=True) for box in boxes]
         for road in self.streets:
             result += [dict(s, solid=True) for s in streets.solids(road, self.furniture[road.id])]
+        result += [dict(s, solid=True) for s in streets.drop_solids(self.drops)]
         return result
 
+    @cached_property
+    def drops(self):
+        """Ramais de luz e telefone, do poste à fachada, por construção."""
+        houses = {key: (*self.fields[key]['position'][::2], 0, 'terreno', 0., 0., 0.) for key in self.lots}
+        for key, site in self.sites.items():
+            kind, _, w, h, d, _ = self.shape(key)
+            houses[key] = (*self.fields[key]['position'][::2], site.turn+self.angles[key], kind, w, h, d)
+        return streets.drops(self.streets, self.furniture, houses, self.plots)
+
     def lamps(self):
-        """Luzes dos postes e das portas, por ID, em coordenadas do bairro."""
+        """Postes, portas e uma luz por fachada acesa, em coordenadas do bairro."""
         result = {}
         for road in self.streets:
             result.update(streets.lights(road, self.furniture[road.id]))
         for key, site in self.sites.items():
-            kind, _, *shape = self.shape(key)
-            if spot := scenery.porch(key, kind, *shape):
-                x, _, z = self.fields[key]['position']
-                result.update(scenery.lights(key, spot, x, z, site.turn+self.angles[key]))
+            kind, _, w, h, d, lamp = self.shape(key)
+            x, _, z = self.fields[key]['position']
+            turn = site.turn + self.angles[key]
+            if spot := scenery.porch(key, kind, w, h, d, lamp):
+                result.update(scenery.lights(key, spot, x, z, turn))
+            result.update(islice(scenery.window_lights(key, kind, w, h, d, x, z, turn), 1))
         return result
 
 
@@ -411,7 +464,7 @@ def _rounded(polys):
 
 def sheet(doc):
     """Planta do bairro para o editor: lotes, ruas, cômodos do térreo e terreno de uma casa na origem."""
-    outdoors = Outdoors(doc)
+    outdoors = doc.outdoors
     rows = []
     for key, building in doc.buildings.items():
         fields = outdoors.fields[key]
@@ -425,7 +478,7 @@ def sheet(doc):
             site = outdoors.sites[key]
             row.update(rect=outdoors.scenery[key], size=fields['size'], kind=fields.get('kind', 'casa'),
                        color=fields.get('color'), turn=fields.get('turn'), lamp=fields.get('lamp'), front=site.turn,
-                       angle=fields.get('angle', 0))
+                       angle=fields.get('angle', 0), canopy=fields.get('canopy', 1))
         else:
             road = next(road for road in outdoors.streets if road.id == key)
             furniture = outdoors.furniture[key]
@@ -444,7 +497,7 @@ def sheet(doc):
     roads = [dict(id=road.id, road=_rounded(plan.roads[road.id]), walks=_rounded(plan.walks[road.id]),
                   medians=_rounded(plan.median(road))) for road in outdoors.streets]
     return dict(lots=rows, roads=roads, terrain=_lot((0, 0, 0)), exterior=doc.data.get('studio', {}).get('exterior', {}),
-                options=dict(kinds=list(scenery.KINDS.items()), colors=list(scenery.COLORS.items()),
+                options=dict(kinds=list(scenery.KINDS.items()), colors=list(scenery.COLORS.items()), canopy=scenery.CANOPY,
                              street=dict(kinds=[['', 'Clássica'], *map(list, streets.KINDS.items())],
                                          floors=list(streets.FLOORS.items()), ranges=streets.RANGES,
                                          toggles=list(streets.TOGGLES.items()),
@@ -506,17 +559,147 @@ def _placed(vertices, x, z, turn):
     vertices[:, [3, 5]] = vertices[:, [3, 5]] @ rotation
 
 
+_EARTH_LEVEL = -.016  # A terra entre as vias fica logo abaixo da pista.
+
+
+def exterior_code():
+    """Fontes que mudam a malha do exterior: a chave do cache."""
+    return bake.source(streets, paving, polygons, furniture, scenery, grounds, bake.make_mesh)
+
+
+def add_pieces(pieces, items, x, z, layer_of, hidden, turn=None, road_cover=None):
+    """Junta a `pieces` as peças (x, z, sinalizadores, malha), com a camada do material gravada nos vértices."""
+    for flags, material, mesh in items:
+        # O material entra no atlas mesmo oculto: a ordem das camadas não muda.
+        mesh.vertices[:, 8] = layer_of(material)
+        if hidden:
+            continue
+        if turn is not None:
+            _placed(mesh.vertices, x, z, turn)
+        if road_cover is not None:
+            mesh = road_cover.drape(mesh)
+        pieces.append((x, z, flags, mesh))
+
+
+def building_arguments(outdoors, key):
+    """Argumentos de `scenery.build` para uma construção, na ordem dele."""
+    site, shape = outdoors.sites[key], outdoors.shape(key)
+    yard = site.yard if scenery.fenced(shape[0], site.yard) else None
+    return (*shape, yard, site.left, site.right, outdoors.fields[key].get('canopy', 1))
+
+
+def building_pieces(outdoors, key, cache, code, layer_of, hidden):
+    """Peças de uma construção de cenário: (soltas, bloco), onde bloco é None ou (x, z, opacas) a fundir com as vizinhas."""
+    x, _, z = outdoors.fields[key]['position']
+    site, arguments = outdoors.sites[key], building_arguments(outdoors, key)
+    rows = []
+    add_pieces(rows, _pieces(cache, ('construção', key), (code, arguments), lambda: scenery.build(key, *arguments)),
+               x, z, layer_of, hidden, site.turn+outdoors.angles[key])
+    if outdoors.world is None or arguments[0] == 'praca':
+        return rows, None
+    loose = [row for row in rows if row[2] & scenery.BACKED_GLASS]
+    opaque = [row for row in rows if not row[2] & scenery.BACKED_GLASS]
+    return loose, (x, z, opaque) if opaque else None
+
+
+def drop_pieces(outdoors, key, cache, code, layer_of, hidden):
+    """Peças do ramal de luz de uma construção."""
+    x, _, z = outdoors.fields[key]['position']
+    drop, rows = outdoors.drops[key], []
+    add_pieces(rows, _pieces(cache, ('ramal', key), (code, drop), lambda: furniture.drop(drop)), x, z, layer_of, hidden)
+    return rows
+
+
+def pavement_contacts(outdoors, studio_data):
+    """Pegadas dos GLBs sólidos apoiados na pista, a partir dos limites da importação."""
+    contacts = defaultdict(list)
+    roads = outdoors.streets
+    if not roads:
+        return contacts
+    for name, item in studio_data['instances'].items():
+        if not item.get('solid', True):
+            continue
+        bounds = studio_data['imports'].get(item['resource'], {}).get('bounds')
+        if not bounds:
+            continue
+        low, high = bounds
+        scale, turn = item.get('scale', 1.), -item.get('yaw', 0.)/90
+        half_x, half_z = (high[0]-low[0])*.5*scale, (high[2]-low[2])*.5*scale
+        if min(half_x, half_z) < .24:
+            continue
+        ox, oz = scenery.turned((high[0]+low[0])*.5*scale, (high[2]+low[2])*.5*scale, turn)
+        x, y, z = _point(item['position'], outdoors.fields[name.partition('/')[0]]['position'])
+        x, z = x+ox, z+oz
+        for road in roads:
+            if abs(y + low[1]*scale + road.curb) > .07:
+                continue
+            if road.line.nearest((x, z))[0] < road.edge:
+                contacts[road.id].append((x, z, turn, half_x, half_z))
+    return contacts
+
+
+def verge_blocks(outdoors, studio_data):
+    """Contornos fora das calçadas onde o acostamento não planta: terrenos, portões, portas e objetos no chão."""
+    blocked = [*outdoors.plots.values(), *(polygons.rect(*r) for r in outdoors.gates),
+               *(polygons.rect(x-1.2, z-1.2, x+1.2, z+1.2) for x, z in outdoors.doors)]
+    for name, item in studio_data['instances'].items():
+        bounds = studio_data['imports'].get(item['resource'], {}).get('bounds')
+        if bounds is None:
+            continue
+        lo, hi = bounds
+        x, y, z = _point(item['position'], outdoors.fields[name.partition('/')[0]]['position'])
+        scale, turn = item.get('scale', 1.), -item.get('yaw', 0.)/90
+        if y + lo[1]*scale <= .09 and hi[0] > lo[0] and hi[2] > lo[2]:
+            shape = polygons.rect(lo[0]*scale, lo[2]*scale, hi[0]*scale, hi[2]*scale)
+            blocked.append([(x+u, z+v) for u, v in (scenery.turned(*p, turn) for p in shape)])
+    return blocked
+
+
+def street_meshes(outdoors, plan, contacts, blocked):
+    """Malhas das ruas de `plan` por setor, com o acostamento; `plan` pode ser um recorte das ruas de `outdoors`."""
+    meshes = paving.build(plan, outdoors.furniture, sectors.SIZE, gates=outdoors.gates, contacts=contacts)
+    bands = [p for row in plan.bands.values() for p in row]
+    paving.verges(meshes, plan, polygons.Masks([*bands, *blocked]), sectors.SIZE, _EARTH_LEVEL)
+    return meshes
+
+
+def earth_masks(outdoors):
+    """Lotes, calçadas, faixas de rua e praças: onde a terra plana (sem mundo ativo) não entra."""
+    bands = [p for row in outdoors.plan.bands.values() for p in row]
+    return polygons.Masks([*(polygons.rect(*r) for r in outdoors.lots.values()), *bands,
+                           *(outdoors.plots[key] for key in outdoors.scenery if outdoors.shape(key)[0] == 'praca')])
+
+
+def earth_items(masks, i, j, bounds):
+    """Peças de terra do setor (i, j) dentro de `bounds`, menos o que as máscaras cobrem."""
+    size = sectors.SIZE
+    x0, z0, x1, z1 = bounds
+    lo_x, lo_z = max(x0, i*size), max(z0, j*size)
+    hi_x, hi_z = min(x1, (i+1)*size), min(z1, (j+1)*size)
+    if lo_x >= hi_x or lo_z >= hi_z:
+        return []
+    earth = defaultdict(scenery.Model)
+    for piece, _ in polygons.grid(polygons.rect(lo_x, lo_z, hi_x, hi_z), 12.):
+        for rest in polygons.carve(piece, masks.near(piece)):
+            paving.flat(earth, grounds._EARTH, rest, _EARTH_LEVEL, .94, 6., size)
+    return [(0, material, _mesh(surface, bake.make_mesh, 0))
+            for model in earth.values() for (_, material), surface in model.surfaces.items() if surface.faces]
+
+
 class _Neighborhood:
     # Materiais do exterior que as casas também usam.
-    PALETTE = (*grounds.MATERIALS, *scenery.COLORS, 'frame_recess', 'frame_walnut', 'interior_worktop', 'brass',
+    # O terreno já reservou seus materiais de malha. Areia e brita são canais, não alvos editáveis.
+    PALETTE = (*scenery.COLORS, 'frame_recess', 'frame_walnut', 'interior_worktop', 'brass',
                'electrical_ivory', 'pickup_enamel', 'pickup_steel', 'pickup_rubber')
 
-    def __init__(self, source, impacts, primary):
+    preview = None  # `sectors.Region` da prévia temporária; None monta o bairro inteiro.
+
+    def __init__(self, source, impacts, primary, only=None):
         self.primary = primary
         self.doc = source if isinstance(source, editing.Document) else editing.Document(source, neighborhood=True)
         self.positions = {key: building.entities[key].components['position']
                           for key, building in self.doc.buildings.items()}
-        playable = _playable(self.doc, primary)
+        playable = _playable(self.doc, primary) if only is None else [only]
         self.hits = defaultdict(list)
         if not isinstance(impacts, (list, tuple)):
             raise ValueError('Informe uma sequência ordenada de impactos do bairro')
@@ -528,16 +711,29 @@ class _Neighborhood:
             self.hits[root].append(hit)
         self.before = {key: construction.plan(self.doc, key, []) for key in playable}
         self.plans = {}
+        self.variants = {}  # Acabamento de casa que não a primária: {chave: (material, ajustes)}.
         self.fragments = []
         self.layouts = {}
         self.lost_switches = set()
         self.studio = studio.contents(self.doc.data)
         self.entities = studio.validate(self.doc, self.studio)
-        _capacity(self.before, self.entities)
-        self.outdoors = Outdoors(self.doc)
+        self.concealed = bar_cmd_space.concealed(self.studio)
+        if only is None:
+            _capacity(self.before, self.entities)
+        self.outdoors = self.doc.outdoors
+
+    def shows(self, key):
+        """A construção `key` alcança o recorte da prévia? Sem prévia, todas."""
+        return self.preview is None or self.preview.touches(*polygons.box(self.outdoors.plots[key]))
 
     def viewpoint(self):
-        """Câmera inicial sem casa: em pé no meio da primeira rua, olhando ao longo dela."""
+        """Câmera inicial sem casa: sobre o spawn do mundo ativo; senão, em pé na primeira rua."""
+        world = self.outdoors.world
+        if world is not None:
+            import terrain_ops
+            x, z = world['spawn']
+            y = terrain_ops.sample(world, x, z).height + 1.7
+            return [x, y, z], [x, y, z+1.]
         if not self.outdoors.streets:
             x0, z0, x1, z1 = self.outdoors.outer
             return [(x0+x1)/2, 1.7, z0+4.], [(x0+x1)/2, 1.7, z1]
@@ -574,6 +770,8 @@ class _Neighborhood:
             else:
                 after = before
             self.layouts[key] = house.layout(after.building)
+            if key != self.primary:
+                self._finish(key, after)
             names = {e.components['name']: f'{key}/{e.id.rsplit("/", 1)[-1]}'
                      for e in after.building.entities.values() if e.kind == 'room'}
             _world(after, offset, len(combined.doors))
@@ -594,6 +792,25 @@ class _Neighborhood:
                 combined.lights.append(lamp.components)
         return combined
 
+    def _finish(self, key, plan):
+        """Marca as peças cujo acabamento o motor não separa: ele só lê o da casa primária.
+
+        Uma peça ganha camada própria quando a casa ajusta o material, ou quando a primária o ajusta
+        e a casa precisa continuar com o original. Ajustes iguais dividem a camada."""
+        finishes = self.studio.get('finishes', {})
+        own = finishes.get(key, {}).get('materials', {})
+        primary = finishes.get(self.primary, {}).get('materials', {}) if self.primary is not None else {}
+        if not own and not primary:
+            return
+        for box in chain(plan.boxes, *plan.attachments.values()):
+            material = box['material']
+            label = f'procedural: {material}'
+            if label in own or label in primary:
+                settings = own.get(label, {})
+                variant = f'{material}@{editing.digest(settings)[:8]}'
+                self.variants[variant] = material, settings
+                box['finish'] = variant
+
     def volumes(self):
         return self.outdoors.solids()
 
@@ -606,20 +823,6 @@ class _Neighborhood:
         for key, plan in self.before.items():
             yield self.positions[key], plan.outlines, plan.entrances
 
-    def place_lot(self, meshes, offset, iron_layer):
-        for mesh in meshes:
-            vertices = mesh.vertices
-            if len(vertices) and vertices[0, 8] == iron_layer:
-                # A serralheria de grounds é agrupada; só a folha está no vão
-                # entre pilares, na faixa do alinhamento frontal do terreno.
-                x, y, z = vertices[:, :3].T
-                gate = ((3.08 <= x) & (x <= 4.98) & (y <= 1.34) &
-                        (grounds._STREET+.05 <= z) & (z <= grounds._STREET+.25))
-                x[gate], z[gate] = _open_gate(x[gate], z[gate])
-                vertices[gate, 3], vertices[gate, 5] = -vertices[gate, 5], vertices[gate, 3]
-            if any(offset):
-                vertices[:, :3] += offset
-
     def plain(self, make_mesh, procedural_index):
         """Chão liso em volta e por baixo de tudo: fecha o horizonte e o que ainda não carregou."""
         surface = grounds._Surface()
@@ -628,75 +831,250 @@ class _Neighborhood:
         scenery.floor(surface, x0-reach, x1+reach, z0-reach, z1+reach, y=level, ao=.94, sample=40.)
         return _mesh(surface, make_mesh, procedural_index(grounds._EARTH))
 
-    def chunks(self, cache, procedural_index):
+    def anchor(self, make_mesh, layer):
+        """Triângulo de 1 cm enterrado sob o ponto inicial: a malha que o VG10 exige quando não há casa.
+
+        O relevo fica inteiro nos setores, porque só neles o motor lê os pesos do solo pintado."""
+        import terrain_ops
+        world = self.outdoors.world
+        x, z = world['spawn']
+        y = terrain_ops.sample(world, x, z).height-1.
+        return make_mesh(np.array([[x, y, z], [x, y, z+.01], [x+.01, y, z]]), np.tile([0., 1., 0.], (3, 1)),
+                         np.zeros((3, 2)), layer, 1., np.array([[0, 1, 2]]))
+
+    def chunks(self, cache, procedural_index, *, reduce_hlod):
         """Ruas, terreno e construções, com a camada de cada material, repartidos em setores."""
         outdoors = self.outdoors
-        code = bake.source(streets, paving, polygons, furniture, scenery, grounds, bake.make_mesh)
+        code = exterior_code()
         pieces = []
-
-        def add(items, x, z, turn=None):
-            for flags, material, mesh in items:
-                mesh.vertices[:, 8] = procedural_index(material)
-                if turn is not None:
-                    _placed(mesh.vertices, x, z, turn)
-                pieces.append((x, z, flags, mesh))
-
-        for key in outdoors.scenery:
-            x, _, z = self.positions[key]
-            site, shape = outdoors.sites[key], outdoors.shape(key)
-            yard = site.yard if scenery.fenced(shape[0], site.yard) else None
-            arguments = (*shape, yard, site.left, site.right)
-            add(_pieces(cache, ('construção', key), (code, arguments), lambda: scenery.build(key, *arguments)),
-                x, z, site.turn+outdoors.angles[key])
+        block_sources = []
+        active = outdoors.world is not None
+        for key in filter(self.shows, outdoors.scenery):
+            loose, block = building_pieces(outdoors, key, cache, code, procedural_index, 'buildings' in self.concealed)
+            pieces.extend(loose)
+            if block:
+                block_sources.append(block)
+        for key in filter(self.shows, outdoors.drops):
+            pieces.extend(drop_pieces(outdoors, key, cache, code, procedural_index, 'buildings' in self.concealed))
         size = sectors.SIZE
+        contacts = pavement_contacts(outdoors, self.studio)
+
+        # Com mundo ativo, o terreno regional substitui a terra plana entre as vias.
+        cover = None
+        families = sectors.blocks(block_sources, bake.join_meshes, pieces, reduce_hlod)
+        if active:
+            import terrain_cover
+            import terrain_grid
+            import terrain_mesh
+            cover = terrain_cover.Cover(outdoors)
+            # Sem o desenho do chão, a colisão continua na grade de alturas do bloco do terreno.
+            self.soil = {}
+            ground = [] if 'terrain' in self.concealed else list(terrain_mesh.pieces(
+                outdoors.world, bake.make_mesh, procedural_index(outdoors.world['material']), cache, cover=cover,
+                used=self.soil, within=self.preview))
+            grid = outdoors.world['grid']
+            ox, oz = grid['origin']
+            span = grid['region'] * grid['spacing']
+            for x, z, _, mesh in ground:
+                key = terrain_grid.region_key(grid, int((x-ox)/span), int((z-oz)/span))
+                families.append(sectors.terrain_family(key, terrain_mesh.levels(mesh)))
+            infra = outdoors.world.get('infrastructure', {}).values()
+            if any(spec['kind'] in ('river', 'lake') for spec in infra):
+                water = cover.water(bake.make_mesh, procedural_index(streets.GUTTER))  # Valida os contornos.
+                if 'water' not in self.concealed:
+                    pieces.extend(piece for piece in water
+                                  if self.preview is None or _reaches(self.preview, piece[3]))
+            if outdoors.urban_bounds is None:
+                return sectors.prepare(pieces, bake.join_meshes, families)
+
+        # As ruas se cruzam: a malha delas vale para o conjunto, guardada setor por setor.
+        x0, z0, x1, z1 = bounds = outdoors.urban_bounds if active else outdoors.outer
+        masks = None if active else earth_masks(outdoors)
+        blocked = verge_blocks(outdoors, self.studio)
+        plan = outdoors.plan
+        if self.preview is None:
+            cells = [(i, j) for i in range(int(x0//size), int(x1//size)+1)
+                     for j in range(int(z0//size), int(z1//size)+1)]
+        else:
+            import regional_city  # Local: regional_city importa este módulo.
+            cells = list(self.preview.cells(size, bounds))
+            plan = regional_city.street_view(plan, cells)
         roads = {}
 
         def street_sector(cell):
             if not roads:
-                roads.update(paving.build(outdoors.plan, outdoors.furniture, size))
+                roads.update(street_meshes(outdoors, plan, contacts, blocked))
             return roads.get(cell, scenery.Model())
 
-        # As ruas se cruzam: a malha delas vale para o conjunto, guardada setor por setor.
-        x0, z0, x1, z1 = outdoors.outer
-        # A terra fica fora de lotes, calçadas, faixas de rua e praças.
-        masks = polygons.Masks([*(polygons.rect(*r) for r in outdoors.lots.values()),
-                                *(p for bands in outdoors.plan.bands.values() for p in bands),
-                                *(outdoors.plots[key] for key in outdoors.scenery if outdoors.shape(key)[0] == 'praca')])
         layout = bake.digest([(road.id, sorted((k, repr(v)) for k, v in road.values.items()), road.path)
-                              for road in outdoors.streets], [outdoors.gates, size], code)
-        for i in range(int(x0//size), int(x1//size)+1):
-            for j in range(int(z0//size), int(z1//size)+1):
-                at = (i+.5)*size, (j+.5)*size
-                add(_pieces(cache, ('ruas', i, j), (code, layout), lambda: street_sector((i, j))), *at)
-                lo_x, lo_z = max(x0, i*size), max(z0, j*size)
-                hi_x, hi_z = min(x1, (i+1)*size), min(z1, (j+1)*size)
-                if lo_x >= hi_x or lo_z >= hi_z:
-                    continue
-                square = polygons.rect(lo_x, lo_z, hi_x, hi_z)
-                earth = defaultdict(scenery.Model)
-                for piece, _ in polygons.grid(square, 12.):
-                    for rest in polygons.carve(piece, masks.near(piece)):
-                        paving.flat(earth, grounds._EARTH, rest, -.016, .94, 6., size)
-                add(((0, material, _mesh(surface, bake.make_mesh, 0))
-                     for model in earth.values() for (_, material), surface in model.surfaces.items()
-                     if surface.faces), *at)
-        return sectors.group(pieces, bake.join_meshes)
+                              for road in plan.streets], [outdoors.gates, outdoors.furniture, contacts, blocked, size], code)
+        name = 'ruas' if self.preview is None else 'ruas da prévia'
+        for i, j in cells:
+            at = (i+.5)*size, (j+.5)*size
+            if self.preview is None or plan.streets:
+                add_pieces(pieces, _pieces(cache, (name, i, j), (code, layout), lambda: street_sector((i, j))), *at,
+                           procedural_index, 'roads' in self.concealed, road_cover=cover)
+            if not active:
+                add_pieces(pieces, earth_items(masks, i, j, bounds), *at, procedural_index,
+                           'terrain' in self.concealed)
+        return sectors.prepare(pieces, bake.join_meshes, families)
 
     def write_studio(self, output, index):
-        data, payload, _ = table(self.doc, self.studio, self.entities, index, self.primary,
-                                 fragments=self.fragments, lost=self.lost_switches)
+        import terrain_block
+        data, payload = game_table(self.doc, index, self.primary, self.entities,
+                                   fragments=self.fragments, lost=self.lost_switches)
+        extra = terrain_block.attach(data, self.doc.data.get('world'))
+        terrain_block.attach_profiles(data, self.doc)
+        if 'housing' in index:
+            data['regional'] = dict(sectors=0, removed=[], terrain=[], housing=index['housing'])
         with bake.staged(output) as file:
             file.write(stage.block(data))
             file.write(struct.pack('<I', len(payload)))
             file.write(payload)
+            if 'regional' in data:
+                file.write(struct.pack('<I', 0))
+            file.write(extra)
             bake.replace(file, output)
 
 
-def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, fragments=(), lost=()):
+def game_table(doc, index, primary, entities=None, *, fragments=(), lost=()):
+    """A tabela da partida não precisa montar de novo as plantas que já têm índice."""
+    d = studio.contents(doc.data)
+    if entities is None:
+        entities = studio.validate(doc, d)
+    data, payload, _ = table(doc, d, entities, index, primary, fragments=fragments, lost=lost)
+    # Vegetação oculta fica como instância parada, que leva a marca de fora do desenho.
+    runtime = {} if 'vegetation' in bar_cmd_space.concealed(d) else pcg_runtime_graphs(doc.world)
+    if runtime:
+        data['pcg_runtime'] = dict(format=1, graphs=runtime)
+        for graph in runtime.values():
+            for ident in graph['slots']:
+                del data['entities'][ident]
+                del data['studio']['instances'][ident]
+    return data, payload
+
+
+def district_pack(d, instances=None):
+    """Pacote do bairro: as instâncias dadas, na ordem dada (padrão: as de `d`), mais as peças da vida."""
+    city = d.get('life', {}) if life.active(d.get('life', {})) else None
+    moving = {} if city is None else {f'district/instance/frota-{i}': dict(resource=name)
+                                      for i, name in enumerate(life.resources(city))}
+    if instances is None:
+        instances = d['instances'].values()
+    return dict(d, instances={**{f'district/instance/{i}': item for i, item in enumerate(instances)}, **moving})
+
+
+def pcg_items(world):
+    """Itens PCG ativos de `world`, por ID: resultados não excluídos mais os manuais."""
+    if world is None or not world['enabled']:
+        return {}
+    pcg = world.get('pcg')
+    if pcg is None:
+        return {}
+    excluded = set(pcg['excluded'])
+    items = {ident: item for ident, item in pcg['results'].items() if ident not in excluded}
+    for ident, item in pcg['manual'].items():  # Manual não some quando o ID está em excluded.
+        if ident in items:
+            raise Invalid('pcg', 'id', f'ID {ident} aparece em results e manual', 'Remova a duplicata antes de montar o bairro')
+        items[ident] = item
+    return items
+
+
+def pcg_runtime_graphs(world):
+    """Grafos de runtime do mundo ativo, com o apoio no terreno: slots por ID, sem objetos já resolvidos.
+
+    Só resultados de grafos com `runtime` verdadeiro, fora de excluded, manual e protected. Grafos sem slots não entram."""
+    if world is None or not world['enabled']:
+        return {}
+    pcg = world.get('pcg')
+    if pcg is None:
+        return {}
+    runtime = {name for name, graph in pcg['graphs'].items() if graph['runtime']}
+    skipped = set(pcg['excluded']) | set(pcg['manual']) | set(pcg['protected'])
+    eligible = {ident: item for ident, item in pcg['results'].items() if item['graph'] in runtime and ident not in skipped}
+    if not eligible:
+        return {}
+    import terrain_ops  # Local: terrain_ops importa pcg_ops, que importa este módulo.
+    points = [(item['position'][0], item['position'][2]) for item in eligible.values()]
+    ground = terrain_ops.sample_many(world, points)
+    graphs = {}
+    for ident, item in eligible.items():
+        x, y, z = item['position']
+        surface = ground[(x, z)]
+        if surface is None:
+            raise Invalid('pcg', 'position', f'{ident} fora da grade do terreno', 'Mova o grafo para dentro do terreno')
+        slot = dict(resource=item['resource'], xz=[x, z], offset=y-surface.height, yaw=item['yaw'],
+                    scale=item['scale'], solid=item['solid'], normal=item['normal'])
+        graph = graphs.setdefault(item['graph'], dict(seed=pcg['graphs'][item['graph']]['seed'], slots={}))
+        graph['slots'][ident] = slot
+    return graphs
+
+
+def pcg_entries(doc, d, world):
+    """Instâncias e entidades do mundo derivadas dos itens PCG, com recursos validados."""
+    instances, entities = {}, {}
+    for ident, item in pcg_items(world).items():
+        _pcg_resource(doc, d, item['resource'])
+        instances[ident] = dict(item)
+        entities[ident] = dict(item, kind='asset', sound=0, name=ident)
+    return instances, entities
+
+
+def _pcg_resource(doc, d, resource):
+    """Recurso PCG: importado, ou relativo a MODELS sem escapar da pasta, e sempre um GLB existente."""
+    try:
+        file = models.source(doc.path.parent, d['imports'], resource)
+    except ValueError as error:
+        raise Invalid('pcg', 'resource', str(error), 'Importe o GLB ou use um caminho dentro de modelos') from error
+    if resource not in d['imports'] and not file.is_relative_to(project.MODELS.resolve()):
+        raise Invalid('pcg', 'resource', f'{resource}: fora da pasta de modelos', 'Use um caminho dentro de modelos')
+    if not file.is_file():
+        raise Invalid('pcg', 'resource', f'{resource}: GLB ausente', 'Importe o GLB ou corrija o caminho')
+    return file
+
+
+def _cards(world, instances):
+    if not instances:
+        return {}
+    import pcg_schema
+    active = {item['resource'] for item in instances.values()}
+    return {key: start for key, start in sorted(pcg_schema.impostors(world['pcg']['graphs']).items())
+            if key in active}
+
+
+def _district_pack_pcg(d, instances):
+    """Pacote do bairro com as instâncias da fonte e as PCG dadas, sem gravar nada em `d`."""
+    return district_pack(d, chain(d['instances'].values(), instances.values()))
+
+
+def terrain_budget(doc, d, world):
+    """Custo do atlas do bairro com a paleta de solo de `world`; None sem superfície nem PCG ativos."""
+    if world is None or not world['enabled']:
+        return None
+    instances, _ = pcg_entries(doc, d, world)
+    if 'surface' not in world and not instances:
+        return None
+    palette = 0
+    if 'surface' in world:
+        terrain_tiles.signature(world)  # Valida as texturas antes de contar as camadas.
+        palette = len(world['surface']['palette'])
+    return models.budget(doc.path, _district_pack_pcg(d, instances), 'district', palette,
+                         cards=_cards(world, instances))
+
+
+def terrain_capacity(doc, d):
+    """Capacidade do atlas do bairro só com as camadas de modelo, antes de escolher a paleta."""
+    instances, _ = pcg_entries(doc, d, doc.data.get('world'))
+    return models.budget(doc.path, _district_pack_pcg(d, instances), 'district', 0,
+                         cards=_cards(doc.data.get('world'), instances))
+
+
+def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, fragments=(), lost=(), packed_names=None):
     """Tabela do Studio do bairro inteiro, em coordenadas de mundo: (dados, modelos, chave dos modelos).
 
     Como em `stage.prepare`, `d` e `entities` podem ser de um rascunho, e a chave devolvida, passada em
-    `previous`, evita reempacotar os mesmos modelos. `index` é o do pacote preparado com a mesma primária."""
+    `previous` evita reempacotar os mesmos modelos. `index` é o do pacote preparado com a mesma primária."""
+    city = d.get('life', {}) if life.active(d.get('life', {})) else None
     if ready:
         studio.validate_finishes(doc, d, entities, layers=index['layers'])
     positions = {key: building.entities[key].components['position'] for key, building in doc.buildings.items()}
@@ -719,21 +1097,37 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
             item['sound'] = acoustics.instance(d, name)
         world[name] = item
     stage.describe(d, world, index)
-    outdoors = Outdoors(doc)
+    outdoors = doc.outdoors
     world.update(outdoors.lamps())
+    pcg_instances, pcg_entities = pcg_entries(doc, d, doc.data.get('world'))
+    clash = pcg_instances.keys() & (world.keys() | d['instances'].keys())
+    if clash:
+        raise Invalid('pcg', 'id', f'ID {sorted(clash)[0]} colide com entidade do bairro', 'Troque o ID do grafo')
+    if 'vegetation' in bar_cmd_space.concealed(d):
+        for item in pcg_entities.values():
+            item['concealed'] = True
+    world.update(pcg_entities)
     instances = {name: dict(item, position=world[name]['position']) for name, item in d['instances'].items()}
     # O empacotador precisa de um único prefixo para indexar os recursos.
     # Os IDs reais permanecem no Studio; modelos e texturas são deduplicados juntos.
     # As peças da vida entram só no pacote: no Studio elas não são editáveis.
-    city = d.get('life', {}) if life.active(d.get('life', {})) else None
-    moving = {} if city is None else {f'district/instance/frota-{i}': dict(resource=name)
-                                      for i, name in enumerate(life.resources(city))}
-    pack = dict(d, instances={**{f'district/instance/{i}': item for i, item in enumerate(instances.values())}, **moving})
+    pack = district_pack(d, chain(instances.values(), pcg_instances.values()))
     key = stage.model_key(pack, 'district')
-    if previous and previous[0] == key:
+    terrain = doc.data.get('world')
+    textured = terrain is not None and terrain['enabled'] and 'surface' in terrain
+    cards = _cards(terrain, pcg_instances)
+    if cards:
+        key = (key, 'cards-v1', tuple(cards))
+    if textured:
+        key = (key, terrain_tiles.signature(terrain))
+    if packed_names is not None:
+        # Na abertura do mundo a janela lê os modelos direto do mesmo .studio.
+        names, payload = packed_names, b''
+    elif previous and previous[0] == key:
         names, payload = previous[1], b''
     else:
-        names, payload = models.pack(doc.path, pack, 'district')
+        names, payload = models.pack(doc.path, pack, 'district', cards=cards,
+                                     terrain_tiles=terrain_tiles.tiles(terrain) if textured else ())
     finishes = deepcopy(d.get('finishes', {}))
     for owner, item in finishes.items():
         for control in (*item.get('decals', ()), *item.get('lights', {}).values()):
@@ -744,6 +1138,12 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
             for name, light in item.get('lights', {}).items():
                 if name in world:
                     world[name].update(light)
+    if primary is not None:
+        # Os decalques das outras casas, já em coordenadas de mundo, seguem com os da primária até o limite do motor.
+        others = [mark for owner, item in finishes.items() if owner != primary for mark in item.get('decals', ())]
+        if others:
+            home = finishes.setdefault(primary, {})
+            home['decals'] = [*home.get('decals', ()), *others][:8]
     removed = [[obj['batch'], obj['count'], obj['body'], obj['bodies']] for obj in index['objects']
                if obj['path'] in d.get('removed', {})]
     if 'absent' in index:
@@ -751,7 +1151,7 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
     bindings = {name: graph for name, graph in d['bindings'].items() if name in world}
     npcs = {name: dict(npc, position=world[name]['position']) for name, npc in d.get('npcs', {}).items()}
     root = primary or ''
-    studio_data = dict(instances=instances, graphs=d['graphs'], bindings=bindings, finishes=finishes,
+    studio_data = dict(instances={**instances, **pcg_instances}, graphs=d['graphs'], bindings=bindings, finishes=finishes,
                        npcs=npcs, motion=cast.bundle_motion(d.get('motion', {})))
     for section in ('players', 'rules', 'properties', 'items', 'actions'):
         if d.get(section):
@@ -765,10 +1165,18 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
                 devices=stage.devices(d, world), fragments=list(fragments),
                 exterior=d.get('exterior', {}), ambients=d.get('ambients', {}),
                 studio=studio_data)
+    if cards:
+        # Mantém a associação mesmo quando write_studio troca as entidades por slots de runtime.
+        first = max(names.values()) + 1
+        by_resource = {key: [first+i, start] for i, (key, start) in enumerate(cards.items())}
+        data['impostors'] = {ident: by_resource[item['resource']] for ident, item in pcg_instances.items()
+                             if item['resource'] in cards}
     if ready:  # Antes disso, o pacote ainda tem as portas da planta anterior.
         data['doors'] = [name for key in _playable(doc, primary) for name in stage.doors(doc.buildings[key])]
     if city is not None:
         data['city'] = life.table(city, outdoors, names)
+    if primary in positions and (truck := vehicle.load()) is not None:
+        data.update(vehicle_visual.package(truck, positions[primary]))
     seated = seats.find(doc.path.parent, d, world)
     if seated:
         data['seats'] = seated
@@ -787,13 +1195,15 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
     return data, payload, (key, names)
 
 
-def build(source, impacts, output, library, primary='A', progress=lambda stage, share: None):
+def build(source, impacts, output, library, primary='A', progress=lambda stage, share: None, *, for_editor=False):
     """Prepara o VG10, seu índice, o Studio e o relatório isolado do bairro.
 
     `source` é o arquivo do bairro ou um `editing.Document` já montado, com rascunho por exemplo.
     A casa primária dá a câmera inicial, o abajur, os objetos interativos, a picape e os acabamentos.
-    Com `primary=None` o pacote é a área do bairro: as casas, se houver, são todas secundárias."""
+    Com `primary=None` o pacote é a área do bairro: as casas, se houver, são todas secundárias.
+    Para o editor, prepara os modelos em vez de publicar a tabela fechada do Studio."""
     neighborhood = _Neighborhood(source, impacts, primary)
+    neighborhood.preview = preview_region() if for_editor else None
     output, library = Path(output), Path(library)
     output.parent.mkdir(parents=True, exist_ok=True)
     scene = house.read_json(bake.SCENE_DIR / 'scene.json')
@@ -802,7 +1212,29 @@ def build(source, impacts, output, library, primary='A', progress=lambda stage, 
     else:
         for field in ('camera', 'target'):
             scene[field] = _point(scene[field], neighborhood.positions[primary])
+    import house_mesh
+    house_mesh.lighting(scene, neighborhood.studio)
     report = bake.bake(scene, neighborhood, library, output, removed=neighborhood.studio.get('removed', {}),
                        report_path=output.with_suffix('.report.json'), progress=progress)
-    neighborhood.write_studio(output.with_suffix('.studio'), house.read_json(output.with_suffix('.edit.json')))
+    index_path = output.with_suffix('.edit.json')
+    index = house.read_json(index_path)
+    if neighborhood.outdoors.world is not None and 'houses' in index:
+        import world_sources
+        index['source_stamps'] = world_sources.files(neighborhood.doc, index)
+        grid = neighborhood.outdoors.world['grid']
+        index['chunk_soil'] = {world_sources.soil_key(grid, at): list(ids)
+                               for at, ids in neighborhood.soil.items() if ids}
+        index_path.write_bytes(stage.block(index)[4:])
+    if for_editor:
+        # A janela monta a tabela com o rascunho vigente, que pode mudar durante o preparo.
+        d = neighborhood.studio
+        resources = {item['resource'] for item in d['instances'].values()}
+        resources.update(item['resource'] for item in pcg_items(neighborhood.doc.data.get('world')).values())
+        if life.active(d.get('life', {})):
+            resources.update(life.resources(d['life']))
+        models.warm(neighborhood.doc.path.parent, d['imports'], resources,
+                    lambda n, total: progress(f'Preparando modelos ({n}/{total})', .92 + .07*n/total))
+        progress('Abrindo a cena', .99)
+    else:
+        neighborhood.write_studio(output.with_suffix('.studio'), index)
     return report

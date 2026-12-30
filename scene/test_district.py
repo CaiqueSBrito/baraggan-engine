@@ -24,9 +24,8 @@ class DistrictTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / 'district.json'
-        self.path.write_bytes(project.DISTRICT.read_bytes())
+        self.path.write_bytes((Path(__file__).resolve().parents[1] / 'tests' / 'district.json').read_bytes())
         self.path.with_name('plan.json').write_bytes(project.PLAN.read_bytes())
-        self.path.with_name('imports').symlink_to(project.SCENES / 'imports', target_is_directory=True)
         self.doc = editing.Document(self.path, neighborhood=True)
 
     def test_new_district_opens_with_one_house_and_never_overwrites(self):
@@ -217,7 +216,7 @@ class DistrictTests(unittest.TestCase):
         # Cópia profunda: `contents` divide os vínculos com o documento, e a revisão não pode mudar em memória.
         content = deepcopy(studio.contents(self.doc.data))
         content['creatures'] = {'criatura-1': beast, 'criatura-2': dict(beast, casa='A')}
-        content['rules'] = content['rules'] | {'B/regra/prende': dict(name='Prende', auto=True)}
+        content['rules'] = {'B/regra/prende': dict(name='Prende', auto=True)}
         content['graphs']['prende'] = dict(
             formato=2, parameters={'fera': 'alvo'}, variables={},
             nodes=[dict(id='inicio', type='evento.inicio', values={}),
@@ -254,14 +253,11 @@ class DistrictTests(unittest.TestCase):
                     self.edit(**action)
                 self.assertEqual(self.path.read_bytes(), before)
 
-    def test_district_may_lose_every_house_but_not_the_last_lot(self):
-        for name in (*'ABCDEFG', 'R1'):
+    def test_district_may_lose_every_lot(self):
+        for name in (*'ABCDEFG', 'R1', 'H'):
             self.edit(op='remove', id=name)
         self.assertEqual(district.homes(self.doc.buildings), [])
-        before = self.path.read_bytes()
-        with self.assertRaisesRegex(ValueError, 'último lote'):
-            self.edit(op='remove', id='H')
-        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(house.read_json(self.path)['buildings'], [])
 
     def test_copy_shares_nothing_with_the_original(self):
         coffee = 'room/sala/asset/coffee'

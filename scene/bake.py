@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import ctypes
-import fcntl
+from host import lock_file
 import hashlib
 import inspect
 import io
@@ -15,7 +15,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 from dataclasses import asdict, dataclass
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -25,12 +25,14 @@ from PIL import Image
 
 import acoustics
 import architecture
+import bar_cmd_space
 import case_pickup
 import drapery
 import evidence
 import grounds
 import house
 import joinery
+import material_bank
 import project
 import scans
 import scenery
@@ -38,8 +40,10 @@ import sectors
 import streets
 import unity_finishes
 import upholstery
+import vehicle
+import vehicle_visual
 from structure import bounds as box_bounds
-from valley import valley
+from valley import HDR_SKY, valley
 from engraving import engraving
 from grain import grain
 
@@ -248,12 +252,34 @@ def source(*functions):
     return digest(*(inspect.getsource(function) for function in functions))
 
 
+def file_stamp(path):
+    info = path.stat()
+    return _file_stamp(path, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+@lru_cache(maxsize=256)
+def _file_stamp(path, *_):
+    return digest(path.read_bytes())
+
+
+def scan_stamp(spec):
+    paths = scans.files(spec)
+    identity = tuple((s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in map(Path.stat, paths))
+    return _scan_stamp(scans.ROOT, encode(spec['scan']), identity)
+
+
+@lru_cache(maxsize=64)
+def _scan_stamp(root, scan, identity):
+    return scans.digest(json.loads(scan))
+
+
 @contextmanager
 def staged(path):
     with NamedTemporaryFile(mode='w+b', dir=path.parent, prefix=f'.{path.name}.', delete=False) as file:
         try:
             yield file
         finally:
+            file.close()
             Path(file.name).unlink(missing_ok=True)
 
 
@@ -269,9 +295,18 @@ class Cache:
         self.rebuilt = defaultdict(set)
         self.runtime = (np.__version__, PIL.__version__, LAYER_SIZE)
 
+    @cached_property
+    def bank(self):
+        try:
+            return material_bank.Bank(material_bank.PATH)
+        except FileNotFoundError:
+            return None
+
+    def material_key(self, kind, resource, dependencies):
+        return digest(2, self.runtime, kind, resource, dependencies)
+
     def _path(self, kind, resource, suffix):
         directory = CACHE_DIR / kind
-        directory.mkdir(parents=True, exist_ok=True)
         return directory / (digest(resource) + suffix)
 
     def _miss(self, kind, label):
@@ -279,15 +314,29 @@ class Cache:
         self.rebuilt[kind].add(label)
 
     def arrays(self, kind, resource, dependencies, create, *, label=None):
+        if kind in ('procedural', 'materials', 'sky') and self.bank is not None:
+            found = self.bank.arrays(self.material_key(kind, resource, dependencies))
+            if found is not None:
+                self.stats[kind]['hits'] += 1
+                return found
         path = self._path(kind, resource, '.bin')
         key = digest(2, self.runtime, dependencies)
         try:
             with path.open('rb') as file:
                 header = json.loads(file.readline())
                 if header['key'] == key:
-                    data = bytearray(header['bytes'])
-                    if file.readinto(data) != len(data):
-                        raise ValueError('arquivo incompleto')
+                    size = header['bytes']
+                    if os.name == 'posix' and size >= 1024 * 1024 and kind != 'geometry':
+                        # O SO pode descartar páginas limpas do atlas durante a iluminação.
+                        # Escritas são privadas; substituir a entrada não altera quem já a lê.
+                        start = file.tell()
+                        if os.fstat(file.fileno()).st_size < start + size:
+                            raise ValueError('arquivo incompleto')
+                        data = memoryview(mmap.mmap(file.fileno(), start + size, access=mmap.ACCESS_COPY))[start:]
+                    else:
+                        data = bytearray(size)
+                        if file.readinto(data) != size:
+                            raise ValueError('arquivo incompleto')
                     self.stats[kind]['hits'] += 1
                     return tuple(np.frombuffer(data, dtype, math.prod(shape), offset).reshape(shape)
                                  for dtype, shape, offset in header['arrays'])
@@ -301,18 +350,22 @@ class Cache:
         for array in arrays:
             entries.append((array.dtype.str, array.shape, end))
             end += -(-array.nbytes // 64) * 64  # Cada matriz começa alinhada.
+        path.parent.mkdir(parents=True, exist_ok=True)
         with staged(path) as file:
             file.write(encode(dict(key=key, bytes=end, arrays=entries)) + b'\n')
             for array in arrays:
-                file.write(array.tobytes())
+                if array.nbytes:
+                    file.write(np.ascontiguousarray(array))
                 file.write(bytes(-array.nbytes % 64))
-            # Trocar um arquivo por cima faz o ext4 esperar o disco; um cache pode faltar por um instante.
-            path.unlink(missing_ok=True)
+            # Luz é cara: a versão anterior deve sobreviver até a troca atômica.
+            if kind != 'lighting':
+                path.unlink(missing_ok=True)
             replace(file, path)
         return arrays
 
     def views(self, resource, signature):
         path = self._path('glb', resource, '.json')
+        path.parent.mkdir(parents=True, exist_ok=True)
         try:
             entry = house.read_json(path)
             return path, entry['views'] if entry['signature'] == signature else {}
@@ -360,16 +413,16 @@ def unit_vectors(vectors, fallback=(0, 1, 0)):
     return np.divide(vectors, length, out=np.full_like(vectors, fallback), where=valid)
 
 
-def empty_layer():
-    shape = (LAYER_SIZE, LAYER_SIZE, 4)
+def empty_layer(side=LAYER_SIZE):
+    shape = (side, side, 4)
     return Layer(np.empty(shape, dtype=np.uint8), np.empty(shape, dtype=np.uint8))
 
 
-def resize_linear_channel(channel):
+def resize_linear_channel(channel, side=LAYER_SIZE):
     # Pillow recebe um plano de floats, sem conversão de gama durante o filtro.
-    if channel.shape == (LAYER_SIZE, LAYER_SIZE):
+    if channel.shape == (side, side):
         return channel
-    return np.asarray(Image.fromarray(channel).resize((LAYER_SIZE, LAYER_SIZE), Image.Resampling.LANCZOS))
+    return np.asarray(Image.fromarray(channel).resize((side, side), Image.Resampling.LANCZOS))
 
 
 def transform(translation, rotation, scale):
@@ -532,14 +585,36 @@ class Glb:
         with Image.open(io.BytesIO(self.buffer_view(self.image_view(texture)))) as image:
             return image.convert(mode)
 
-    def data_image(self, texture):
+    def data_image(self, texture, side=LAYER_SIZE):
         # ORM e normais são dados lineares, não cores sRGB.
         image = self.image(texture)
-        if image.size != (LAYER_SIZE, LAYER_SIZE):
-            image = image.resize((LAYER_SIZE, LAYER_SIZE), Image.Resampling.LANCZOS)
+        if image.size != (side, side):
+            image = image.resize((side, side), Image.Resampling.LANCZOS)
         return np.asarray(image)
 
-    def material(self, index):
+    def high_material_side(self, index):
+        if index is None or TEXTILE_REGIONS.get(Path(self.filename).stem):
+            return 0
+        material = self.data['materials'][index]
+        if (material.get('alphaMode', 'OPAQUE') != 'OPAQUE'
+                or material.get('emissiveTexture') is not None
+                or any(material.get('emissiveFactor', (0, 0, 0)))):
+            return 0
+        pbr = material.get('pbrMetallicRoughness', {})
+        textures = (pbr.get('baseColorTexture'), pbr.get('metallicRoughnessTexture'),
+                    material.get('normalTexture'), material.get('occlusionTexture'))
+        views = {self.image_view(texture) for texture in textures if texture is not None}
+        if not views:
+            return 0
+        largest = float('inf')
+        for view in views:
+            with Image.open(io.BytesIO(self.buffer_view(view))) as image:
+                largest = min(largest, *image.size)
+        return next((side for side in (4096, 2048) if side <= largest), 0)
+
+    def material(self, index, side=LAYER_SIZE):
+        if side != LAYER_SIZE and (side not in (2048, 4096) or side > self.high_material_side(index)):
+            raise ValueError(f'{self.filename}: resolução {side} indisponível para o material {index}')
         material = {} if index is None else self.data['materials'][index]
         pbr = material.get('pbrMetallicRoughness', {})
         albedo = pbr.get('baseColorTexture')
@@ -552,7 +627,7 @@ class Glb:
         if len(uv_sets) > 1:
             raise ValueError(f'{self.filename}: use o mesmo conjunto UV em todo o material {index}')
 
-        layer = empty_layer()
+        layer = empty_layer(side)
         layer.uv_set = next(iter(uv_sets), 0)
         base_factor = np.asarray(pbr.get('baseColorFactor', (1, 1, 1, 1)), dtype=np.float32)
         factor = base_factor[:3]
@@ -565,9 +640,9 @@ class Glb:
             albedo_alpha = rg[..., 3].astype(np.float32) / 255
             for channel in range(3):
                 linear = srgb_to_linear(rgb[..., channel].astype(np.float32) / 255)
-                layer.base[..., channel] = unorm8(linear_to_srgb(resize_linear_channel(linear) * factor[channel]))
+                layer.base[..., channel] = unorm8(linear_to_srgb(resize_linear_channel(linear, side) * factor[channel]))
 
-        orm_rgb = None if orm is None else self.data_image(orm)
+        orm_rgb = None if orm is None else self.data_image(orm, side)
         roughness = 1 if orm_rgb is None else orm_rgb[..., 1].astype(np.float32) / 255
         metalness = 1 if orm_rgb is None else orm_rgb[..., 2].astype(np.float32) / 255
         layer.base[..., 3] = unorm8(roughness * pbr.get('roughnessFactor', 1.0))
@@ -576,7 +651,7 @@ class Glb:
         if normal is None:
             layer.normal[..., :3] = (128, 128, 255)
         else:
-            vectors = self.data_image(normal).astype(np.float32) * (2 / 255) - 1
+            vectors = self.data_image(normal, side).astype(np.float32) * (2 / 255) - 1
             vectors[..., :2] *= normal.get('scale', 1.0)
             if self.filename not in ('sofa.glb', 'armchair.glb'):
                 apply_textile_detail(self.filename, material.get('name'), vectors, layer.base[..., 3])
@@ -584,7 +659,7 @@ class Glb:
 
         if occlusion is not None:
             same_image = orm is not None and self.data['textures'][orm['index']]['source'] == self.data['textures'][occlusion['index']]['source']
-            red = orm_rgb[..., 0] if same_image else self.data_image(occlusion)[..., 0]
+            red = orm_rgb[..., 0] if same_image else self.data_image(occlusion, side)[..., 0]
             strength = occlusion.get('strength', 1.0)
             layer.occlusion = 1 - strength * (1 - red.astype(np.float32) / 255)
         emissive_factor = np.asarray(material.get('emissiveFactor', (0, 0, 0)), dtype=np.float32)
@@ -599,10 +674,10 @@ class Glb:
                     for channel in range(3):
                         linear = srgb_to_linear(emitted[..., channel].astype(np.float32) / 255)
                         aux[..., channel] = unorm8(linear_to_srgb(
-                            resize_linear_channel(linear * emissive_factor[channel])))
+                            resize_linear_channel(linear * emissive_factor[channel], side)))
             alpha = albedo_alpha * base_factor[3]
             if isinstance(alpha, np.ndarray):
-                aux[..., 3] = unorm8(resize_linear_channel(alpha))
+                aux[..., 3] = unorm8(resize_linear_channel(alpha, side))
             else:
                 aux[..., 3] = unorm8(np.float32(alpha))
             layer.aux = aux
@@ -611,20 +686,25 @@ class Glb:
         return layer
 
     def primitives(self, instance):
+        for _, primitive, world in self.root_primitives(instance):
+            yield primitive, world
+
+    def root_primitives(self, instance):
+        """(nome do nó de raiz, primitiva, matriz no mundo) de toda a cena."""
         scene = self.data['scenes'][self.data.get('scene', 0)]
         nodes = self.data['nodes']
 
-        def visit(index, parent):
+        def visit(name, index, parent):
             node = nodes[index]
             world = parent @ node_transform(node)
             if 'mesh' in node:
                 for primitive in self.data['meshes'][node['mesh']]['primitives']:
-                    yield primitive, world
+                    yield name, primitive, world
             for child in node.get('children', ()):
-                yield from visit(child, world)
+                yield from visit(name, child, world)
 
         for root in scene.get('nodes', ()):
-            yield from visit(root, instance)
+            yield from visit(nodes[root].get('name'), root, instance)
 
     def node_primitives(self, name):
         """Primitivas das malhas dos nós chamados `name`."""
@@ -823,14 +903,142 @@ def metal_surface():
     variation = 1 - .35 * oxide
     roughness = -.10 + .35 * oxide
     height = .00012 * np.tanh(lines)
+    return variation, roughness, height, oxide
+
+
+def street_surface(material):
+    """Pigmento, rugosidade e altura periódicos de pavimentos, sem depender de fotografia."""
+    concrete = material['pattern'] == 'street_concrete'
+    rng = np.random.default_rng(177 if concrete else 214)
+    base = periodic_field(rng, 6, 7)
+    wear = smoothstep(-.6, 1.25, base + .44 * periodic_field(rng, 17, 19))
+    grain = periodic_field(rng, 128 if concrete else 412, 152 if concrete else 379)
+    chips = smoothstep(.38, 1.57, grain)
+    pits = smoothstep(.64, 1.95, periodic_field(rng, 255 if concrete else 503, 237 if concrete else 457) - .2 * grain)
+    ridge = periodic_field(rng, 5, 5) + .27 * periodic_field(rng, 23, 26)
+    crack = (1 - smoothstep(.009, .074, np.abs(ridge))) * smoothstep(-.1, 1.04, periodic_field(rng, 9, 8))
+    crack *= .7 + .3 * wear
+    if concrete:
+        damp = smoothstep(.25,1.32,base+.48*periodic_field(rng,15,11))
+        variation = 1.04 - .23 * wear - .24 * damp + .12 * chips - .29 * pits - .56 * crack
+        roughness = .08 * wear - .05 * chips + .06 * pits
+        height = .00008 * base + .00031 * chips - .00065 * pits - .0024 * crack
+    else:
+        # Tinta sem face sobreposta: nas falhas reaparece o asfalto escuro.
+        flake = smoothstep(.36, 1.08, periodic_field(rng, 220, 198) + .54 * wear)
+        variation = (1. + .11 * chips - .12 * pits) * (1. - .83 * np.maximum(flake, crack))
+        roughness = .055 * wear + .039 * pits - .052 * chips + .05 * crack
+        height = .00016 * chips - .00011 * pits - .00043 * crack
     return variation, roughness, height
 
 
+def leaf_card(material):
+    """Um ramo bifacial: folhas e pecíolos recortados, com nervuras e tons na própria textura."""
+    t = (np.arange(LAYER_SIZE, dtype=np.float32) + .5) / LAYER_SIZE
+    x, y = t[None, :], t[:, None]
+    rgba = empty_layer()
+    color = srgb_to_linear(np.asarray(material['color'], dtype=np.float32) / 255)
+    mottling = np.tanh(periodic_field(np.random.default_rng(871), 21, 23))
+    alpha = np.zeros((LAYER_SIZE, LAYER_SIZE), dtype=np.float32)
+    height = np.zeros_like(alpha)
+    shade = np.full_like(alpha, .47)
+    twig = .49 + .10 * (x - .5)
+    alpha[:] = (1 - smoothstep(.004, .009, np.abs(y - twig))) * smoothstep(.035, .065, x) * (1 - smoothstep(.88, .91, x))
+    leaves = ((.22, .35, -.96, .172, .065), (.31, .66, .93, .18, .067),
+              (.44, .31, -1.05, .195, .070), (.54, .72, .98, .207, .078),
+              (.66, .34, -.83, .192, .072), (.78, .65, .62, .178, .064),
+              (.83, .48, -.12, .142, .056))
+    for i, (cx, cy, angle, length, width) in enumerate(leaves):
+        a, b = math.cos(angle), math.sin(angle)
+        u, v = (x-cx)*a+(y-cy)*b, (y-cy)*a-(x-cx)*b
+        mid = np.clip(1 - (u/length)**2, 0, 1)
+        rim = width * mid**.68 * (1 + .042*np.cos(510*u))
+        mask = (1 - smoothstep(rim-.001, rim+.002, np.abs(v))) * (np.abs(u) < length)
+        vein = (1 - smoothstep(.0006, .0038, np.abs(v))) * mid
+        shade = np.where(mask > alpha, .71 + .087*i + .12*mottling + .24*vein, shade)
+        height = np.maximum(height, mask * (.0014*mid + .00055*vein))
+        alpha = np.maximum(alpha, mask)
+    rgba.base[..., :3] = unorm8(linear_to_srgb(shade[..., None] * color))
+    slopes = height_slopes(height, 1 / LAYER_SIZE)
+    rgba.normal[..., :3] = unorm8(.5 + .5*unit_vectors(np.stack((*slopes, np.ones_like(height)), axis=-1)))
+    _finish(rgba, material, material['roughness'])
+    rgba.normal[..., 3] = unorm8(alpha)  # No material recortado, A é cobertura, não metal.
+    return rgba
+
+
+def terrain_splat(rgb, roughness, normal):
+    """Splat assado no atlas: terra fotografada, brita e crescimento rasteiro."""
+    size = rgb.shape[0]
+    rng = np.random.default_rng(586)
+    bands = periodic_field(rng, 7, 9)
+    grit = periodic_field(rng, 173, 159)
+    stone = smoothstep(.49, 1.28, grit) * smoothstep(-.27, .98, bands)
+    moss = smoothstep(.21, .92, -bands + .48 * periodic_field(rng, 43, 39)) * (1 - stone)
+    moss *= .76 + .24 * smoothstep(-.82, .94, grit)
+    bare = 1 - stone - moss
+    gravel = np.array([.185, .155, .116], dtype=np.float32)
+    growth = np.array([.083, .106, .061], dtype=np.float32)
+    growth_value = .82 + .16 * np.tanh(grit)
+    rgb = rgb * bare[..., None] + gravel * stone[..., None] + growth * (growth_value * moss)[..., None]
+    roughness = roughness * bare + .85 * stone + .96 * moss
+    bump = .00065 * stone + .00016 * moss
+    slope = height_slopes(bump, 1 / size)
+    normal[..., :2] += np.stack(slope, axis=-1) * normal[..., 2:]
+    return rgb, roughness, unit_vectors(normal)
+
+
+def _detail_groups(materials, used):
+    """Seleciona só superfícies usadas; a ordem dos canais acompanha room.frag."""
+    for name, spec in materials.items():
+        if name not in used or 'detail2k' not in spec:
+            continue
+        detail = spec['detail2k']
+        family = grain_family(spec)
+        if family in (4, 6, 13, 14, 15) and (detail is True or isinstance(detail, str)):
+            sources = (name if detail is True else detail,)
+        elif family == 12 and isinstance(detail, list) and len(detail) == 2:
+            sources = (name, *detail)
+        else:
+            raise ValueError(f'{name}: detail2k requer true ou uma fonte no reboco/piso, ou duas camadas no terreno')
+        for i, key in enumerate(sources):
+            source = materials.get(key) if isinstance(key, str) else None
+            if not source or 'scan' not in source or source.get('metalness') != 0 or 'alpha' in source:
+                raise ValueError(f'{name}: camada 2K {key!r} precisa de scan opaco não metálico')
+            if family == 12 and source['scan']['meters'] != (.75, .94, 1.12)[i]:
+                raise ValueError(f'{name}: escala incompatível com o canal de terreno {i} ({key})')
+        yield name, sources
+
+
+def _detail_tiles(spec):
+    """Quatro páginas por captura 2K. A camada original permanece para os mips distantes."""
+    rgb, rough, normal = scans.surface(spec, 2 * LAYER_SIZE)
+    with Image.open(scans.ROOT / f"{spec['scan']['file']}_altura.png") as image:
+        height = np.asarray(image if image.mode.startswith('I') else image.convert('L'))
+        height = height.astype(np.float32) / (65535 if image.mode.startswith('I') else 255)
+    for y in (0, LAYER_SIZE):
+        for x in (0, LAYER_SIZE):
+            area = np.s_[y:y+LAYER_SIZE, x:x+LAYER_SIZE]
+            tile = empty_layer()
+            tile.base[..., :3] = unorm8(linear_to_srgb(rgb[area]))
+            tile.normal[..., :3] = unorm8(.5 + .5 * normal[area])
+            _finish(tile, spec, rough[area])
+            tile.normal[..., 3] = unorm8(height[area])
+            yield tile.base
+            yield tile.normal
+
+
+_STREET_PATTERNS = ('street_concrete', 'street_paint')
+
+
 def procedural_layer(material):
+    if material.get('pattern') == 'leaf_card':
+        return leaf_card(material)
     if 'scan' in material:
         # Escaneamento: cor, rugosidade e normal vêm das fotos, sem gerador.
         layer = empty_layer()
         rgb, roughness, normal = scans.surface(material, LAYER_SIZE)
+        if material.get('pattern') == 'terrain_splat':
+            rgb, roughness, normal = terrain_splat(rgb, roughness, normal)
         layer.base[..., :3] = unorm8(linear_to_srgb(rgb))
         layer.normal[..., :3] = unorm8(.5 + .5 * normal)
         return _finish(layer, material, roughness)
@@ -839,16 +1047,20 @@ def procedural_layer(material):
     pattern = material.get('pattern')
     variation = 1.0
     roughness = material['roughness']
-    if pattern in ('wood', 'plaster', 'tile', 'metal'):
-        variation, rough_delta, height = (metal_surface() if pattern == 'metal'
-                                          else plaster_surface() if pattern == 'plaster'
-                                          else tile_surface(material) if pattern == 'tile'
-                                          else wood_surface())
+    oxide = None
+    if pattern in ('wood', 'plaster', 'tile', 'metal', *_STREET_PATTERNS):
+        if pattern == 'metal':
+            variation, rough_delta, height, oxide = metal_surface()
+        else:
+            variation, rough_delta, height = (street_surface(material) if pattern in _STREET_PATTERNS
+                                              else plaster_surface() if pattern == 'plaster'
+                                              else tile_surface(material) if pattern == 'tile'
+                                              else wood_surface())
         roughness += rough_delta
         slopes = height_slopes(height, 1 / LAYER_SIZE)
         normal = unit_vectors(np.stack((*slopes, np.ones_like(height)), axis=-1))
         layer.normal[..., :3] = unorm8(.5 + .5 * normal)
-    elif pattern in (None, 'engraving'):
+    elif pattern in (None, 'engraving', 'window_glass'):
         layer.normal[..., :3] = (128, 128, 255)
     else:
         raise ValueError(f'padrão procedural desconhecido: {pattern}')
@@ -857,8 +1069,18 @@ def procedural_layer(material):
     elif pattern == 'tile':
         layer.base[..., :3] = unorm8(linear_to_srgb(variation))
     else:
-        layer.base[..., :3] = unorm8(linear_to_srgb(np.asarray(variation)[..., None] * color))
-    return _finish(layer, material, roughness)
+        rgb = np.asarray(variation)[..., None] * color
+        if oxide is not None:
+            covered = oxide[..., None] * .64
+            rgb = rgb * (1 - covered) + np.asarray([.128, .047, .021], dtype=np.float32) * covered
+        layer.base[..., :3] = unorm8(linear_to_srgb(rgb))
+    _finish(layer, material, roughness)
+    if pattern == 'street_concrete':
+        # O concreto é dielétrico. Alfa zero é reservado a pacotes sem altura.
+        layer.normal[..., 3] = unorm8(.12 + .84 * np.clip((.00065 - height) / .0034, 0, 1))
+    elif oxide is not None:
+        layer.normal[..., 3] = unorm8(material['metalness'] * (1 - .93 * oxide))
+    return layer
 
 
 def grain_family(material):
@@ -869,7 +1091,10 @@ def grain_family(material):
         return 6
     if material.get('emission'):
         return 7
-    return {'wood': 3, 'boards': 3, 'parquet': 8, 'plaster': 4, 'linen': 5}.get(material.get('pattern'), 0)
+    # 13–15: calçada, asfalto e asfalto que pode acumular água (runoff.slang).
+    return {'wood': 3, 'boards': 3, 'parquet': 8, 'plaster': 4, 'linen': 5,
+            'leaf_card': 10, 'window_glass': 11, 'terrain_splat': 12, 'street_concrete': 13, 'street_asphalt': 14,
+            'street_gutter': 15, 'street_paint': 14}.get(material.get('pattern'), 0)
 
 
 def mark_detail(vertices, family):
@@ -879,11 +1104,11 @@ def mark_detail(vertices, family):
     detail[:] = family + (detail & 16) * wooden
 
 
-def box_mesh(spec, layer, material):
+def box_mesh(spec, layer, material, anchors=None):
     pattern = material.get('pattern')
     # Escaneamentos medem a trama em metros; as UVs saem nessa unidade.
     meters = material['scan']['meters'] if 'scan' in material else 1
-    shaped = joinery.shape(spec, pattern)
+    shaped = joinery.shape(spec, pattern, anchors)
     if shaped is not None:
         positions, normals, uv, worn, faces = shaped
         mesh = make_mesh(positions, normals, uv / meters, layer, 1, faces)
@@ -903,6 +1128,10 @@ def box_mesh(spec, layer, material):
     vertices[:, 8] = layer
     vertices[:, 9] = 1
     indices = np.empty(sum(faces.size for _, _, faces in grids), dtype='<u4')
+    codes = None
+    if anchors is not None:
+        codes = np.zeros((len(vertices), 2), dtype=np.int8)
+        anchors.append(codes)
     first = index = 0
     for (axis, side, u_axis, u_sign, v_axis, v_sign), (u, v, faces) in zip(frames, grids):
         part = vertices[first:first + u.size]
@@ -918,10 +1147,84 @@ def box_mesh(spec, layer, material):
             swap = pattern == 'wood' and joinery.along(size, axis, spec.get('grain'))
             part[:, 7 if swap else 6] = along_u * u_sign / meters
             part[:, 6 if swap else 7] = along_v * v_sign / meters
+            if codes is not None:
+                codes[first:first + u.size, int(swap)] = u_sign * (u_axis + 1)
+                codes[first:first + u.size, int(not swap)] = v_sign * (v_axis + 1)
         np.add(faces, first, out=indices[index:index + faces.size])
         first += u.size
         index += faces.size
     return Mesh(vertices, indices)
+
+
+_SHAPE_FIELDS = ('size', 'grain', 'profile', 'panel', 'bevel')  # Com o centro, o que dá forma a uma caixa.
+
+
+def house_box_meshes(cache, key, boxes, materials, origin=(0., 0., 0.), shapes=None):
+    """Malhas das caixas de uma casa, na ordem delas e sem camada. Fica no cache por casa: só a alterada é
+    montada de novo.
+
+    A forma é montada em torno de `origin`, o lote da casa, e só então levada até ele: mudar a casa de lugar não
+    a refaz, e plantas iguais em lotes diferentes a dividem em `shapes`, um dicionário do preparo."""
+    looks = {}
+    for box in boxes:
+        material = materials[box['material']]
+        looks[box['material']] = material.get('pattern'), material['scan']['meters'] if 'scan' in material else 1
+    local = [dict({field: box[field] for field in _SHAPE_FIELDS if field in box}, material=box['material'],
+                  center=[round(c-o, 9) for c, o in zip(box['center'], origin)]) for box in boxes]
+    shape = digest(source(box_mesh, make_mesh, joinery), local, looks)
+    shapes = {} if shapes is None else shapes
+
+    def build():
+        if shape in shapes:
+            yield from shapes[shape]
+            return
+        anchors = []
+        meshes = [box_mesh(box, 0, materials[box['material']], anchors) for box in local]
+        yield np.array([(len(m.vertices), m.indices.size) for m in meshes], dtype='<u4').reshape(-1, 2)
+        yield np.concatenate([np.zeros((0, 15), '<f4'), *(m.vertices for m in meshes)])
+        yield np.concatenate([np.zeros(0, '<u4'), *(m.indices for m in meshes)])
+        yield np.concatenate([np.zeros((0, 2), np.int8), *anchors])
+
+    shapes[shape] = counts, vertices, indices, anchors = tuple(
+        cache.arrays('geometry', ('caixas', key), shape, build, label=f'caixas de {key}'))
+    # Cada casa escreve camada, luz e acabamento nas suas malhas: a forma guardada não muda.
+    vertices, indices = np.array(vertices), np.array(indices)
+    if any(origin):
+        vertices[:, :3] += np.asarray(origin, dtype='<f4')
+        # As UVs em metros são do mundo: andam com a casa no eixo que cada uma mede.
+        moved = np.array((-origin[2], -origin[1], -origin[0], 0, *origin), dtype='<f4')[anchors + 3]
+        per_meter = np.array([1/looks[box['material']][1] for box in boxes], dtype='<f4')
+        vertices[:, 6:8] += moved * np.repeat(per_meter, counts[:, 0].astype(np.int64))[:, None]
+    ends = np.cumsum(counts, axis=0, dtype=np.int64)
+    return [Mesh(vertices[v-n:v], indices[i-m:i]) for (n, m), (v, i) in zip(counts.tolist(), ends.tolist())]
+
+
+def hlod_reducer(library):
+    native = None
+
+    def reduce(mesh):
+        nonlocal native
+        if mesh.indices.size < 96:
+            return mesh
+        if native is None:
+            native = ctypes.CDLL(str(library.resolve())).simplify_hlod
+            native.argtypes = (ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
+                               ctypes.c_size_t, ctypes.POINTER(ctypes.c_float), ctypes.c_size_t)
+            native.restype = ctypes.c_size_t
+        indices = np.ascontiguousarray(mesh.indices, dtype='<u4')
+        vertices = np.ascontiguousarray(mesh.vertices, dtype='<f4')
+        out = np.empty_like(indices)
+        n = native(out.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+                   indices.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)), indices.size,
+                   vertices.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), len(vertices))
+        if n == mesh.indices.size:
+            return mesh
+        if not 0 < n <= mesh.indices.size or n % 3:
+            raise ValueError(f'contagem de índices HLOD inválida: {n}')
+        used, inverse = np.unique(out[:n], return_inverse=True)
+        return Mesh(mesh.vertices[used], inverse.astype('<u4', copy=False))
+
+    return reduce
 
 
 def join_meshes(meshes):
@@ -976,8 +1279,10 @@ def diffuse_reflectance(library, mesh, layers):
 
 
 def solve_light(library, mesh, yard, solved, shadow_indices, panes, lighting, lamps, posts, reflectance, grid, volumes,
-                vertex_mask, cell_mask, progress):
-    """Calcula a luz na placa de vídeo ou, se ela não puder, na CPU."""
+                vertex_mask, cell_mask, progress, *, groups=None):
+    """Calcula a luz na placa de vídeo ou, se ela não puder, na CPU.
+
+    Com `groups` (um por vértice, ver light_groups) o cálculo vai direto à CPU, com uma rodada comum."""
     library = ctypes.CDLL(str(library.resolve()))
     floats = np.ctypeslib.ndpointer(dtype='<f4', flags='C_CONTIGUOUS')
     indices = np.ctypeslib.ndpointer(dtype='<u4', flags='C_CONTIGUOUS')
@@ -993,14 +1298,14 @@ def solve_light(library, mesh, yard, solved, shadow_indices, panes, lighting, la
         solver.restype = ctypes.c_int
         # O último grupo reúne quem só recebe luz.
         return solver(mesh.vertices, len(mesh.vertices), yard, group.ctypes.data if group is not None else None,
-                      len(volumes) + 1, shadow_indices, shadow_indices.size // 3, panes, len(panes), lighting, lamps,
+                      len(volumes) + 1 if groups is None else 1, shadow_indices, shadow_indices.size // 3, panes, len(panes), lighting, lamps,
                       len(lamps) - posts, posts, reflectance, grid, field,
                       b''.join(struct.pack('<5f3I', *volume) for volume in volumes), len(volumes),
                       vertex_mask.ctypes.data if vertex_mask is not None else None,
                       cell_mask.ctypes.data if cell_mask is not None else None, report(progress))
 
-    if run(library.trace_daylight, None):
-        if result := run(library.bake_daylight, light_groups(mesh, yard, solved, volumes)):
+    if groups is not None or run(library.trace_daylight, None):
+        if result := run(library.bake_daylight, light_groups(mesh, yard, solved, volumes) if groups is None else groups):
             raise ValueError(f'falha na preparação de luz com Embree: {result}')
     return field
 
@@ -1048,6 +1353,27 @@ def baked_lamps(lamp, plan, removed):
               if l.get('mount') not in removed]]
 
 
+# Raiz de 0,06 em cada canal: um rebote neutro, o bastante para ler a cena antes da luz definitiva.
+_PROVISIONAL = 62
+
+
+def provisional_light(mesh, yard, grid, zones):
+    """Luz da prévia temporária, sem traçar raios: céu pela normal, menor nos ambientes, e um rebote neutro.
+
+    Grava os mesmos campos do cálculo definitivo, preserva os bytes de detalhe e nunca entra no cache."""
+    vertices = mesh.vertices
+    sky = np.clip(.45 + .4*vertices[:, 4], .05, .85)
+    x, y, z = vertices[:yard, :3].T
+    for _, x0, z0, x1, z1, floor in zones:
+        sky[:yard][(x >= x0) & (x <= x1) & (z >= z0) & (z <= z1) & (y >= floor-.05) & (y <= floor+3.)] = .2
+    vertices[:, 10] = sky
+    vertices.view(np.uint8)[:, (44, 45, 46, 48, 49, 50, 52, 53, 54)] = _PROVISIONAL
+    field = np.zeros((4, 6, *grid[::-1]), dtype='<u4')
+    field[:3] = _PROVISIONAL * 0x010101
+    field[0] |= 115 << 24  # Céu visível das peças móveis.
+    return field
+
+
 def prepare_light(cache, library, place, mesh, yard, solved, shadow_indices, panes, lighting, lamps, posts, layers, grid,
                   volumes, vertex_mask, cell_mask, progress):
     """Grava a luz indireta nos vértices e devolve a grade. As `posts` últimas lâmpadas são da rua."""
@@ -1079,7 +1405,32 @@ def prepare_light(cache, library, place, mesh, yard, solved, shadow_indices, pan
     return field
 
 
-def draw_batches(meshes, moving, boxes, extra_flags=None):
+def collapsed(indices):
+    """Triângulos sem área: a peça conserva vértices, lotes e colisão, e não é desenhada."""
+    return np.repeat(indices.reshape(-1)[::3], 3).reshape(indices.shape)
+
+
+def vehicle_parts(truck, glb, origin, model_mesh):
+    """(nó, fatia do rig, malha, camada) das primitivas do veículo em repouso; a camada é None no vidro."""
+    instance = transform(np.add(origin, truck.position), np.array((0., 0., 0., 1.)), 1.)
+    codes = truck.codes()
+    # O chassi do veículo que anda também é uma fatia do rig.
+    body_code = vehicle.RIG + vehicle.MAX_PARTS if vehicle_visual.drivable(truck) else 0
+    for i, (node, primitive, matrix) in enumerate(glb.root_primitives(instance)):
+        material = primitive.get('material')
+        index = None
+        if material is not None and glb.data['materials'][material].get('name') in truck.glass:
+            part, _ = glb.mesh(primitive, matrix, 0)
+            vehicle.glaze(part.vertices)
+        else:
+            part, index = model_mesh(('vehicle', truck.resource, i), truck.resource, glb, primitive, matrix)
+        if part.indices.size:
+            code = codes.get(node, body_code)
+            part.vertices.view(np.uint8)[:, 55] = code
+            yield node, code, part, index
+
+
+def draw_batches(meshes, moving, boxes, extra_flags=None, unseen=frozenset()):
     # Ordem idêntica a join_meshes: os índices de cada peça são contíguos.
     batches = bytearray()
     end = 0
@@ -1093,11 +1444,14 @@ def draw_batches(meshes, moving, boxes, extra_flags=None):
             end += part.indices.size
             # Só prismas maciços podem ocultar outros lotes. Nunca usar a
             # caixa envolvente de um móvel vazado como se fosse uma parede.
-            occluder = slot == 0 and i < boxes and np.count_nonzero(half > .38) >= 2
+            rig = int(part.vertices.view(np.uint8)[0, 55]) if slot == 0 and len(part.vertices) else 0
+            rig = rig if rig >= vehicle.RIG else 0
+            occluder = (slot == 0 and i < boxes and not rig and id(part) not in unseen
+                        and np.count_nonzero(half > .38) >= 2)
             layer = int(part.vertices[:, 8].max())
             flags = int(occluder) | (extra_flags.get(id(part), 0) if extra_flags else 0)
             batches.extend(struct.pack('<6f4I', *((lo + hi) * .5), *half, end,
-                                       len(moving)+1 if wind else slot, layer, flags))
+                                       len(moving)+1 if wind else rig or slot, layer, flags))
     return batches
 
 
@@ -1140,6 +1494,28 @@ def footprint(parts, yaw):
         high = np.maximum(high, (*plan.max(axis=0), p[:, 1].max()))
     center = (low[:2] + high[:2]) * .5 @ basis
     return (*center, *((high[:2] - low[:2]) * .5), *axis, low[2], high[2])
+
+
+def finished_layer(origin, settings, unity):
+    """Camada com o acabamento de uma casa gravado nos texels, com a conta que o shader faz na primária."""
+    base, normal = origin.base.copy(), origin.normal.copy()
+    vectors = normal[..., :3].astype(np.float32) / 255 * 2 - 1
+    occlusion = 1.
+    if unity:  # Nas fontes Unity o azul guarda a oclusão; o Z da normal sai de X e Y.
+        occlusion = normal[..., 2:3].astype(np.float32) / 255
+        vectors[..., 2] = np.sqrt(np.clip(1 - np.square(vectors[..., :2]).sum(axis=-1), 0, 1))
+    relief = settings.get('relief', 1)
+    if unity or relief != 1:
+        vectors[..., :2] *= relief
+        normal[..., :3] = unorm8(.5 + .5 * unit_vectors(vectors))
+    tint = np.asarray(settings.get('color', (1, 1, 1)), dtype=np.float32)
+    rgb = srgb_to_linear(base[..., :3].astype(np.float32) / 255) * tint * occlusion
+    base[..., :3] = unorm8(linear_to_srgb(rgb))
+    if 'roughness' in settings:
+        base[..., 3] = round(settings['roughness'] * 255)
+    if 'metallic' in settings:
+        normal[..., 3] = round(settings['metallic'] * 255)
+    return Layer(base, normal, origin.occlusion, origin.uv_set)
 
 
 def cached_layer(cache, kind, key, dependencies, create, *, label=None):
@@ -1312,6 +1688,11 @@ def thumbnail(pixels, attr):
     return small
 
 
+@lru_cache(maxsize=1)
+def encoder_key():
+    return digest((SCENE_DIR / 'blocks.cpp').read_bytes())
+
+
 def compress(cache, library, label, attr, pixels):
     def create():
         height, width = pixels.shape[:2]
@@ -1323,8 +1704,35 @@ def compress(cache, library, label, attr, pixels):
         return blocks,
 
     pixels = np.ascontiguousarray(pixels)
+    if cache.bank is not None and cache.bank.encoder == encoder_key():
+        page = cache.bank.compressed(pixels, attr)
+        if page is not None:
+            cache.stats['blocks']['hits'] += 1
+            return page
     key = digest(pixels, (SCENE_DIR / 'blocks.cpp').read_bytes())
     return cache.arrays('blocks', (label, attr), key, create, label=label)[0]
+
+
+HIGH_PAGES_HEADER = struct.Struct('<4sIQ128s')
+HIGH_PAGES_ROW = struct.Struct('<IIQQ')  # camada, lado, primeiro byte, bytes do par BC7
+
+
+def write_high_pages(out, pages, size, digest_, cache, library):
+    """Páginas opcionais do pacote, em ordem de camada; não ampliar atlas VG10 nem reter pixels altos em lote."""
+    ordered = sorted(pages.items())
+    out.write(HIGH_PAGES_HEADER.pack(b'TXH1',len(ordered),size,digest_.encode('ascii')))
+    pos = HIGH_PAGES_HEADER.size + len(ordered)*HIGH_PAGES_ROW.size
+    for index, (side, *_) in ordered:
+        both = 2*texture_bytes(side,side)
+        out.write(HIGH_PAGES_ROW.pack(index,side,pos,both))
+        pos += both
+    for _, (side, glb, material, label) in ordered:
+        high = glb.material(material,side)
+        for attr in ('base','normal'):
+            out.write(compress(cache,library,f'{label}/{side}',attr,getattr(high,attr)))
+        del high
+    if out.tell() != pos:
+        raise ValueError('tamanho inesperado ao gravar páginas BC7 de alta resolução')
 
 
 def write_package(out, prefix, solid, windows, layers, layer_names, resident, field, cache, library):
@@ -1338,33 +1746,172 @@ def write_package(out, prefix, solid, windows, layers, layer_names, resident, fi
         attr, layer, label = page
         return compress(cache, library, label, attr, getattr(layer, attr))
 
-    labeled = list(zip(layers, layer_names, strict=True))
-    with ThreadPoolExecutor() as pool:
-        # Primeiro as residentes, na ordem do arquivo; depois os dois mapas de cada camada sob demanda.
-        for page in pool.map(blocks, [(attr, *layer) for attr in ('base', 'normal') for layer in labeled[:resident]]):
-            out.write(page)
-        rest = list(pool.map(blocks, [(attr, *layer) for layer in labeled[resident:] for attr in ('base', 'normal')]))
-    # Miniaturas permanentes: os níveis de 256 texels para baixo de cada mapa completo.
-    pages = list(zip(rest[::2], rest[1::2], strict=True))
-    for maps in zip(*pages, strict=True):
-        for page in maps:
-            out.write(page[-THUMBNAIL_BYTES:])
-    out.write(field)
-    panorama = cache.arrays('panorama', 'vale', (PANORAMA_SIZE, source(inspect.getmodule(valley))),
-                            lambda: valley(*PANORAMA_SIZE))
-    day, dusk, night, foliage = panorama
-    rgba = np.empty((*foliage.shape, 4), dtype=np.uint8)
-    rgba[..., 3] = foliage
-    for name, image in (('dia', day), ('entardecer', dusk), ('noite', night)):
-        rgba[..., :3] = image
-        out.write(compress(cache, library, f'vale: {name}', 'base', rgba))
-    for maps in pages:
-        for page in maps:
-            out.write(page)
+    # As reservas compartilham o mesmo par imutável; cada ID conserva sua posição no VG10.
+    unique, indices, requests = {}, [], []
+    for layer, label in zip(layers, layer_names, strict=True):
+        if id(layer) not in unique:
+            unique[id(layer)] = len(unique)
+            requests.extend((attr, layer, label) for attr in ('base', 'normal'))
+        indices.append(unique[id(layer)])
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        pages = list(pool.map(blocks, requests))
+    sky = sky_pages(cache, library)
+    if (not 0 <= resident <= len(layers) or any(page.nbytes != LAYER_BYTES for page in pages)
+            or len(sky) != 3 or any(page.nbytes != texture_bytes(*PANORAMA_SIZE) for page in sky)):
+        raise ValueError('dimensões inválidas no atlas BC7')
+    field = np.ascontiguousarray(field)
+    # Os ponteiros continuam válidos até o fim da chamada; a escrita direta não usa o buffer Python.
+    addresses = (ctypes.c_void_p * (2 * len(layers)))(*(pages[2*i+j].ctypes.data for i in indices for j in (0, 1)))
+    write = ctypes.CDLL(str(library.resolve()), use_errno=True).write_atlas
+    write.argtypes = (ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_size_t,
+                      ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t)
+    write.restype = ctypes.c_int
+    out.flush()
+    handle = out.fileno()
+    if os.name == 'nt':
+        import msvcrt
+        handle = msvcrt.get_osfhandle(handle)
+    if write(handle, addresses, len(layers), resident, LAYER_BYTES, THUMBNAIL_BYTES,
+             field.ctypes.data, field.nbytes, (ctypes.c_void_p * 3)(*(page.ctypes.data for page in sky)), sky[0].nbytes):
+        raise OSError(ctypes.get_errno(), 'falha ao gravar o atlas de materiais')
 
 
-def bake(scene, plan, library, output, room=None, removed=(), *, report_path=None, progress=lambda stage, share: None):
-    """Grava o pacote. `progress(etapa, parcela)` acompanha o preparo, de 0 a 1."""
+def sky_pages(cache, library):
+    dependency = (PANORAMA_SIZE, source(inspect.getmodule(valley)), file_stamp(HDR_SKY))
+
+    def build():
+        day, dusk, night, foliage = cache.arrays('panorama', 'vale', dependency, lambda: valley(*PANORAMA_SIZE))
+        rgba = np.empty((*foliage.shape, 4), dtype=np.uint8)
+        rgba[..., 3] = foliage
+        for name, image in (('dia', day), ('entardecer', dusk), ('noite', night)):
+            rgba[..., :3] = image
+            yield compress(cache, library, f'vale: {name}', 'base', rgba)
+
+    return cache.arrays('sky', 'vale', (dependency, encoder_key()), build)
+
+
+BUILTIN_LAYERS = ('vidro', 'linho', 'atlas de evidências',
+                  'microdetalhe de madeira', 'microdetalhe de cal', 'microdetalhe de tecido')
+
+
+def builtin_dependencies():
+    """De que depende cada camada de `BUILTIN_LAYERS`."""
+    grains = (source(inspect.getmodule(grain), scans), scan_stamp(inspect.getmodule(grain)._TRAMA_MATERIAL))
+    return (source(glass, empty_layer, periodic_field, smoothstep, height_slopes, unit_vectors, unorm8),
+            source(drapery.linen, drapery._branch, drapery._unit),
+            (source(evidence), file_stamp(evidence.SERIF), file_stamp(evidence.SANS)),
+            grains, grains, grains)
+
+
+def builtin_layers(cache):
+    """As camadas fixas do começo do atlas, na ordem de `BUILTIN_LAYERS`."""
+    glazed, linen, clues, grains, *_ = builtin_dependencies()
+    layers = [cached_layer(cache, 'procedural', 'glass', glazed, glass),
+              cached_layer(cache, 'procedural', 'linen', linen, lambda: Layer(*drapery.linen(LAYER_SIZE))),
+              cached_layer(cache, 'procedural', 'evidence', clues, lambda: Layer(*evidence.atlas()))]
+    arrays = cache.arrays('procedural', 'grain', grains,
+                          lambda: (array for pair in grain(LAYER_SIZE) for array in pair))
+    layers.extend(Layer(*pair) for pair in zip(arrays[::2], arrays[1::2], strict=True))
+    return layers
+
+
+def reserve_layer(cache):
+    return Layer(*cache.arrays('procedural', 'reserva nativa', source(unity_finishes.neutral),
+                               unity_finishes.neutral))
+
+
+def unity_layers(cache):
+    """Fontes de parede e piso já recortadas e tingidas: (cor, normal) de cada uma."""
+    files = unity_finishes.source_files()
+    arrays = cache.arrays('materials', 'fontes Unity', (source(unity_finishes), [file_stamp(f) for f in files]),
+                          lambda: (a for pair in unity_finishes.build_layers() for a in pair), label='fontes Unity')
+    return list(zip(arrays[::2], arrays[1::2], strict=True))
+
+
+def detail_dependencies(spec):
+    """De que dependem as quatro páginas 2K de um escaneamento."""
+    height = scans.ROOT / f"{spec['scan']['file']}_altura.png"
+    return (spec, scan_stamp(spec), file_stamp(height),
+            source(scans, _detail_tiles, _finish, unorm8, linear_to_srgb))
+
+
+def detail_tiles(cache, spec, name):
+    """(cor, normal) das quatro páginas 2K do material, em sequência."""
+    return cache.arrays('procedural', f'2k:{name}', detail_dependencies(spec), lambda: _detail_tiles(spec))
+
+
+def model_label(name, glb, material):
+    """Rótulo da camada do material `material` do modelo `name`."""
+    definition = {} if material is None else glb.data['materials'][material]
+    label = f'{name} — {definition.get("name") or "material sem nome"}'
+    return label if material is None else f'{label} (índice {material})'
+
+
+def model_dependencies(glb, material):
+    """(código, conteúdo, acabamento, regiões de tecido) da camada de um material de modelo."""
+    definition = {} if material is None else glb.data['materials'][material]
+    stem = Path(glb.filename).stem
+    code = source(Glb.material, Glb.image, Glb.image_view, Glb.data_image, empty_layer,
+                  srgb_to_linear, linear_to_srgb, resize_linear_channel, unorm8, unit_vectors)
+    regions = TEXTILE_REGIONS.get(stem)
+    if glb.filename in ('sofa.glb', 'armchair.glb'):
+        finish = source(upholstery)
+    elif definition.get('name') == stem and regions:
+        finish = source(apply_textile_detail, smoothstep, height_slopes)
+    else:
+        finish = None
+    return code, glb.material_key(definition), finish, regions
+
+
+def model_layer(cache, glb, name, material, label):
+    return cached_layer(cache, 'materials', (name, material), model_dependencies(glb, material),
+                        lambda: glb.material(material), label=label)
+
+
+def material_code(spec):
+    """Resumo do código e das fotos que geram a camada de um material do catálogo."""
+    code = [source(procedural_layer, _finish, empty_layer, unorm8, srgb_to_linear, linear_to_srgb)]
+    pattern = spec.get('pattern')
+    if 'scan' in spec:
+        code += [source(scans), scan_stamp(spec)]
+        if pattern == 'terrain_splat':
+            code.append(source(terrain_splat, periodic_field, smoothstep, height_slopes, unit_vectors))
+    elif pattern in ('wood', 'plaster', 'tile', 'metal'):
+        generator = {'metal': metal_surface, 'plaster': plaster_surface, 'tile': tile_surface}.get(pattern, wood_surface)
+        code.append(source(generator, periodic_field, smoothstep, height_slopes, unit_vectors))
+    elif pattern in _STREET_PATTERNS:
+        code.append(source(street_surface, periodic_field, smoothstep, height_slopes, unit_vectors))
+    elif pattern == 'leaf_card':
+        code.append(source(leaf_card, periodic_field, smoothstep, height_slopes, unit_vectors))
+    elif pattern == 'engraving':
+        code.append(source(inspect.getmodule(engraving)))
+    return code
+
+
+def material_layer(cache, materials, material):
+    """Camada do atlas de um material do catálogo, lida do cache quando nada dela mudou."""
+    spec = materials[material]
+    return cached_layer(cache, 'procedural', ('material', material), (spec, material_code(spec)),
+                        lambda: procedural_layer(spec), label=material)
+
+
+def material_catalog(scene=None):
+    """Catálogo efetivo de materiais da cena: os da cena somados aos das peças do bairro. Sem `scene`, lê o scene.json."""
+    if scene is None:
+        scene = house.read_json(SCENE_DIR / 'scene.json')
+    return scans.resolve(scene['materials'] | architecture.MATERIALS | grounds.MATERIALS |
+                         case_pickup.MATERIALS | scenery.MATERIALS | streets.MATERIALS, scene['scans'])
+
+
+def bake(scene, plan, library, output, room=None, removed=(), *, concealed=frozenset(), report_path=None,
+         progress=lambda stage, share: None, loaded=None, textures=None):
+    """Grava o pacote. `progress(etapa, parcela)` acompanha o preparo, de 0 a 1.
+
+    `concealed` traz as camadas ocultas de uma casa isolada; no bairro valem as dele.
+    Com `loaded`, o índice de um pacote já preparado, monta só as casas de `plan` com as camadas dele e nada grava:
+    devolve (registros, blocos, texels de luz ou None). É o caminho de `house_mesh.build`. Camadas novas ou
+    trocadas ficam em `textures`, um `atlas.Atlas` do pacote; sem ele, pedem o preparo completo."""
+    import atlas  # Local: atlas importa este módulo.
     if report_path is None:
         report_path = project.BUILD / 'dev' / 'bake-report.json'
     progress('Montando casas e ruas' if hasattr(plan, 'compose') else 'Montando a casa', 0.)
@@ -1374,73 +1921,119 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
         raise ValueError('prepare o bairro completo, sem restringir a iluminação a um ambiente')
     rooms = room_names(plan) if neighborhood is None else None
     zone = find_zone(plan, rooms, room) if room is not None else None
-    index_path = output.with_suffix('.edit.json')
+    index_path = None if output is None else output.with_suffix('.edit.json')
     base_index = require_base(output, index_path) if zone is not None else None
-    layers = [cached_layer(cache, 'procedural', 'glass',
-                           source(glass, empty_layer, periodic_field, smoothstep, height_slopes, unit_vectors, unorm8),
-                           glass),
-              cached_layer(cache, 'procedural', 'linen', source(drapery.linen, drapery._branch, drapery._unit),
-                           lambda: Layer(*drapery.linen(LAYER_SIZE))),
-              cached_layer(cache, 'procedural', 'evidence', (
-                  source(evidence), digest(evidence.SERIF.read_bytes()), digest(evidence.SANS.read_bytes())),
-                           lambda: Layer(*evidence.atlas()))]
-    layer_names = ['vidro', 'linho', 'atlas de evidências',
-                   'microdetalhe de madeira', 'microdetalhe de cal', 'microdetalhe de tecido']
-    grains = cache.arrays('procedural', 'grain',
-                          (source(inspect.getmodule(grain), scans), scans.digest(inspect.getmodule(grain)._TRAMA_MATERIAL['scan'])),
-                          lambda: (array for pair in grain(LAYER_SIZE) for array in pair))
-    layers.extend(Layer(*pair) for pair in zip(grains[::2], grains[1::2], strict=True))
+    layers = builtin_layers(cache)
+    layer_names = list(BUILTIN_LAYERS)
     layer_by_key = {'linen': 1}
+    materials = material_catalog(scene)
+    # Modelos que dividem a camada de outro: rótulo e conteúdo levam a ela quando só uma casa é montada.
+    aliases, contents = {}, {}
+    frozen = loaded is not None and textures is None
+    if loaded is None:
+        catalog = atlas.Catalog(materials, cache)
+    else:
+        # As camadas do pacote carregado, pelo nome; só as que a casa usa são lidas.
+        if frozen:
+            textures = atlas.Atlas(loaded, cache=cache)
+        textures.catalog.reload()
+        catalog, layer_names, aliases, contents = textures.catalog, textures.names, textures.aliases, textures.contents
+        layers += [None] * (len(layer_names)-len(layers))
 
-    def finishes():
-        """Fontes de parede e piso já recortadas e tingidas: (cor, normal) de cada uma."""
-        files = unity_finishes.source_files()
-        arrays = cache.arrays('materials', 'fontes Unity', (source(unity_finishes), [digest(f.read_bytes()) for f in files]),
-                              lambda: (a for pair in unity_finishes.build_layers() for a in pair), label='fontes Unity')
-        return list(zip(arrays[::2], arrays[1::2], strict=True))
+    def outside_atlas(label):
+        from regional import NeedsRebuild  # Local: regional importa este módulo.
+        return NeedsRebuild(f'material fora do atlas: {label}')
 
-    meshes = []
-    removed_meshes = []
+    sources_appended = loaded is not None
 
-    def layer_index(key, label, create):
-        if key not in layer_by_key:
-            if len(layers) == MAX_LAYERS:
-                raise ValueError(f'mais de {MAX_LAYERS} materiais em uso; próximo material: {key}')
-            layer_by_key[key] = len(layers)
-            layers.append(create())
-            layer_names.append(label)
-        return layer_by_key[key]
-
-    materials = scans.resolve(scene['materials'] | architecture.MATERIALS | grounds.MATERIALS |
-                              case_pickup.MATERIALS | scenery.MATERIALS | streets.MATERIALS, scene['scans'])
-
-    def procedural_index(material):
-        def create():
-            spec = materials[material]
-            code = [source(procedural_layer, _finish, empty_layer, unorm8, srgb_to_linear, linear_to_srgb)]
-            pattern = spec.get('pattern')
-            if 'scan' in spec:
-                code += [source(scans), scans.digest(spec['scan'])]
-            elif pattern in ('wood', 'plaster', 'tile', 'metal'):
-                generator = {'metal': metal_surface, 'plaster': plaster_surface, 'tile': tile_surface}.get(pattern, wood_surface)
-                code.append(source(generator, periodic_field, smoothstep, height_slopes, unit_vectors))
-            elif pattern == 'engraving':
-                code.append(source(inspect.getmodule(engraving)))
-            return cached_layer(cache, 'procedural', ('material', material), (spec, code),
-                                lambda: procedural_layer(spec), label=material)
-
-        return layer_index(material, f'procedural: {material}', create)
+    def append_sources():
+        nonlocal sources_appended
+        if not sources_appended:
+            unity_finishes.append_layers(layers, layer_names, Layer, lambda: unity_layers(cache),
+                                         lambda: reserve_layer(cache))
+            sources_appended = True
 
     if neighborhood is not None:
+        concealed = neighborhood.concealed
+    meshes = []
+    removed_meshes = []
+    unseen = []  # Malhas fora do desenho por camada oculta.
+
+    def built(parts):
+        """Partes da construção, que saem do desenho quando a camada dela está oculta."""
+        if 'buildings' in concealed:
+            unseen.extend(parts)
+        return parts
+
+    def cover():
+        """Acompanha em `layers` o que o atlas carregado acrescentou."""
+        layers.extend([None] * (len(layer_names)-len(layers)))
+
+    def layer_index(key, label, create, locate=None):
+        """Camada de `key`; num pacote carregado, `locate` dá o ID dela (o do rótulo, se não houver)."""
+        if key not in layer_by_key:
+            if loaded is None:
+                # A faixa editável é fixa, não o número de materiais da cena.
+                # Reserve as fontes antes de alocar o primeiro ID excedente.
+                if len(layers) == unity_finishes.NATIVE_LAYER_LIMIT:
+                    append_sources()
+                if len(layers) == MAX_LAYERS:
+                    raise ValueError(f'mais de {MAX_LAYERS} materiais em uso; próximo material: {key}')
+                at = len(layers)
+                layers.append(create())
+                layer_names.append(label)
+            else:
+                at = locate() if locate else textures.add(label)
+                cover()
+                if layers[at] is None:
+                    layers[at] = create()
+            layer_by_key[key] = at
+        return layer_by_key[key]
+
+    def procedural_index(material):
+        return layer_index(material, f'procedural: {material}', lambda: material_layer(cache, materials, material),
+                           lambda: textures.material(material))
+
+    def source_layer(label):
+        """Camada de um rótulo já no atlas, lida agora se ainda não foi."""
+        at = layer_names.index(label) if loaded is None else textures.add(label)
+        cover()
+        if layers[at] is None:
+            layers[at] = catalog.layer(label)
+        return layers[at]
+
+    world = neighborhood.doc.data.get('world') if neighborhood is not None else None
+    relief = bool(world and world['enabled'])
+    # Num mundo ativo, cada casa e cada móvel saem do VG10 para famílias SEC2 próprias.
+    homes = None
+    if neighborhood is not None:
+        import house_mesh  # Local: house_mesh importa este módulo.
         plan = neighborhood.compose(layer_names, procedural_index)
+        if house_mesh.streamed(neighborhood, world):
+            homes = house_mesh.Homes(neighborhood)
         structure_plans = neighborhood.plans
         rooms = {zone[0]: zone[0] for zone in plan.zones}
         # Casa que pode ter abajur e objetos interativos, e tem a picape; None na área do bairro.
-        home = neighborhood.primary
+        home = neighborhood.primary if neighborhood.primary in neighborhood.plans else None
         primary = (0., 0., 0.) if home is None else neighborhood.positions[home]
     else:
         structure_plans = {plan.building.id: plan}
         home, primary = plan.building.id, (0., 0., 0.)
+    if loaded is not None and homes is None:
+        from regional import NeedsRebuild
+        raise NeedsRebuild('o pacote não tem as casas em setores')
+    # A prévia temporária limita móveis e lotes ao recorte, sem 2K nem luz traçada; a planta, as portas e a
+    # colisão de todas as casas ficam.
+    preview = None if neighborhood is None or loaded is not None else neighborhood.preview
+    far, unity = set(), False
+    if preview is not None:
+        targets = {name for item in neighborhood.studio.get('finishes', {}).values()
+                   for label, settings in item.get('materials', {}).items()
+                   for name in (label, settings.get('texture', label))}
+        unity = any(name.startswith(unity_finishes.UNITY_PREFIX) for name in targets)
+        # Acabamento sobre textura de modelo exige que o modelo dela continue no atlas.
+        if all(name.startswith(('procedural: ', unity_finishes.UNITY_PREFIX)) for name in targets):
+            far = {key for key in structure_plans if not neighborhood.shows(key)}
     # Folhas na ordem das plantas, depois os quatro objetos interativos da casa primária.
     bodies = list(architecture.leaves(plan.doors))
     table = len(bodies)
@@ -1464,6 +2057,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
                   for box in entity.boxes} if zone is not None else set()
     skipped = set()
     slabs = set()
+    finished = []  # (malha, chave) das peças com o acabamento da própria casa.
 
     def prism(box, index, *, transform_box=None):
         material = materials[box['material']]
@@ -1472,13 +2066,24 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
         part.vertices[:, 8] = index
         return part
 
-    for i, box in enumerate(plan.boxes):
+    # As caixas do bairro vêm casa a casa, na ordem em que `compose` as juntou.
+    shapes = {}
+    box_parts = [part for key, house_plan in structure_plans.items()
+                 for part in house_box_meshes(cache, key, house_plan.boxes, materials,
+                                              (0., 0., 0.) if neighborhood is None else neighborhood.positions[key],
+                                              shapes)]
+    for number, (box, part) in enumerate(zip(plan.boxes, box_parts, strict=True)):
         index = procedural_index(box['material'])
-        part = prism(box, index)
+        part.vertices[:, 8] = index
+        if homes is not None:
+            homes.boxes[homes.box_owner[number]].append((part, box))
         if id(box) in excluded_boxes:
             skipped.add(id(part))
         elif id(box) in slab_boxes:
             slabs.add(id(part))
+        built((part,))
+        if 'finish' in box:
+            finished.append((part, box['finish']))
         if 'motion' in box:
             moving[box['motion'] - 1].append(part)
             if sounds[box['motion'] - 1] is None:
@@ -1491,40 +2096,75 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
             bodies.append((x, z, w/2, d/2, 1, 0, y-h/2, y+h/2))
             sounds.append(index)
     box_count = len(meshes)
-    ground_layers = {key: procedural_index(key) for key in (
-        *grounds.MATERIALS, grounds._WOOD, grounds._PLASTER, grounds._BARK, grounds._IVORY)}
+    if relief and world['material'] not in materials:
+        raise ValueError(f'material do terreno desconhecido: {world["material"]}; '
+                         'use um material de materials/ ou de grounds.MATERIALS no mundo')
+    if relief:
+        if loaded is None:
+            import terrain_ops
+            terrain_ops.check(neighborhood.doc, world)
+        procedural_index(world['material'])
+        # A primeira casa, parede, porta ou cômodo não pede atlas novo, seja ela a primária ou não.
+        for material in (*house_mesh.RESERVED, *case_pickup.LAYERS):
+            procedural_index(material)
+    ground_layers = {key: procedural_index(key) for key in grounds.MESH_MATERIALS}
     lots = [((0., 0., 0.), plan.outlines, plan.entrances)] if neighborhood is None else neighborhood.lots()
-    for position, outlines, entrances in lots:
+    for number, (position, outlines, entrances) in enumerate(lots):
+        if far and list(structure_plans)[number] in far:
+            continue
         key = 'grounds' if neighborhood is None else ('lote', outlines, tuple(map(tuple, entrances)))
+        if relief:
+            key = 'terrain-lot', key
+            build = lambda: grounds.meshes(make_mesh, ground_layers, outlines, entrances, terrain=True)
+        else:
+            build = lambda: grounds.meshes(make_mesh, ground_layers, outlines, entrances)
         outside = cached_meshes(cache, key, (source(grounds, make_mesh), ground_layers, outlines, entrances),
-                                lambda: grounds.meshes(make_mesh, ground_layers, outlines, entrances), label='terreno')
-        if neighborhood is not None:
-            neighborhood.place_lot(outside, position, ground_layers[grounds._IRON])
-        meshes.extend(outside)
+                                build, label='terreno')
+        if any(position):
+            for part in outside:
+                part.vertices[:, :3] += position
+        meshes.extend(built(outside))
         skipped.update(map(id, outside))
+        if homes is not None:
+            homes.yard[list(structure_plans)[number]].extend((part, None) for part in outside)
     outside = []
     if neighborhood is not None:
-        meshes.append(neighborhood.plain(make_mesh, procedural_index))
+        if not relief:
+            meshes.append(neighborhood.plain(make_mesh, procedural_index))
+            if 'terrain' in concealed:
+                unseen.append(meshes[-1])
         for material in neighborhood.PALETTE:
             procedural_index(material)
+    truck = vehicle.load() if home is not None else None
+    # O veículo que anda fica na parte residente, sem colisor nem sombra assados; o parado segue com a casa.
+    drivable = vehicle_visual.drivable(truck)
+    if truck is not None and homes is not None and not drivable:
+        homes.vehicle = (truck.resource, catalog.glb(truck.resource).signature, truck.position, vehicle.body(truck),
+                         sorted(truck.glass), truck.parts)
     if home is not None:
-        pickup_layers = {key: procedural_index(key) for key in case_pickup.LAYERS}
-        pickup = cached_meshes(cache, 'pickup', (source(case_pickup, grounds, make_mesh), pickup_layers),
-                               lambda: case_pickup.meshes(make_mesh, pickup_layers), label='picape')
-        if any(primary):
-            for part in pickup:
-                part.vertices[:, :3] += primary
-        meshes.extend(pickup)
-        skipped.update(map(id, pickup))
-        px, py, pz = primary
-        x, z, half_x, half_z, bottom, top = case_pickup.BODY
-        bodies.append((px+x, pz+z, half_x, half_z, 1, 0, py+bottom, py+top))
-        sounds.append(acoustics.body('metal'))
+        if truck is None:
+            pickup_layers = {key: procedural_index(key) for key in case_pickup.LAYERS}
+            pickup = cached_meshes(cache, 'pickup', (source(case_pickup, grounds, make_mesh), pickup_layers),
+                                   lambda: case_pickup.meshes(make_mesh, pickup_layers), label='picape')
+            if any(primary):
+                for part in pickup:
+                    part.vertices[:, :3] += primary
+            meshes.extend(pickup)
+            skipped.update(map(id, pickup))
+            if homes is not None:
+                homes.yard[home].extend((part, None) for part in pickup)
+        if not drivable:
+            px, py, pz = primary
+            x, z, half_x, half_z, bottom, top = vehicle.body(truck)
+            bodies.append((px+x, pz+z, half_x, half_z, 1, 0, py+bottom, py+top))
+            sounds.append(acoustics.body('metal'))
+            if homes is not None:
+                homes.fixed[home].append(dict(body=list(bodies[-1]), sound=sounds[-1]))
     for i, (group, door) in enumerate(zip(moving, plan.doors)):
         brass = layer_by_key['brass']
-        group.extend(cached_meshes(cache, ('door', i), (source(architecture, make_mesh), asdict(door), brass),
-                                   lambda: architecture.meshes(make_mesh, {'brass': brass}, (door,)),
-                                   label='ferragens das portas'))
+        group.extend(built(cached_meshes(cache, ('door', i), (source(architecture, make_mesh), asdict(door), brass),
+                                         lambda: architecture.meshes(make_mesh, {'brass': brass}, (door,)),
+                                         label='ferragens das portas')))
     curtain_layers = {key: layer_by_key[key] for key in (
         'linen', 'frame_walnut', 'brass', 'frame_fillet', 'frame_recess')} if plan.curtains else {}
     curtain_code = digest(
@@ -1534,10 +2174,12 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
         (drapery._ROD_Y, drapery._ROD_Z, drapery._COLUMNS, drapery._ROWS, drapery._GATHER),
         drapery._SUPPORTS, drapery._SILHOUETTE_V, drapery._SILHOUETTE_X)
     for i, (wall, center) in enumerate(plan.curtains):
-        meshes.extend(cached_meshes(cache, ('curtain', i),
-                                    (curtain_code, asdict(wall), center, curtain_layers),
-                                    lambda: drapery.meshes(make_mesh, curtain_layers, ((wall, center),)),
-                                    label='cortinas e varões'))
+        hung = built(cached_meshes(cache, ('curtain', i), (curtain_code, asdict(wall), center, curtain_layers),
+                                   lambda: drapery.meshes(make_mesh, curtain_layers, ((wall, center),)),
+                                   label='cortinas e varões'))
+        meshes.extend(hung)
+        if homes is not None:
+            homes.curtain(i, wall, hung)
     for boxes in plan.attachments.values():
         for box in boxes:
             material = box['material']
@@ -1550,24 +2192,94 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
     else:
         lamp = lamp.components
     resident = len(layers)
-    files = {}
     pending_parts = []
     records = {}
     shared_materials = {}
+    high_pages, checked_high = {}, set()
     # Modelos de acabamento fixo ficam depois das fontes Unity e não gastam a faixa editável.
     fixed_finish = tuple(scene.get('fixed_finish_models', ()))
-    sources_appended = False
+    posts = neighborhood.posts() if neighborhood is not None else []
+    reusable = {}
+    if loaded is not None:
+        house_key, = structure_plans
+        previous = loaded['houses'].get(house_key)
+        if previous and previous['shell'] == homes.shell(house_key, posts, removed):
+            reusable = {item['path']: item for item in previous['objects']}
+            if previous['clues'] is not None:
+                clues[:] = previous['clues']
+
+    def model_mesh(identity, name, glb, primitive, matrix, forced=None):
+        """(malha, camada) de uma primitiva de modelo; `forced` é o material da cena que troca o dela."""
+        material = primitive.get('material')
+        label = model_label(name, glb, material)
+        dependencies = model_dependencies(glb, material)
+        _, content, finish, regions = dependencies
+        layer_key = ('glb', name, material)
+        if finish is None and not regions:
+            # Modelos com o mesmo material dividem a camada do primeiro que o usa.
+            layer_key = shared_materials.setdefault(content, layer_key)
+        shared = None if finish is not None or regions else digest(content)
+        index = (procedural_index(forced) if forced is not None
+                 else layer_index(layer_key, label,
+                                  lambda: model_layer(cache, glb, name, material, label),
+                                  lambda: textures.model(label, shared, digest(dependencies))))
+        if forced is None:
+            aliases[label] = index
+            if shared:
+                contents[shared] = index
+        layer = layers[index]
+        if loaded is None and preview is None and index not in checked_high and forced is None:
+            checked_high.add(index)
+            high_side = glb.high_material_side(material)
+            if high_side:
+                high_pages[index] = (high_side, glb, material, label)
+        mesh_key = digest(glb.mesh_key(primitive, matrix, layer.uv_set),
+                          source(Glb.mesh, Glb.accessor, Glb.read_elements, make_mesh,
+                                 unit_vectors, triangle_indices), COMPONENT_TYPES, ELEMENT_WIDTHS)
+
+        def geometry():
+            part, uv = glb.mesh(primitive, matrix, layer.uv_set)
+            if uv.dtype == np.dtype('<f4'):
+                return part.vertices, part.indices
+            return part.vertices, part.indices, uv
+
+        vertices, indices, *original_uv = cache.arrays('geometry', identity, mesh_key, geometry, label=name)
+        part = Mesh(vertices, indices)
+        vertices[:, 8] = index
+        if layer.occlusion is not None:
+            # A oclusão do atlas não participa da malha nem de sua invalidação.
+            uv = original_uv[0] if original_uv else vertices[:, 6:8]
+            vertices[:, 9] = sample_occlusion(layer.occlusion, uv)
+        return part, index
+
     for spec in sorted(plan.assets, key=lambda spec: spec['file'].startswith(fixed_finish)):
-        if not sources_appended and spec['file'].startswith(fixed_finish):
-            unity_finishes.append_layers(layers, layer_names, Layer, finishes)
-            sources_appended = True
+        if far and spec['id'].partition('/')[0] in far:
+            continue
+        if preview is None and spec['file'].startswith(fixed_finish):
+            append_sources()
         authored_role = spec.get('role')
         secondary = neighborhood is not None and (home is None or not spec['id'].startswith(home + '/'))
         role = None if secondary else authored_role
         name = spec['file']
-        if name not in files:
-            files[name] = Glb(name, cache)
-        glb = files[name]
+        glb = catalog.glb(name)
+        solids = spec.get('solid', True)
+        if secondary and authored_role in ('table', 'chair', 'rug', 'radiogram'):
+            solids = authored_role != 'rug'
+        slot = {'table': table, 'chair': table+1, 'rug': table+2, 'radiogram': table+3}.get(role)
+        pose = [*spec['position'], spec.get('yaw', 0), spec.get('scale', 1)]
+        if homes is not None:
+            attached = plan.attachments.get(spec['id'], ())
+            shape = digest(name, glb.signature, authored_role, solids,
+                           scene.get('model_materials', {}).get(name, {}),
+                           [(box['local'], box.get('finish')) for box in attached])
+            signature = digest(shape, pose, spec['id'] in removed, slot-table if slot is not None else None)
+            old = reusable.get(spec['id'])
+            if old is not None and previous['signatures'][spec['id']] == signature:
+                # Sem sombra permanente: nem os vértices nem as texturas deste móvel entram no cálculo.
+                homes.objects[house_key].append(dict(path=spec['id'], signature=signature, saved=old))
+                if slot is not None:
+                    bodies[slot], sounds[slot] = old['bodies'][0], old['sounds'][0]
+                continue
         half_yaw = math.radians(spec.get('yaw', 0)) * 0.5
         instance = transform(spec['position'], np.array((0, math.sin(half_yaw), 0, math.cos(half_yaw))),
                              spec.get('scale', 1.0))
@@ -1575,63 +2287,16 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
         # Peças do modelo que trocam o próprio material por um da cena (vidro, por exemplo).
         replaced = {id(primitive): key for node, key in scene.get('model_materials', {}).get(name, {}).items()
                     for primitive in glb.node_primitives(node)}
-        for i, (primitive, world) in enumerate(glb.primitives(instance)):
-            material = primitive.get('material')
-            definition = {} if material is None else glb.data['materials'][material]
-            label = f'{name} — {definition.get("name") or "material sem nome"}'
-            if material is not None:
-                label += f' (índice {material})'
-            glb_code = source(Glb.material, Glb.image, Glb.image_view, Glb.data_image, empty_layer,
-                              srgb_to_linear, linear_to_srgb, resize_linear_channel, unorm8, unit_vectors)
-
-            regions = TEXTILE_REGIONS.get(Path(name).stem)
-            if glb.filename in ('sofa.glb', 'armchair.glb'):
-                finish = source(upholstery)
-            elif definition.get('name') == Path(name).stem and regions:
-                finish = source(apply_textile_detail, smoothstep, height_slopes)
-            else:
-                finish = None
-            content = glb.material_key(definition)
-            layer_key = ('glb', name, material)
-            if finish is None and not regions:
-                # Modelos com o mesmo material dividem a camada do primeiro que o usa.
-                layer_key = shared_materials.setdefault(content, layer_key)
-
-            def imported_layer():
-                return cached_layer(cache, 'materials', (name, material), (glb_code, content, finish, regions),
-                                    lambda: glb.material(material), label=label)
-
-            index = (procedural_index(replaced[id(primitive)]) if id(primitive) in replaced
-                     else layer_index(layer_key, label, imported_layer))
-            layer = layers[index]
-            mesh_key = digest(glb.mesh_key(primitive, world, layer.uv_set),
-                              source(Glb.mesh, Glb.accessor, Glb.read_elements, make_mesh,
-                                     unit_vectors, triangle_indices), COMPONENT_TYPES, ELEMENT_WIDTHS)
-
-            def geometry():
-                part, uv = glb.mesh(primitive, world, layer.uv_set)
-                if uv.dtype == np.dtype('<f4'):
-                    return part.vertices, part.indices
-                return part.vertices, part.indices, uv
-
-            identity = (spec['id'], name, i)
-            vertices, indices, *original_uv = cache.arrays('geometry', identity, mesh_key, geometry, label=name)
-            part = Mesh(vertices, indices)
-            vertices[:, 8] = index
-            if layer.occlusion is not None:
-                # A oclusão do atlas não participa da malha nem de sua invalidação.
-                uv = original_uv[0] if original_uv else vertices[:, 6:8]
-                vertices[:, 9] = sample_occlusion(layer.occlusion, uv)
+        for i, (primitive, matrix) in enumerate(glb.primitives(instance)):
+            forced = replaced.get(id(primitive))
+            part, index = model_mesh((spec['id'], name, i), name, glb, primitive, matrix, forced)
             if part.indices.size:
                 if role in ('table', 'radiogram'):
                     evidence.remap(glb.filename, part.vertices, spec['position'][1], spec.get('scale', 1))
                 pending_parts.append((part, index))
                 parts.append(part)
         if parts:
-            solids = spec.get('solid', True)
-            if secondary and authored_role in ('table', 'chair', 'rug', 'radiogram'):
-                solids = authored_role != 'rug'
-            slot = {'table': table, 'chair': table+1, 'rug': table+2, 'radiogram': table+3}.get(role)
+            first_body = len(bodies)
             if solids or slot is not None:
                 bounds = footprint(parts, half_yaw * 2)
                 if solids and authored_role != 'rug':
@@ -1650,12 +2315,16 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
                 part = prism(box['local'], layer_by_key[material],
                              transform_box=(instance, spec.get('scale', 1)))
                 parts.append(part)
+                if 'finish' in box:
+                    finished.append((part, box['finish']))
                 if box.get('solid'):
                     if slot is None:
                         slot = len(bodies)
                     bodies.append(box['footprint'])
                     sounds.append(layer_by_key[material])
                     body_count += 1
+            if 'objects' in concealed:
+                unseen.extend(parts)
             if role in ('table', 'chair'):
                 moving[slot].extend(parts)
             elif spec['id'] in removed:
@@ -1667,44 +2336,139 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
             path = spec['id'] if neighborhood is not None else spec['id'].split('/', 1)[1]
             records[id(parts[0])] = dict(path=path, body=slot if slot is not None else 0,
                                          bodies=body_count, lamp=lamp.get('mount') == spec['id'],
-                                         pose=[*spec['position'], spec.get('yaw', 0), spec.get('scale', 1)],
+                                         pose=pose,
                                          count=len(parts), vertices=sum(len(p.vertices) for p in parts))
+            if homes is not None:
+                interactive = slot is not None and table <= slot < table+4
+                own = [*([slot] if interactive else ()), *range(first_body, len(bodies))]
+                homes.furnish(spec['id'].partition('/')[0], parts=parts, path=path, shape=shape,
+                              signature=signature,
+                              pose=pose, bodies=[bodies[i] for i in own], sounds=[sounds[i] for i in own],
+                              lamp=records[id(parts[0])]['lamp'], slot=slot-table if interactive else None)
             # Pontos em coordenadas glTF dos objetos de coffee.py e radiogram.py.
             if role == 'table':
                 clues[0] = instance[:3] @ (-.186, .505, -.032, 1)
                 clues[1] = instance[:3] @ (.267, .55, -.062, 1)
             elif role == 'radiogram':
                 clues[2] = instance[:3] @ (-.266, .896, 0, 1)
-    if not sources_appended:
-        unity_finishes.append_layers(layers, layer_names, Layer, finishes)
-    if neighborhood is not None:
+    truck_glass = []
+    # Num mundo ativo sem a casa primária o veículo só reserva as camadas: a primeira casa não pede atlas novo.
+    stock = truck if truck is not None else vehicle.load() if relief and loaded is None and preview is None else None
+    # O que anda já está residente no pacote carregado: a casa não ganha outra cópia.
+    if drivable and homes is not None and loaded is not None:
+        stock = None
+    resident_vehicle = []  # Malhas do veículo que anda nos lotes residentes de um mundo com casas em setores.
+    driven, lenses = set(), set()  # Malhas do veículo que anda e, entre elas, as lentes que acendem.
+    if stock is not None:
+        lamp_nodes = {part.node for part in stock.parts if part.kind in vehicle_visual.LAMPS}
+        parts = []
+        for node, code, part, index in vehicle_parts(stock, catalog.glb(stock.resource), primary, model_mesh):
+            if code and truck is not None and homes is not None and not drivable:
+                homes.rig[id(part)] = code
+            if node in lamp_nodes:
+                lenses.add(id(part))
+            if index is None:
+                truck_glass.append(part)
+            else:
+                pending_parts.append((part, index))
+                parts.append(part)
+        if truck is not None:
+            meshes.extend(parts)
+            skipped.update(map(id, parts))
+        if drivable:
+            driven.update(map(id, parts))
+            if homes is not None:
+                resident_vehicle = parts
+        elif truck is not None and homes is not None:
+            homes.yard[home].extend((part, None) for part in parts)
+    if preview is None or unity:
+        append_sources()
+    # Depois das fontes Unity, fora da faixa que o acabamento da casa primária altera.
+    for part, variant in finished:
+        material, settings = neighborhood.variants[variant]
+        if variant not in materials:
+            spec = materials[material]
+            # Sem ajuste, as páginas de aproximação do original servem; com ajuste, elas o desfariam.
+            materials[variant] = {key: value for key, value in spec.items() if key != 'detail2k'}
+            if not settings and 'detail2k' in spec:
+                materials[variant]['detail2k'] = material if spec['detail2k'] is True else spec['detail2k']
+        origin = settings.get('texture', f'procedural: {material}')
+        catalog.recipes[f'acabamento: {variant}'] = [origin, settings]
+        index = layer_index(variant, f'acabamento: {variant}', lambda: finished_layer(
+            source_layer(origin), settings, origin.startswith(unity_finishes.UNITY_PREFIX)))
+        part.vertices[:, 8] = index
+        part.vertices[:, 6:8] *= settings.get('scale', 1)
+    anchor = None
+    if neighborhood is not None and loaded is None:
         # Os materiais só da rua ficam depois da faixa editável, que os cômodos já ocupam.
-        outside = neighborhood.chunks(cache, procedural_index)
+        outside, lit_chunks = neighborhood.chunks(cache, procedural_index, reduce_hlod=hlod_reducer(library))
+        if homes is not None or relief and not meshes:
+            anchor = neighborhood.anchor(make_mesh, procedural_index(world['material']))
+            meshes.append(anchor)
+            skipped.add(id(anchor))
     aux_layers = {}
     for index in sorted({index for _, index in pending_parts}):
         layer = layers[index]
         if layer.aux is None:
             continue
-        if len(layers) >= MAX_LAYERS:
-            raise ValueError(f'mais de {MAX_LAYERS} materiais em uso; próximo auxiliar: {layer_names[index]}')
-        aux_layers[index] = len(layers)
-        layers.append(Layer(layer.aux, np.zeros_like(layer.normal)))
-        layer_names.append(f'auxiliar: {layer_names[index]}')
+        label = f'auxiliar: {layer_names[index]}'
+        if loaded is None:
+            if len(layers) >= MAX_LAYERS:
+                raise ValueError(f'mais de {MAX_LAYERS} materiais em uso; próximo auxiliar: {layer_names[index]}')
+            aux_layers[index] = len(layers)
+            layers.append(Layer(layer.aux, np.zeros_like(layer.normal)))
+            layer_names.append(label)
+        else:
+            aux_layers[index] = textures.add_aux(index)
+            cover()
+            layers[aux_layers[index]] = Layer(layer.aux, np.zeros_like(layer.normal))
     for part, index in pending_parts:
         layer = layers[index]
         aux_index = aux_layers.get(index)
+        # Além de 254 o ID não cabe no byte: o motor o lê da tabela do bloco de texturas.
+        code = aux_index + 1 if aux_index is not None and aux_index < 255 else 0
         vertices = part.vertices.view(np.uint8)
-        vertices[:, 59] = aux_index + 1 if aux_index is not None else 0
-        flags = extra_flags.get(id(part), 0)
+        vertices[:, 59] = code
+        flags = extra_flags.get(id(part), 0) | code << 8
         if layer.blend:
             flags |= 8
-        if aux_index is not None:
-            flags |= (aux_index + 1) << 8
         if flags:
             extra_flags[id(part)] = flags
-    for file in files.values():
+    for file in catalog.glbs.values():
         file.save_views()
-    del files
+    del pending_parts, finished
+    # Páginas de aproximação fora da faixa editável. O byte auxiliar aponta para
+    # a primeira; os dois bytes altos do lote pedem o grupo inteiro ao streaming.
+    close_pages = {}
+    pages_by_source = {}
+    def add_detail(base, sources):
+        if len(sources) == 1 and sources[0] in pages_by_source:
+            close_pages[layer_by_key[base]] = (pages_by_source[sources[0]], 4)
+            return
+        count = 4 * len(sources)
+        if len(layers) + count > MAX_LAYERS:
+            raise ValueError(f'Atlas sem espaço para as {count} páginas 2K de {base}')
+        close_pages[layer_by_key[base]] = (len(layers), count)
+        for name in sources:
+            pages_by_source[name] = len(layers)
+            tiles = detail_tiles(cache, materials[name], name)
+            for i in range(4):
+                layers.append(Layer(*tiles[2*i:2*i+2]))
+                layer_names.append(f'2K: {name} {i}')
+
+    if loaded is None:
+        # Na prévia, as páginas 2K esperam o preparo completo.
+        for base, sources in _detail_groups(materials, layer_by_key) if preview is None else ():
+            add_detail(base, sources)
+    else:
+        close_pages = textures.pages()
+        cover()
+        if frozen and textures.fresh:
+            raise outside_atlas(layer_names[min(textures.fresh)])
+    for part in meshes:
+        group = close_pages.get(int(part.vertices[0, 8]))
+        if group is not None:
+            extra_flags[id(part)] = extra_flags.get(id(part), 0) | atlas.page_flags(group)
     absent = bodies[table:table+4] == [None] * 4
     if absent:
         # Os índices dos quatro objetos são fixos no motor: corpos sem volume, que o Studio marca como retirados.
@@ -1713,7 +2477,20 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
         sounds[table:table+4] = [acoustics.body('madeira')] * 4
     if None in bodies:
         raise ValueError('a planta precisa ter table, chair, rug e radiogram, ou nenhum deles')
-    if neighborhood is not None:
+    lamps = baked_lamps(lamp, plan, removed)
+    if homes is not None:
+        import house_index
+        if home is not None:
+            homes.clues = clues.tolist()
+        slots = homes.slots((loaded or {}).get('houses', {}))
+        houses = homes.records(layers=layer_names, materials=materials, slots=slots, removed=removed, posts=posts)
+        if loaded is None:
+            # Os colisores das casas seguem a ordem em que a troca de uma casa os remonta.
+            ordered, housing = house_index.assemble(neighborhood.doc, dict(residential=0, sound=dict(bodies=[])),
+                                                    houses, home)
+            bodies, sounds = housing['bodies'], ordered['sound']['bodies']
+    residential = len(bodies)
+    if neighborhood is not None and loaded is None:
         # No fim da lista, para que o cenário não mude o número de nenhum corpo das casas.
         for box in neighborhood.volumes():
             (x, y, z), (w, h, d) = box['center'], box['size']
@@ -1725,16 +2502,24 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
     panes = np.asarray(plan.panes, dtype='<f4').reshape(-1, 3, 3)
     # Conservar as malhas para desfazer e alternar casas, sem projetar
     # sombra permanente de objetos retirados na iluminação pré-calculada.
+    for part in unseen:
+        part.indices = collapsed(part.indices)
     static_indices = sum(part.indices.size for part in meshes)
+    # Vidro não faz sombra; móvel de casa em setores também não, e por isso muda sem refazer a luz dela.
     blend_ranges = []
     offset = 0
     for part in meshes:
         size = part.indices.size
-        if extra_flags.get(id(part), 0) & 8:
+        if (extra_flags.get(id(part), 0) & 8 or id(part) in driven
+                or homes is not None and id(part) in homes.furniture):
             blend_ranges.append((offset, offset + size))
         offset += size
     meshes.extend(removed_meshes)
-    batches = draw_batches(meshes, moving, box_count, extra_flags)
+    del removed_meshes
+    batches = (draw_batches(meshes, moving, box_count, extra_flags, set(map(id, unseen))) if homes is None
+               else draw_batches([*([anchor] if anchor else []), *resident_vehicle], [()]*len(moving), 0, extra_flags))
+    had_unseen = bool(unseen)
+    del unseen
     moving_vertices = sum(len(part.vertices) for part in meshes)
     for group in moving:
         meshes.extend(group)
@@ -1744,24 +2529,51 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
             record.update(batch=batch, vertex=vertex)
         vertex += len(part.vertices)
     vertex_mask = zone_vertices(meshes, zone[1], skipped, slabs) if zone is not None else None
+    changed = None
+    if loaded is not None:
+        changed = homes.changed(house_key, previous, houses[house_key]['shell'])
+        if changed is not None:
+            vertex_mask = homes.mask(meshes, house_key, changed)
     inside = len(meshes)
     meshes.extend(mesh for chunk in outside for _, mesh in chunk.parts)
     ends = [vertices := 0] + [vertices := vertices + len(mesh.vertices) for mesh in meshes]
+    glowing = [(ends[i], ends[i+1]) for i, part in enumerate(meshes) if id(part) in lenses]
     index_ends = [indices := 0] + [indices := indices + mesh.indices.size for mesh in meshes]
     # Uma malha só para o cálculo da luz: o pacote, o exterior que faz sombra e, por fim, o detalhe dele.
     everything = join_meshes(meshes)
-    shading = inside + sum(len(chunk.parts) for chunk in outside if chunk.kind != sectors.NEAR)
+    shading = inside + sum(len(chunk.parts) for chunk in outside[:lit_chunks]) if outside else inside
     yard, solved = ends[inside], ends[shading]
     solid = Mesh(everything.vertices[:ends[inside]], everything.indices[:index_ends[inside]])
-    outdoors = everything.indices[index_ends[inside]:index_ends[shading]]
+    # O pré-cálculo não amostra cobertura nem transmissão: cartões de folhas e vidro não são paredes.
+    # A folhagem continua recebendo a luz assada e projetando sombras no passe Vulkan.
+    leaf_layer = layer_by_key.get(scenery.TREE_LEAF)
+    exterior_shadows = []
+    start = index_ends[inside]
     part = inside
     for i, chunk in enumerate(outside):
         placed = []
         for flags, mesh in chunk.parts:
             # Vistas da malha conjunta: recebem a luz calculada sem outra cópia.
+            group = close_pages.get(int(mesh.vertices[0, 8]))
+            if group:
+                first, count = group
+                flags |= (first << 16) | (count << 24)
             placed.append((flags, Mesh(everything.vertices[ends[part]:ends[part+1]], mesh.indices)))
+            if part < shading and (flags & scenery.BACKED_GLASS or mesh.vertices[0,8] == leaf_layer):
+                if start < index_ends[part]:
+                    exterior_shadows.append(everything.indices[start:index_ends[part]])
+                start = index_ends[part+1]
             part += 1
         outside[i] = chunk._replace(parts=placed)
+    lit, leaves = {}, {}
+    if homes is not None:
+        # Vistas da malha conjunta, que recebe a luz: as famílias das casas saem delas.
+        lit = {id(part): Mesh(everything.vertices[ends[i]:ends[i+1]], part.indices)
+               for i, part in enumerate(meshes[:inside])}
+        door = 0
+        for key, own in structure_plans.items():
+            leaves[key] = moving[door:door+len(own.doors)]
+            door += len(own.doors)
     del meshes
     if blend_ranges:
         chunks = []
@@ -1775,8 +2587,13 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
         shadow_indices = np.concatenate(chunks) if chunks else np.empty(0, dtype='<u4')
     else:
         shadow_indices = solid.indices[:static_indices]
-    if outdoors.size:
-        shadow_indices = np.concatenate((shadow_indices, outdoors))
+    if start < index_ends[shading]:
+        exterior_shadows.append(everything.indices[start:index_ends[shading]])
+    if exterior_shadows:
+        shadow_indices = np.concatenate((shadow_indices, *exterior_shadows))
+    if had_unseen:
+        corners = shadow_indices.reshape(-1, 3)
+        shadow_indices = corners[corners[:, 0] != corners[:, 1]].ravel()  # O que não se desenha não faz sombra.
     lighting = scene['lighting']
     directions = np.asarray(lighting['directional_toward_source'], dtype='<f4').reshape(3, 3)
     motion = solid.vertices.view(np.uint8)[:, 55]
@@ -1793,7 +2610,23 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
             family[index] = grain_family(materials[key] if key != 'linen' else {'pattern': 'linen'})
         elif Path(key[1]).stem not in ('pendant', 'kilim', 'lamp'):
             family[index] = 3
-    mark_detail(everything.vertices, family[everything.vertices[:, 8].astype(np.intp)])
+    indices = everything.vertices[:, 8].astype(np.intp)
+    painted = None
+    if relief and 'surface' in world:
+        painted = np.flatnonzero(everything.vertices[yard:].view(np.uint8)[:, 47] == 240) + yard
+    mark_detail(everything.vertices, family[indices])
+    for first, last in glowing:
+        everything.vertices[first:last].view(np.uint8)[:, 47] = vehicle_visual.LENS
+    codes = np.zeros(len(layers), dtype=np.uint8)
+    for index, (first, _) in close_pages.items():
+        codes[index] = first + 1 if first < 255 else 0
+    aux = everything.vertices.view(np.uint8)[:, 59]
+    np.maximum(aux, codes[indices], out=aux)
+    if painted is not None:
+        marks = everything.vertices.view(np.uint8)
+        marks[painted, 47] = 240
+        marks[painted, 59] = 0
+    del indices
     vertices = solid.vertices
     detail = vertices.view(np.uint8)[:, 47]
     for key, index in layer_by_key.items():
@@ -1814,23 +2647,49 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
         half = np.abs(horizontal) + np.abs(vertical)
         inside = np.all(np.abs(delta) <= half + .101, axis=1)
         damp[frames[inside]] = 255
-    if len(panes):
+    windows = Mesh(np.empty((0, solid.vertices.shape[1]), dtype='<f4'), np.empty(0, dtype='<u4'))
+    if len(panes) and homes is None:
         windows, = cached_meshes(cache, 'glazing', digest(panes, source(glazing, make_mesh, unit_vectors, join_meshes)),
                                  lambda: (join_meshes(list(glazing(panes))),), label='vidraças')
-    else:
-        windows = Mesh(np.empty((0, solid.vertices.shape[1]), dtype='<f4'), np.empty(0, dtype='<u4'))
+    if 'buildings' in concealed:
+        windows = Mesh(windows.vertices, collapsed(windows.indices))
     if home is not None:
-        pickup_windows = case_pickup.glazing(make_mesh)
-        if any(primary):
-            pickup_windows.vertices[:, :3] += primary
-        windows = join_meshes([windows, pickup_windows])
-    windows.indices += len(solid.vertices)
-    vertex_count = len(solid.vertices) + len(windows.vertices)
-    index_count = solid.indices.size + windows.indices.size
+        if truck is None:
+            truck_glass = [case_pickup.glazing(make_mesh)]
+            if any(primary):
+                truck_glass[0].vertices[:, :3] += primary
+        if homes is None or drivable:
+            windows = join_meshes([windows, *truck_glass])
+        else:
+            homes.glass[home].extend(truck_glass)
+    # Parte residente do pacote: tudo, ou só a âncora quando as casas vão em setores.
+    packed = (solid if homes is None or loaded is not None
+              else join_meshes([lit[id(part)] for part in (anchor, *resident_vehicle)]))
+    windows.indices += len(packed.vertices)
+    vertex_count = len(packed.vertices) + len(windows.vertices)
+    index_count = packed.indices.size + windows.indices.size
     grid, volumes = light_grid(plan)
     origin = volumes[0][:2]
     cell_mask = zone_cells(zone[1], grid, origin) if zone is not None else None
-    prefix = bytearray(HEADER.pack(MAGIC, vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
+    if loaded is not None:
+        field = None
+        if vertex_mask is None or vertex_mask.any():
+            progress('Calculando a luz', .2)
+            # A refletância lê por camada de vértice: as que a casa não usa nunca são amostradas.
+            unused = Layer(*(np.zeros((LAYER_SIZE, LAYER_SIZE, 4), dtype=np.uint8) for _ in range(2)))
+            if vertex_mask is not None:
+                cell_mask = np.zeros(tuple(grid[::-1]), dtype=bool)
+            field = prepare_light(cache, library, f'{neighborhood.doc.path}#{house_key}', everything, yard, solved,
+                                  shadow_indices, panes, directions, lamps+posts, len(posts), [layer or unused for layer in layers],
+                                  grid, volumes, vertex_mask, cell_mask,
+                                  lambda share: progress('Calculando a luz', .2+.7*share))
+        chunks = homes.chunks(house_key, houses[house_key], lit=lit, leaves=leaves[house_key], flags=extra_flags,
+                              pages=close_pages, changed=changed, old=previous)
+        return houses, chunks, None if changed is not None else field
+    # VG10 exige ao menos uma camada em streaming. Sem modelos nem páginas 2K,
+    # a última textura procedural ocupa essa faixa, sem criar uma página vazia.
+    resident = min(resident, len(layers) - 1)
+    prefix = bytearray(HEADER.pack(MAGIC, vertex_count, index_count, packed.indices.size, len(layers), LAYER_SIZE,
                                    *scene['camera'], *scene['target'], *lamp['position'], *directions.flat,
                                    lighting['vertical_fov_degrees'], len(bodies), len(batches) // 40, *grid,
                                    resident, table, 0, len(plan.zones), *origin))
@@ -1860,12 +2719,16 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
                 raise ValueError('tamanho da base VG10 incompatível; execute a preparação completa, sem --room')
             with mmap.mmap(base.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 validate_base(data, prefix, solid, windows, base_index, objects, layer_names, rooms, size)
-        lamps = baked_lamps(lamp, plan, removed)
-        posts = neighborhood.posts() if neighborhood is not None else []
         place = str(plan.building.id if neighborhood is None else neighborhood.doc.path)
-        field = prepare_light(cache, library, place, everything, yard, solved, shadow_indices, panes, directions,
-                              lamps + posts, len(posts), layers, grid, volumes, vertex_mask, cell_mask,
-                              lambda share: progress('Calculando a luz', .2+.7*share))
+        if preview is None:
+            field = prepare_light(cache, library, place, everything, yard, solved, shadow_indices, panes, directions,
+                                  lamps + posts, len(posts), layers, grid, volumes, vertex_mask, cell_mask,
+                                  lambda share: progress('Calculando a luz', .2+.7*share))
+        else:
+            field = provisional_light(everything, yard, grid, plan.zones)
+        if homes is not None:
+            for key, row in houses.items():
+                outside.extend(homes.chunks(key, row, lit=lit, leaves=leaves[key], flags=extra_flags, pages=close_pages))
         progress('Gravando a cena', .9)
         out = stack.enter_context(staged(output))
         if base is not None:
@@ -1877,8 +2740,8 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
             affected = dict(vertices=int(vertex_mask.sum()), cells=int(cell_mask.sum()),
                             sections=['luz dos vértices', 'grade de luz'])
         else:
-            write_package(out, prefix, solid, windows, layers, layer_names, resident, field, cache, library)
-            index = dict(objects=objects, bytes=size)
+            write_package(out, prefix, packed, windows, layers, layer_names, resident, field, cache, library)
+            index = dict(objects=objects, bytes=size, sun=directions.tolist())
             affected = dict(vertices=len(solid.vertices), cells=cells,
                             sections=['geometria', 'materiais', 'luz dos vértices', 'grade de luz', 'panorama'])
         layout = house.layout(plan.building) if neighborhood is None else digest(list(neighborhood.layouts.items()))
@@ -1889,8 +2752,21 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
         index.update(layout=layout, layers=layer_names, rooms=rooms, lamps=lamps, sound=dict(
             bodies=sounds, floors=[flooring[zone[0]] for zone in plan.zones],
             panes=[acoustics.pane(*pane) for pane in plan.panes]))
+        index.update(stamps=[catalog.stamp(name) for name in layer_names], recipes=catalog.recipes)
+        if drivable:
+            # O veículo está na parte residente: outra malha pede a troca dela (vehicle_swap) ou o preparo completo.
+            index['driven'] = vehicle_visual.shape(truck, primary)
+        if baked := concealed - bar_cmd_space.TABLE_ONLY:
+            index['concealed'] = sorted(baked)
         if absent:
             index['absent'] = [table, 4]  # Primeiro corpo e quantidade dos objetos interativos que não existem.
+        if preview is not None:
+            index['preview'] = dict(region=list(preview))
+        if homes is not None:
+            index.update(aliases=aliases, contents=contents, residential=residential)
+            index, _ = house_index.assemble(neighborhood.doc, index, houses, home)
+            import world_sources  # Local: só o preparo completo de um mundo com casas o usa.
+            index['chunk_layers'] = world_sources.chunk_layers(outside, atlas.Atlas(index, materials, cache))
         if out.tell() != size:
             raise ValueError('tamanho inesperado ao gravar o pacote VG10')
         out.flush()
@@ -1900,18 +2776,25 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
         structure_path = output.with_suffix('.estrutura')
         structure_file = stack.enter_context(staged(structure_path))
         structure_file.write(json.dumps(
-            structure_data(structure_plans, layer_names, materials, size, pkg_digest),
+            structure_data(structure_plans, layer_names, materials, size, pkg_digest) if homes is None else
+            house_index.structure(houses, index['housing']['order'], size, pkg_digest),
             ensure_ascii=False, separators=(',', ':'), allow_nan=False,
         ).encode('utf-8'))
         report = dict(mode='room' if zone is not None else 'full', room=zone[0] if zone is not None else None,
                       output=str(output), index=str(index_path), report=str(report_path), bytes=size,
                       affected=affected, cache=cache.report(),
-                      lighting='cached' if cache.stats.get('lighting', {}).get('hits') else 'computed')
+                      lighting='provisional' if preview is not None else
+                               'cached' if cache.stats.get('lighting', {}).get('hits') else 'computed')
         index_file = stack.enter_context(staged(index_path))
         index_file.write(encode(index))
         report_file = stack.enter_context(staged(report_path))
         report_file.write(encode(report) + b'\n')
         files = [(out, output), (structure_file, structure_path), (index_file, index_path), (report_file, report_path)]
+        high_path = output.with_suffix('.texhi')
+        if high_pages:
+            high_file = stack.enter_context(staged(high_path))
+            write_high_pages(high_file,high_pages,size,pkg_digest,cache,library)
+            files.insert(0,(high_file,high_path))
         if outside:
             sector_file = stack.enter_context(staged(output.with_suffix('.sectors')))
             sectors.write(sector_file, outside, size)
@@ -1923,10 +2806,14 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
             os.replace(file.name, destination)
         if not outside:
             output.with_suffix('.sectors').unlink(missing_ok=True)
+        if not high_pages:
+            high_path.unlink(missing_ok=True)
     return report
 
 
 def main():
+    import oven
+    oven.limit_workers()
     parser = argparse.ArgumentParser(description='Grava a residência em formato VG10.')
     parser.add_argument('library', type=Path, metavar='DAYLIGHT')
     parser.add_argument('output', type=Path, metavar='OUTPUT')
@@ -1941,8 +2828,10 @@ def main():
         output = args.output.resolve()
         BUILD_DIR.mkdir(parents=True, exist_ok=True)
         with (BUILD_DIR / ('.bake-' + digest(str(output)) + '.lock')).open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            result = bake(scene, plan, args.library.resolve(), output, args.room, data.get('studio', {}).get('removed', {}))
+            lock_file(lock)
+            edited = data.get('studio', {})
+            result = bake(scene, plan, args.library.resolve(), output, args.room, edited.get('removed', {}),
+                          concealed=bar_cmd_space.concealed(edited))
         print(encode(result).decode('utf-8'))
     except (OSError, ValueError, KeyError, IndexError, AttributeError, struct.error, np.linalg.LinAlgError) as error:
         parser.exit(1, f'preparação da casa: {error}\n')

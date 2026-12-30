@@ -1,6 +1,6 @@
 """Ações do jogador de um projeto (`studio.actions`): trocam a tecla de uma de fábrica ou criam outra.
 
-As de fábrica estão em venn/case_actions.hpp; quem as junta no jogo é venn/player_actions.cpp."""
+As de fábrica estão em src/gameplay/case_actions.hpp; quem as junta no jogo é src/gameplay/player_actions.cpp."""
 from functools import cache
 from pathlib import Path
 import re
@@ -8,10 +8,10 @@ import string
 
 from structure import Invalid
 
-_TABLE = Path(__file__).resolve().parents[1] / 'venn' / 'case_actions.hpp'
+_TABLE = Path(__file__).resolve().parents[1] / 'src/gameplay/case_actions.hpp'
 _ROW = re.compile(r'\s*\{"([^"]+)", SDL_SCANCODE_(\w+), (true|false), (true|false), (?:"([^"]*)"|nullptr)')
 _IDENT = re.compile(r'[a-z0-9]+(-[a-z0-9]+)*')
-# As que o controle também sabe escrever (venn/gamepad.cpp). W, A, S e D andam.
+# As que o controle também sabe escrever (src/platform/gamepad.cpp). W, A, S e D andam.
 KEYS = (*(c for c in string.ascii_uppercase if c not in 'WASD'), *string.digits, *(f'F{n}' for n in range(1, 10)), 'Tab', 'Enter')
 BUTTONS = ('X', 'R3', 'RT', 'Cima', 'Baixo', 'Esquerda', 'Direita', 'Voltar')
 # O jogo as atende sem regra nenhuma, cada uma na sua tecla.

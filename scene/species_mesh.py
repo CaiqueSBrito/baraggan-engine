@@ -206,7 +206,7 @@ def model(path):
         raise ValueError(f'{glb.filename}: o modelo não tem malha')
 
     # As malhas pequenas ficam inteiras; as grandes dividem o que sobra.
-    left = MAX_TRIANGLES
+    left = actors.CREATURE_NEAR_TRIANGLES if joints else MAX_TRIANGLES
     for rank, piece in enumerate(sorted(pieces, key=lambda p: len(p.mesh.faces))):
         joints = len(piece.movers) if len(piece.movers) > 1 else 0
         piece.mesh = _reduce(piece.mesh, left // (len(pieces) - rank), joints)
@@ -356,7 +356,7 @@ def build(path, animations, work, *, z_up, scale, clip):
     low, high = np.full(3, np.inf), np.full(3, -np.inf)
     work.mkdir(parents=True, exist_ok=True)
     key = bake.digest([str(path), str(animations), bool(z_up), float(scale), clip, path.stat().st_mtime_ns,
-                       animations.stat().st_mtime_ns])
+                       animations.stat().st_mtime_ns, first, frames])
     output = work / f'especie-{key[:16]}.malha'
     with bake.staged(output) as file:
         for frame in range(frames):

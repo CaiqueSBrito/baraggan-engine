@@ -39,7 +39,7 @@
     },
     "recarga": {
       "titulo": "Tempo de recarga",
-      "descricao": "Quanto o jogador leva para recarregar.",
+      "descricao": "Quanto o jogador leva para recarregar se a arma não tiver clipe de recarga.",
       "min": 0.2,
       "max": 20,
       "unidade": "s"

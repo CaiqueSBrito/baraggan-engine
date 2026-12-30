@@ -29,6 +29,10 @@ def _list_command(_args):
     return cast.Shelf(oven_rebuild=False).request({'op': 'list'})
 
 
+def _report_command(_args):
+    return cast.Shelf(oven_rebuild=False).request({'op': 'report'})
+
+
 def _check_command(args):
     action = {'op': 'check', 'file': args.file}
     if args.clips_file is not None:
@@ -113,6 +117,11 @@ def register(commands):
     list_cmd = operations.add_parser('list', help='Listar personagens do elenco', allow_abbrev=False)
     list_cmd.add_argument('--project', metavar='PASTA', help='Pasta do projeto.')
     list_cmd.set_defaults(handler=_guard(_list_command))
+
+    report_cmd = operations.add_parser('report', help='Mostrar tempo, memória e motivo da última preparação do elenco',
+                                       allow_abbrev=False)
+    report_cmd.add_argument('--project', metavar='PASTA', help='Pasta do projeto.')
+    report_cmd.set_defaults(handler=_guard(_report_command))
 
     check_cmd = operations.add_parser('check', help='Conferir um arquivo de personagem sem gravar', allow_abbrev=False)
     check_cmd.add_argument('file', metavar='ARQ', help='Arquivo .glb, .gltf ou .fbx.')

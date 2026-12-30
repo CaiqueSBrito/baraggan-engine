@@ -105,6 +105,7 @@
   },
   {
    "name": "door_open_creak",
+   "label": "Rangido de dobradiça",
    "source": "door_open_creak.ogg",
    "loop": false,
    "license": "rpg"
@@ -274,6 +275,7 @@
   },
   {
    "name": "floorboard_creak_slow",
+   "label": "Rangido de assoalho",
    "source": "floorboard_creak_slow.ogg",
    "loop": false,
    "license": "rpg"
@@ -291,6 +293,13 @@
    "loop": true,
    "license": "sintese",
    "label": "Ambiente tenso"
+  },
+  {
+   "name": "lamp_hum",
+   "source": "lamp_hum.wav",
+   "loop": true,
+   "license": "sintese",
+   "label": "Zumbido de poste"
   },
   {
    "name": "light_switch",

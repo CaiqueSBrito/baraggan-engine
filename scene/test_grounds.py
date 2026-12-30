@@ -1,4 +1,5 @@
 """Telhado e terreno seguem o contorno: sem buraco no chão, sem goteira e sem peça dentro dos cômodos."""
+from random import Random
 import unittest
 
 import numpy as np
@@ -33,7 +34,7 @@ SHAPES = dict(
 
 
 def triangles(outlines, entrances):
-    names = (*grounds.MATERIALS, grounds._WOOD, grounds._PLASTER, grounds._BARK, grounds._IVORY)
+    names = grounds.MESH_MATERIALS
     result = {}
     for name, positions, faces in grounds.meshes(lambda p, n, uv, layer, ao, faces: (layer, p, faces),
                                                  {name: name for name in names}, outlines, entrances):
@@ -96,7 +97,7 @@ class GroundsTests(unittest.TestCase):
     def test_ground_fills_the_lot_around_the_house_and_stops_at_it(self):
         for built, faces in self.shapes():
             floor = np.concatenate([part[np.ptp(part[..., 1], axis=1) < 1e-6] for name, part in faces.items()
-                                    if name in ('grounds_earth', 'grounds_concrete')])
+                                    if name in (grounds._EARTH, grounds._CONCRETE)])
             floor = floor[abs(floor[:, 0, 1]) < .04]
             points = grid(-7, -7, 12, 20, .23)
             house_, hit = within(points, built.outlines[0]), covered(points, floor)
@@ -114,6 +115,27 @@ class GroundsTests(unittest.TestCase):
                 self.assertFalse(within(corners, built.outlines[0]).any())
                 for u, v, sign in built.entrances:
                     self.assertFalse(within(corners, [(u-.6, min(v, v+sign), u+.6, max(v, v+sign))]).any())
+
+    def test_broken_plaster_is_cut_out_of_the_wall_and_the_bricks_stay_inside_it(self):
+        for seed in range(40):
+            with self.subTest(seed=seed):
+                rng, wall = Random(seed), grounds._Surface()
+                wounds = [grounds._wound(rng, -1.6, -1.6+rng.uniform(.5, 1.25), 0., rng.uniform(.4, .8), grounded=True),
+                          grounds._wound(rng, .2, .2+rng.uniform(.5, 1.25), .9, .9+rng.uniform(.4, .8), grounded=False)]
+                grounds._sheet(wall, -2., 2., 0., 2.4, lambda x, y: 1., [(-.3, .1, 1., 2.)], wounds)
+                a, b, c = np.moveaxis(np.array(wall.positions)[np.array(wall.faces)], 1, 0)
+                areas = -cross((b-a)[:, :2], (c-a)[:, :2])/2
+                self.assertGreater(areas.min(), 0.)  # Tudo virado para a rua.
+                open_ = sum(abs(cross(q-p, r-p))/2 for wound in wounds for band in wound.bands()
+                            for p, q, r in (np.array(band)[[0, 1, 2]], np.array(band)[[0, 2, 3]]))
+                self.assertAlmostEqual(areas.sum(), 4.*2.4-.4-open_, places=6)
+                near = {name: grounds._Surface() for name in (grounds._CONCRETE, grounds._CLAY)}
+                far = {name: grounds._Surface() for name in near}
+                for wound in wounds:
+                    grounds._bare(far, near, rng, wound)
+                bricks = np.array(near[grounds._CLAY].positions)
+                self.assertGreater(bricks[:, 2].min(), 0.)
+                self.assertGreater(np.array(near[grounds._CONCRETE].positions)[:, 2].min(), bricks[:, 2].min()+.01)
 
     def test_room_past_the_walls_of_the_lot_is_refused(self):
         with self.assertRaisesRegex(Invalid, 'fora do terreno'):

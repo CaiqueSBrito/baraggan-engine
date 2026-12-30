@@ -67,24 +67,8 @@ class CurvesTest(unittest.TestCase):
         self.assertGreater(opened[5:].max(), 30)
 
 
-class VoicesDialogueTest(unittest.TestCase):
-    def test_dialogue_inc_matches_vigilia(self):
-        root = Path(__file__).resolve().parents[2]
-        plan = root / 'projeto' / 'cenas' / 'plan.json'
-        vozes = root / 'projeto' / 'vozes'
-        if not plan.is_file() or not vozes.is_dir():
-            self.skipTest('Projeto VIGÍLIA ausente ao lado de engine/')
-        target = root / 'engine' / 'venn' / 'dialogue.inc'
-        expected = voices.render_dialogue(plan, vozes)
-        actual = target.read_text(encoding='utf-8')
-        if actual != expected:
-            self.fail(
-                'engine/venn/dialogue.inc diverge das falas do projeto. '
-                'Regenere com: python3 engine/scene/voices.py --dialogue '
-                'projeto/cenas/plan.json engine/venn/dialogue.inc'
-            )
-
-    def test_build_pack_works_without_studio_npcs_and_writes_no_dialogue_inc(self):
+class PackTest(unittest.TestCase):
+    def test_build_pack_works_without_studio_npcs(self):
         root = Path(__file__).resolve().parents[2]
         plan = root / 'engine' / 'templates' / 'casa' / 'cenas' / 'plan.json'
         with TemporaryDirectory(prefix='tmp-voices-') as tmp:
@@ -92,7 +76,6 @@ class VoicesDialogueTest(unittest.TestCase):
             voices.build_pack(plan, out)
             self.assertTrue(out.is_file())
             self.assertTrue((Path(tmp) / 'audio_credits.txt').is_file())
-            self.assertFalse((Path(tmp) / 'dialogue.inc').exists())
 
 
 if __name__ == '__main__':

@@ -84,6 +84,8 @@ def surface(material, size):
     ao = _map(scan, 'oclusao', size)[..., None]
     rough_src = _map(scan, 'rugosidade', size)
     normal_src = 2 * _map(scan, 'normal', size) - 1
+    if scan.get('opengl'):
+        normal_src[..., 1] *= -1  # V cresce para baixo no atlas.
 
     # Tingimento: a cor do material entra pela média, o escaneamento dá a variação.
     mean = lin.mean(axis=(0, 1))

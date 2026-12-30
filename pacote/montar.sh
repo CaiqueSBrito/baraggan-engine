@@ -4,8 +4,8 @@
 set -euo pipefail
 here=$(dirname -- "$(realpath -- "$0")"); engine=$(dirname -- "$here")
 out=$(realpath -m -- "${1:?informe a pasta de saída}")
-version=$(sed -n 's/^project(Venn VERSION \([0-9.]*\).*/\1/p' "$engine/CMakeLists.txt")
-name="Umbra-$version-linux-x86_64"; work="$out/.trabalho"; pack="$out/$name"
+version=$(sed -n 's/^project(Baraggan VERSION \([0-9.]*\).*/\1/p' "$engine/CMakeLists.txt")
+name="Baraggan-$version-pre-alpha-linux-x86_64"; work="$out/.trabalho"; pack="$out/$name"
 mkdir -p "$work/build"; rm -rf "$work/fonte" "$pack"; mkdir -p "$work/fonte" "$pack/runtime/lib"
 prefix=$(git -C "$engine" rev-parse --show-prefix)
 git -C "$(git -C "$engine" rev-parse --show-toplevel)" archive "HEAD:${prefix%/}" | tar -x -C "$work/fonte"
@@ -32,11 +32,11 @@ done
 cp -L /usr/share/common-licenses/{Apache-2.0,GPL-2,GPL-3,LGPL-2,LGPL-2.1,LGPL-3} /runtime/licencas/'
 
 cp -a "$work/fonte" "$pack/engine"
-rm -rf "$pack"/engine/pacote "$pack"/engine/scene/test_*.py "$pack"/engine/scene/*_probe.cpp
+rm -rf "$pack"/engine/pacote "$pack"/engine/scene/test_*.py "$pack"/engine/tests/native
 mkdir -p "$pack/engine/build"
 cp -a "$work"/build/{vigilia-engine,umbra-menu,libdaylight.so,livre} "$work"/build/*.spv "$pack/engine/build/"
 strip "$pack"/engine/build/{vigilia-engine,umbra-menu,libdaylight.so}
-cat > "$pack/umbra" <<'X'
+cat > "$pack/baraggan" <<'X'
 #!/bin/sh
 # Sem argumentos abre a tela de projetos; com eles, vale como ./engine/run.
 here=$(dirname -- "$(readlink -f -- "$0")")
@@ -46,9 +46,9 @@ export LD_LIBRARY_PATH="$here/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 [ $# -gt 0 ] || set -- projects
 exec "$here/engine/run" "$@"
 X
-chmod +x "$pack/umbra"
-mv "$pack"/engine/{README.md,GUIA.md,docs,LICENSE,TERCEIROS.md} "$pack/" 2>/dev/null
-ln -s ../LICENSE "$pack/engine/LICENSE"; ln -s ../TERCEIROS.md "$pack/engine/TERCEIROS.md"
+chmod +x "$pack/baraggan"
+mv "$pack"/engine/{README.md,GUIA.md,PADRAO.md,docs,LICENSE,TERCEIROS.md} "$pack/"
+ln -s ../GUIA.md "$pack/engine/GUIA.md"; ln -s ../LICENSE "$pack/engine/LICENSE"; ln -s ../TERCEIROS.md "$pack/engine/TERCEIROS.md"
 chmod -R a+rX "$pack" # Os geradores gravam só para o dono; o pacote pode ser instalado por outro usuário.
 tar -C "$out" -czf "$out/$name.tar.gz" "$name"
 echo "$out/$name.tar.gz"

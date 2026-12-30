@@ -4,6 +4,7 @@ from math import dist, isfinite, sqrt
 from pathlib import Path
 import subprocess
 import sys
+from host import ENGINE_EXE
 from tempfile import TemporaryDirectory
 
 
@@ -79,7 +80,7 @@ def _box_lines(box, color, lines):
 
 @contextmanager
 def structure_overlay():
-    """Exporta os volumes e apoios espaciais da planta vinculada a casa.vig."""
+    """Exporta volumes e apoios no referencial do pacote principal."""
     import house
     import project
     from structure import STRUCTURAL
@@ -94,12 +95,22 @@ def structure_overlay():
     except ValueError as exc:
         raise ValueError(f'Índice estrutural inválido: {index_path}.') from exc
 
-    building = house.load(project.PLAN).building
-    if not isinstance(index, dict) or index.get('bytes') != size or index.get('layout') != house.layout(building):
-        raise ValueError('A planta atual não corresponde à casa.vig. Execute ./engine/run project build.')
+    if world := project.world_path():
+        import editing
+        import neighborhood
+        import occurrence
+        doc = editing.Document(world, neighborhood=True)
+        plans, layout = neighborhood.houses(doc, occurrence.primary(doc))
+        entities = (entity for plan in plans.values() for entity in plan.building.entities.values())
+    else:
+        building = house.load(project.PLAN).building
+        layout = house.layout(building)
+        entities = building.entities.values()
+    if not isinstance(index, dict) or index.get('bytes') != size or index.get('layout') != layout:
+        raise ValueError('A cena atual não corresponde à casa.vig. Execute ./engine/run project build.')
 
-    lines, centers = [], {}
-    for entity in building.entities.values():
+    lines, centers, supports = [], {}, {}
+    for entity in entities:
         if opening := entity.components.get('opening'):
             _box_lines(opening, (1., .88, .31), lines)
         if entity.kind not in STRUCTURAL:
@@ -111,10 +122,11 @@ def structure_overlay():
         extents = [_box_lines(box, color, lines) for box in entity.boxes]
         centers[entity.id] = tuple((min(a for a, _ in axis) + max(b for _, b in axis)) / 2
                                    for axis in zip(*extents))
+        supports[entity.id] = entity.components.get('supports', ())
     # A fundação é um nó lógico da planta, sem coordenadas para desenhar uma aresta.
     link = (1., .29, .74)
     for name, center in centers.items():
-        for support in building.entities[name].components.get('supports', ()):
+        for support in supports[name]:
             if support in centers and center != centers[support]:
                 lines.extend((center + link, centers[support] + link))
     if not lines:
@@ -170,7 +182,7 @@ def _capture(args):
     camera, pose = camera_label(args.camera, args.eye, args.look)
     dev_dir = _dev()
     path = _output(args.output or dev_dir / f'{args.mode}.png')
-    binary = BUILD / 'vigilia-engine'
+    binary = BUILD / ENGINE_EXE
     if not binary.is_file():
         raise RuntimeError('Executável Vulkan ausente. Execute ./engine/run build.')
     pack.ensure()
