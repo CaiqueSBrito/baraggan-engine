@@ -287,6 +287,7 @@ const View& Live::display(const View& player) {
     detached.forward = observer->forward;
     detached.zoom = 1;
     detached.focus.aperture = 0;
+    detached.clearing = {}; // A folhagem só se abre entre o jogador e a câmera dele.
     return detached;
 }
 
