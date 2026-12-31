@@ -32,6 +32,7 @@ constexpr const char* outcomes[]{"open","success","partial","failure"};
 constexpr const char* sections[]{"residents","inventory","contract","evidence","player","dialogue","doors","npcs","creatures",
                                  "hint","message","clock","power","interface","vehicle"};
 constexpr float arrival = .071f;     // raio de chegada a cada ponto da rota
+constexpr float level = .5f;         // desnível até o ponto em que os pés ainda estão no andar dele
 constexpr float advance = .01f;      // menos que isto não conta como avanço
 constexpr unsigned stalled = 60;     // quadros sem avanço até declarar bloqueio
 
@@ -764,7 +765,9 @@ bool CaseControl::settle(json& result) {
             const auto at = std::format("[{:.2f}, {:.2f}]",global.x,global.z);
             if (norm2(feet-last) > advance*advance) { last = feet; moved = ticks; }
             // Uma rota parcial para perto do destino, talvez no andar errado: dali procura o resto.
-            const bool ended = norm2(xz(route->points.back().p)-xz(feet)) <= arrival*arrival;
+            // Embaixo ou em cima do destino ainda não é chegar.
+            const vec3 end = route->points.back().p;
+            const bool ended = norm2(xz(end)-xz(feet)) <= arrival*arrival && std::abs(end.y-feet.y) <= level;
             if (ended && !route->partial) done();
             else if (ticks-moved >= stalled && port.covered()) fail("walk","to","há um painel aberto","Escolha uma opção ou feche o painel com live act key");
             else if (ticks-moved >= stalled) fail("walk","to","bloqueado em "+at,"Abra a porta ou contorne o obstáculo");
