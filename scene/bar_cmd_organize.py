@@ -27,6 +27,7 @@ COMMANDS = {
                   f'desligar colisão: --layer {"|".join(bar_cmd_space.HIDEABLE)}. terrain é o chão desenhado (as camadas de '
                   'relevo se ligam com layer enable); gameplay tira o corpo dos NPCs; luzes não têm malha',
     'layer show': 'Voltar a desenhar e selecionar uma camada oculta: --layer NOME',
+    'layer add': 'Criar uma camada de acabamento habilitada: --layer ID',
     'layer enable': 'Ligar ou desligar uma camada de terreno, com efeito no relevo: --layer ID; '
                     '--enabled true|false (padrão true)',
     'constraint set': 'Criar ou ajustar uma restrição de área: --name NOME; --region NOME ou --rect X0,Z0,X1,Z1 (m, '
@@ -49,6 +50,7 @@ _OPTIONS = {
     'layer hide': {'layer'},
     'layer show': {'layer'},
     'layer enable': {'layer', 'enabled'},
+    'layer add': {'layer'},
     'constraint set': {'name', 'region', 'rect', 'relative', 'slope_max', 'clearance', 'forbidden'},
     'constraint remove': {'name'},
     'prefab create': {'name', 'ids'},
@@ -219,6 +221,11 @@ def _layer_show(doc, p):
 def _layer_enable(doc, p):
     layer, enabled = _text(p, 'layer'), p.get('enabled', True)
     return dict(steps=[dict(world=dict(op='layer-set', layer=layer, enabled=enabled))], layer=layer, enabled=enabled)
+
+
+def _layer_add(doc, p):
+    layer = _text(p, 'layer')
+    return dict(layer=layer, steps=[dict(world=dict(op='finish-add', layer=layer))])
 
 
 # Restrições
@@ -575,6 +582,7 @@ _HANDLERS = {
     'layer hide': _layer_hide,
     'layer show': _layer_show,
     'layer enable': _layer_enable,
+    'layer add': _layer_add,
     'constraint set': _constraint_set,
     'constraint remove': _constraint_remove,
     'prefab create': _prefab_create,

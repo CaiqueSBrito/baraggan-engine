@@ -32,6 +32,8 @@ COMMANDS = {
                     'pintura e máscaras de fora; spawn, infraestrutura e objetos de fora continuam impedindo. Com o mesmo '
                     'espaçamento e região e a origem movida em múltiplos de região × espaçamento, só as regiões novas '
                     'e as de borda são refeitas',
+    'world spawn': 'Mudar o ponto inicial: --at X,Z (m); opcional --relative REGIÃO|ID|X,Z',
+    'world enable': 'Ligar ou desligar o terreno: --enabled true|false (obrigatório)',
     'world open': 'Resumir o mundo principal do projeto ou a cena indicada por --district ARQUIVO; não troca o mundo',
     'world info': 'Detalhar grade, camadas, contagens, custos estimados, atlas e alertas do mundo',
     'world summary': 'Resumir o mundo: contagens, custos estimados e alertas',
@@ -43,6 +45,8 @@ _GRID_OPTIONS = {'size', 'origin', 'spacing', 'grid_region'}
 _OPTIONS = {
     'world create': _GRID_OPTIONS | {'material', 'spawn', 'height', 'id'},
     'world resize': _GRID_OPTIONS | {'confirm_loss'},
+    'world spawn': {'at', 'relative'},
+    'world enable': {'enabled'},
     'region create': {'name', 'rect', 'at', 'size', 'relative'},
     'region remove': {'name'},
 }
@@ -242,12 +246,19 @@ def _world(doc):
     return doc.world
 
 
-def _create(doc, p):
-    _district(doc)
+def creation_grid(p):
+    """Normaliza a grade inicial sem criar nem validar um mundo."""
     width, depth = size(p)
     x, z = _numbers(p.get('origin', [-width / 2, -depth / 2]), 2, 'origin', 'X,Z')
-    grid = dict(origin=[x, z], size=[width, depth], spacing=p.get('spacing', SPACING),
+    return dict(origin=[x, z], size=[width, depth], spacing=p.get('spacing', SPACING),
                 region=p.get('grid_region', GRID_REGION))
+
+
+def _create(doc, p):
+    _district(doc)
+    grid = creation_grid(p)
+    x, z = grid['origin']
+    width, depth = grid['size']
     spawn = _numbers(p.get('spawn', [x + width / 2, z + depth / 2]), 2, 'spawn', 'X,Z')
     layers = [dict(id=ident, stage=stage, enabled=True, delta={})
               for ident, stage in (('escultura', 'sculpt'), ('acabamento', 'finish'))]
@@ -283,6 +294,20 @@ def _resize(doc, p):
     if confirm:
         operation['confirm_loss'] = True
     return dict(steps=[dict(world=operation)])
+
+
+def _spawn(doc, p):
+    _world(doc)
+    spawn = point(doc, p)
+    return dict(spawn=spawn, steps=[dict(world=dict(op='spawn', xz=spawn))])
+
+
+def _enable(doc, p):
+    _world(doc)
+    if 'enabled' not in p:
+        raise ValueError('informe --enabled true ou false')
+    enabled = p['enabled']
+    return dict(enabled=enabled, steps=[dict(world=dict(op='enable', enabled=enabled))])
 
 
 def _open(doc, p):
@@ -393,6 +418,8 @@ def _region_patch(name, value):
 _HANDLERS = {
     'world create': _create,
     'world resize': _resize,
+    'world spawn': _spawn,
+    'world enable': _enable,
     'world open': _open,
     'world info': _info,
     'world summary': _summary,

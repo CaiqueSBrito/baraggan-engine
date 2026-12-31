@@ -567,7 +567,11 @@ def _obstacles(scene, height):
     models = [(shape.polys[0], shape.span) for shape in scene.shapes if shape.solid and shape.row['kind'] == 'asset']
     for ident, item in scene.generated.items():
         if item['solid']:
-            if ident in scene.models:
+            if 'trunk' in item:
+                x, y, z = item['position']
+                r = item['trunk']*item['scale']
+                models.append((polygons.rect(x-r, z-r, x+r, z+r), (y, y+terrain_ops.BODY_HEIGHT)))
+            elif ident in scene.models:
                 models.append(scene.models[ident])
             else:
                 x, y, z = item['position']

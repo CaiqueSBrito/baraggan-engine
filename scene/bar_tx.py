@@ -60,11 +60,15 @@ def _diff(doc, candidate):
     return changes
 
 
+def commit_candidate(doc, *, base, state, changes, author=None):
+    return doc.publish('apply', author=author, batch=dict(base=base, state=state, changes=changes))
+
+
 def _finish(doc, p, token, state, result, changes):
     """Devolve a prévia ou publica o estado final com a revisão que passou a valer."""
     if p.get('preview'):
         return result
-    report = doc.publish('apply', author=p.get('agent'), batch=dict(base=token, state=state, changes=changes))
+    report = commit_candidate(doc, base=token, state=state, changes=changes, author=p.get('agent'))
     return result | dict(revision=result['after'], published=report)
 
 

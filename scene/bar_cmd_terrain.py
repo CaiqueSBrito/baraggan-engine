@@ -7,7 +7,9 @@ import bar_cmd_space
 import terrain
 import terrain_brush
 import terrain_heightmap
+import terrain_grid
 import terrain_ops
+from structure import Invalid
 
 LAYER = 'escultura'  # Camada sculpt que `world create` prepara.
 STRENGTH, SOFTNESS, ITERATIONS = 1, .5, 8
@@ -24,6 +26,18 @@ COMMANDS = {
     'terrain flatten': 'Nivelar o terreno: --height m (padrão: altura do terreno no primeiro ponto do traçado); '
                        f'{_BRUSH}',
     'terrain valley': f'Abrir um vale ao longo do traçado: --amount m de profundidade, a partir de 0; {_BRUSH}',
+    'terrain smooth': f'Suavizar localmente o relevo: {_BRUSH}',
+    'terrain ramp': 'Rampa local: --path com exatamente dois pontos distintos; --heights Y0,Y1 ou [Y0,Y1] em metros; '
+                    f'{_BRUSH}',
+    'terrain noise-brush': 'Ruído local, sem trocar a base: --seed inteiro de 0 a 4294967295; '
+                           '--frequency ciclos por metro, maior que zero; --amplitude m, a partir de 0; '
+                           f'{_BRUSH}',
+    'terrain sample': 'Consultar relevo e material autorados: --at X,Z (m); --relative REGIÃO|ID|X,Z opcional. '
+                      'Não altera a cena nem entra em receita',
+    'terrain estimate': 'Estimar somente a grade antes de criar o mundo, sem criação, material ou spawn: '
+                        f'--size LxP (m); opcionais: {bar_cmd_space._GRID}; '
+                        f'padrões: centrado em 0,0, espaçamento {bar_cmd_space.SPACING}, '
+                        f'região {bar_cmd_space.GRID_REGION}',
     'terrain erosion': 'Erosão térmica, que escorre o excesso de desnível sem perder volume: --talus m, desnível '
                        'estável entre amostras vizinhas, maior que zero; --iterations inteiro de 1 a '
                        f'{terrain_brush.MAX_ITERATIONS} (padrão {ITERATIONS}); {_BRUSH}',
@@ -39,6 +53,11 @@ _OPTIONS = {
     'terrain raise': _BRUSH_OPTIONS | {'amount'},
     'terrain flatten': _BRUSH_OPTIONS | {'height'},
     'terrain valley': _BRUSH_OPTIONS | {'amount'},
+    'terrain smooth': _BRUSH_OPTIONS,
+    'terrain ramp': _BRUSH_OPTIONS | {'heights'},
+    'terrain noise-brush': _BRUSH_OPTIONS | {'seed', 'frequency', 'amplitude'},
+    'terrain sample': {'at', 'relative'},
+    'terrain estimate': bar_cmd_space._GRID_OPTIONS,
     'terrain erosion': _BRUSH_OPTIONS | {'talus', 'iterations'},
     'terrain import': {'input', 'spec', 'confirm_loss'},
     'terrain export': {'output', 'spec', 'confirm_loss'},
@@ -51,7 +70,21 @@ def execute(doc, name, p):
     extra = sorted(p.keys() - _OPTIONS[name] - bar_cmd_space._SHARED)
     if extra:
         raise ValueError(f'{name}: opções desconhecidas: {", ".join("--" + item.replace("_", "-") for item in extra)}')
+    if name == 'terrain estimate':
+        bar_cmd_space._district(doc)
+        grid = bar_cmd_space.creation_grid(p)
+        return dict(grid=grid, estimate=terrain_grid.estimate(grid), scope='terrain_grid')
     world = bar_cmd_space._world(doc)
+    if name == 'terrain sample':
+        x, z = bar_cmd_space.point(doc, p)
+        surface = terrain_ops.sample(world, x, z)
+        if surface is None:
+            raise Invalid('terrain', 'at', 'ponto fora da grade', 'Informe um ponto dentro da grade')
+        nx, ny, nz = surface.normal
+        weights = surface.weights if isinstance(surface, terrain_ops.PaintedSurface) else {surface.material: 1.0}
+        return dict(position=[x, surface.height, z], height=surface.height, slope=surface.slope,
+                    normal=surface.normal, gradient=[-nx / ny, -nz / ny],
+                    material=surface.material, weights=weights)
     if name == 'terrain export':
         return _export(world, p)
     return dict(steps=[dict(world=_HANDLERS[name](world, doc, p))])
@@ -140,6 +173,19 @@ def _valley(world, doc, p):
     return _stroke(doc, p, 'lower', amount=_need(p, 'amount'))
 
 
+def _smooth(world, doc, p):
+    return _stroke(doc, p, 'smooth')
+
+
+def _ramp(world, doc, p):
+    heights = bar_cmd_space._numbers(_need(p, 'heights'), 2, 'heights', 'Y0,Y1')
+    return _stroke(doc, p, 'ramp', heights=heights)
+
+
+def _noise_brush(world, doc, p):
+    return _stroke(doc, p, 'noise', **{field: _need(p, field) for field in ('seed', 'frequency', 'amplitude')})
+
+
 def _erosion(world, doc, p):
     return _stroke(doc, p, 'erosion', talus=_need(p, 'talus'), iterations=p.get('iterations', ITERATIONS))
 
@@ -149,6 +195,9 @@ _HANDLERS = {
     'terrain raise': _raise,
     'terrain flatten': _flatten,
     'terrain valley': _valley,
+    'terrain smooth': _smooth,
+    'terrain ramp': _ramp,
+    'terrain noise-brush': _noise_brush,
     'terrain erosion': _erosion,
     'terrain import': _import,
 }

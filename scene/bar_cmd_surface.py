@@ -55,7 +55,8 @@ COMMANDS = {
                     f'(livre); não altera o relevo nem a pintura já feitos; {_BRUSH}; {_LAYER}',
     'surface biome': 'Trocar a superfície inteira do mundo (paleta, base, regras e água): --surface JSON ou ARQUIVO com '
                      'palette (1 a 64; até 6 por região do terreno), base, rules e water. Sem --surface, usa superficies/bioma.json do projeto. '
-                     'Recusa se a pintura existente usar material fora da nova paleta',
+                     'Cada material pode ter rolling_dry e rolling_wet juntos, ambos de 0 a 1: resistência de rodagem '
+                     'no seco e no molhado, independente de dry/wet (atrito). Recusa pintura fora da nova paleta',
     'environment set': f'Ajustar a atmosfera do bairro; só muda os campos informados e null volta ao padrão: '
                        f'{_describe(studio._EXTERIOR_FIELDS)}. sky, sun e wetness multiplicam, sky e sun independentes; as cores '
                        'mudam só o matiz. hour e precipitation valem como em environment time e weather',

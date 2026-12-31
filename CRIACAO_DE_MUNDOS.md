@@ -144,9 +144,9 @@ O resumo padrão identifica o alvo, a revisão, as contagens, os avisos e os con
 
 | Domínio | O que o autor controla |
 |---|---|
-| `world` | Criar, abrir, dimensionar e resumir o mundo. |
-| `occurrence` | Consultar os contratos do mundo por casa ou região e editar os marcadores pelo mesmo fluxo da aba Ocorrências. |
-| `terrain` | Gerar relevo por semente, elevar, nivelar, abrir vales, simular erosão e importar ou exportar mapas de altura com um arquivo de especificação. |
+| `world` | Criar, abrir, dimensionar e resumir o mundo; ajustar o ponto inicial e ligar ou desligar o terreno. |
+| `occurrence` | Consultar contratos e editar marcadores e a vaga pelo mesmo fluxo da aba Ocorrências. |
+| `terrain` | Gerar, esculpir e consultar relevo, estimar a grade e importar ou exportar mapas de altura. `layer add` acrescenta acabamento. |
 | `surface` | Pintar materiais, aplicar máscaras e definir biomas. |
 | `pcg` | Consultar e editar grafos, sementes, regras e dependências; regenerar ou converter para edição manual. |
 | `district` | Organizar bairros, quadras e lotes; a quadra só é criada quando o espaçamento permite que os portões deem para uma rua. |
@@ -163,6 +163,248 @@ O resumo padrão identifica o alvo, a revisão, as contagens, os avisos e os con
 `world resize` recusa cortes que descartariam amostras editadas, a menos que você informe `--confirm-loss true`. A saída do ponto inicial ou de infraestrutura dos limites continua sujeita a validação. Ao traçar água, o CLI recusa áreas proibidas e declives incompatíveis e avisa ao cruzar uma via.
 
 Em projetos com `mundo`, `./bar world open` abre a consulta ao mapa principal. Use `./bar region list` e `./bar occurrence list --region NOME` para ver chegadas e áreas. `./bar occurrence show --id ID --json` fornece o manifesto e o token. Para atualizar, use `./bar occurrence save --manifest ARQUIVO --token TOKEN --preview --json`; para criar, omita o token. Passe o objeto `proposal` da resposta a `./bar occurrence save --proposal ARQUIVO`. Se o mapa ou o contrato mudou desde a prévia, consulte de novo. A gravação de um contrato é individual, fora dos lotes de edição do terreno.
+
+### Relevo, terreno ativo e vaga da ocorrência
+
+Descubra opções com `./bar --help`, `./bar catalog --json` ou
+`./engine/run bar catalog --json`. Ambas as entradas aceitam `--project PASTA`
+e `--json`:
+
+```sh
+./bar terrain smooth --at 10,10 --radius 4 --project PASTA --json
+./engine/run --project PASTA bar terrain ramp --path '[[10,10],[20,10]]' --heights 0,3 --radius 3 --json
+./bar terrain noise-brush --at 10,10 --radius 4 --seed 7 --frequency 0.1 --amplitude 1 --project PASTA --json
+./engine/run bar terrain sample --at 2,3 --relative 10,10 --project PASTA --json
+./bar terrain estimate --size 64x64 --origin '-32,-32' --spacing 2 --grid-region 8 --project PASTA --json
+./bar world spawn --at 2,3 --relative 10,10 --project PASTA --json
+./engine/run --project PASTA bar world enable --enabled false --json
+./bar world enable --enabled true --project PASTA --json
+./engine/run bar layer add --layer detalhe --project PASTA --json
+```
+
+O suavizar padrão aceita `--at` ou `--path` e raio; a rampa exige duas
+pontas, alturas em metros e raio. O pincel de ruído usa semente, frequência e
+amplitude sem substituir a base. A amostra informa cota, declive em graus,
+material e pesos. A estimativa retorna bytes estimados da grade, não uma medição,
+e não cria mundo; origem, espaçamento e região da grade são opcionais.
+
+O ponto inicial precisa de apoio e declive de até 45 graus. `world spawn`,
+`world enable` e `layer add` usam as mesmas validações do editor e aceitam
+prévia, receita e histórico: `./bar run receita.json --preview --json`,
+seguido de `./bar run receita.json`, `./bar undo` e `./bar redo`. A receita
+inteira é validada antes da gravação; uma recusa não aplica passos anteriores.
+
+Para a vaga da ocorrência, `./bar occurrence parking --id ID --at X,Y,Z
+--degrees G --preview --json` retorna uma `proposal`; opcionalmente passe
+`--token TOKEN`. Grave o objeto retornado em arquivo e confirme com
+`./engine/run bar occurrence parking --proposal ARQUIVO --json`. Para reverter,
+grave o objeto `reverse` da resposta de gravação e reaplique pelo mesmo
+`--proposal`. Posições usam metros e o ângulo usa graus de +X para +Z. A
+proposta protege a revisão do mundo e o token; como o Desk do editor grava
+um manifesto separado, essa operação não entra no histórico da cena nem em receitas.
+
+### Cache e abertura
+
+`./bar cache status --json` lista os escopos gerenciados `bake`, `model-stages` e
+`cast-stages`, suas entradas e bytes; `./engine/run --project PASTA bar cache status --scope bake`
+consulta outro projeto. Também é possível usar `./bar cache status --project PASTA`.
+Use o ID devolvido pelo status, não um caminho: `./bar cache explain --scope bake --id ID`
+examina a entrada; `--expect-key SHA256` compara o fingerprint esperado. A validade da
+estrutura e a correspondência do fingerprint são verificações distintas. `last_build`
+registra a causa observada pelo bake quando produziu a entrada atual; não é o
+`state` nem o `reason` da consulta presente.
+
+`./bar cache clean --scope bake --id ID --preview --json` apresenta a seleção e o
+token de confirmação; repita com `--confirm TOKEN` para excluir exatamente aquela
+entrada. Sem confirmação a operação é uma prévia. Entradas legadas, externas, com
+links simbólicos ou em uso não são apagadas quando não podem ser identificadas e
+removidas com segurança. A limpeza POSIX bloqueia plataformas sem abertura segura.
+O produtor global e o banco de materiais, publicação e
+despensa, fontes, saves e temporários ficam fora dessa seleção.
+
+`./bar bench startup --json` mede a abertura usando a fixture padrão; com
+`--project PASTA`, usa um mundo existente clonado sem `.umbra`. A versão 1 informa
+`startup`, `scenario` e `samples.cold/warm`, com tempos em milissegundos, tamanhos
+em bytes e modo `cpu_headless`. O editor só libera a primeira vista com a grade
+integral, mesmo sem cache. `first_usable_ms` e `full_scene_ms` marcam essa mesma
+resposta em CPU desde o início da amostra, não o primeiro quadro renderizado.
+`verify_ms` e `support_ms` medem etapas separadas dentro desse intervalo, enquanto
+`after_first_ms` mede o tempo entre os dois marcos. A amostra fria começa em um
+sandbox sem artefatos, sem esvaziar caches existentes nem o do sistema operacional;
+a quente usa o mesmo sandbox. Não mede FPS nem executa build implicitamente.
+
+### Operações regionais e medições
+
+Consulte `./bar --help`, `./bar catalog --json` ou
+`./engine/run bar catalog --json` para descobrir as operações. Para outro projeto,
+passe `--project PASTA` em qualquer uma das entradas:
+
+```sh
+./bar region dependencies --chunk '[0,0,1]' --project PASTA --json
+./engine/run --project PASTA bar region inspect --chunk '[0,0,1]' --json
+./bar region rebuild --region '[0,0]' --project PASTA --json
+./engine/run bar region rebuild --region '[0,0]' --project PASTA --json
+```
+
+`--chunk` usa a chave `[X,Z,DOMAIN]` no mundo: domínio 0 é cenário, 1 terreno,
+2 bloco e 3 casa; a chave de uma casa pode ser sintética. Em `--region`, `[RX,RZ]`
+é relativo à origem da grade. A inspeção distingue o estado publicado em disco
+do estado live e informa o estado por nível; sem conexão, o estado live está
+indisponível, não é uma confirmação de ausência.
+
+O rebuild preserva a base regional e pode alcançar dependências transitivas,
+como halo, casa, planta e atlas. Quando precisa ser global, informa a causa;
+uma fonte distante não é marcada como consumida por uma reconstrução local.
+As recusas são estruturadas em JSON quando solicitado.
+
+```sh
+./bar bench streaming --from '[-48,2,-48]' --to '[48,2,48]' --steps 9 --interval-ms 250 --json
+./engine/run bar bench streaming --project PASTA --json
+./bar bench world --project PASTA --json
+./engine/run bar bench world --json
+```
+
+Os benchmarks usam uma fixture de 128 m ou uma cópia isolada das fontes de
+`--project`, sem reutilizar a publicação ou o cache do projeto. Streaming aceita
+ambos `--from` e `--to`, ou nenhum; posições são `[X,Y,Z]` em metros, dentro
+da grade XZ, com extremos distintos. `--steps` vai de 2 a 256 (padrão 9) e
+`--interval-ms` de 1 a 10000 (padrão 250). A rota padrão segue a diagonal entre
+os centros das regiões dos cantos; sua altura é a base plana mais 2 m, ou 2 m
+absolutos para outras bases. Os pontos e `t_ms` são amostras de trajetória,
+não quadros.
+
+`bench world` lê famílias de terreno; a quantidade lida pode ser diferente
+de `scenario.regions`, que conta as regiões da grade. As métricas usam
+milissegundos e bytes e incluem tempos de indexação e leitura, além de
+contagens e tamanhos por amostra. A classificação e a leitura de novas
+admissões são síncronas em CPU, sem frustum nem simulação de residência ou
+evicção. Não medem FPS, Vulkan ou GPU; bytes de arquivo não medem acesso
+físico ao disco ou o page cache.
+
+### Direção, animação e comparação
+
+As duas entradas preservam também os comandos `live` legados. Consulte a ajuda
+e escolha o projeto em qualquer uma delas:
+
+```sh
+./bar live drive --help
+./engine/run bar bench animation --help
+./bar live drive --seconds 1 --throttle .45 --brake .15 --steer .35 --handbrake --project PASTA --json
+./engine/run bar live animation --npc ID --project PASTA --json
+./bar bench driving --project PASTA --json > direcao.json
+./engine/run bar bench animation --population 4 --frames 8 --warmup 4 --project PASTA --json > animacao.json
+./bar bench compare --baseline direcao.json --candidate direcao-nova.json --threshold-pct 10 --json
+./engine/run bar bench compare --baseline animacao.json --candidate animacao-nova.json --project PASTA --json
+```
+
+`live drive` exige o banco do motorista, sem painel ou piloto ativo. A duração
+é maior que zero e até 30 segundos; acelerador e freio vão de 0 a 1 e esterço
+de -1 a 1. Os controles omitidos são neutros. O comando avança por tempo fixo
+e libera os controles ao terminar ou desconectar: liberar não significa parar
+ou estacionar o veículo.
+
+`live animation --npc ID` consulta uma foto do controlador, parâmetros, estado,
+transições, camadas, contatos, IK, eventos e pose sem avançar nem consumir
+eventos. A pose pode ainda não ter sido avaliada.
+
+`bench driving` valida o perfil do veículo do projeto e percorre três rotas
+secas ou molhada, com quadros de 60 Hz e física Jolt a 120 Hz. Informa tempo
+síncrono de CPU e dados de percurso; não simula combustível ou falhas nem mede
+FPS. `bench animation` exige o pacote de elenco previamente preparado e mede
+3 × 2 × 2 combinações. `--population` vai de 2 a 64; `--frames` e `--warmup`
+contam quadros. Os resultados incluem `cpu_ms`, percentis e RSS: é uma sonda de
+CPU, sem GPU ou FPS.
+
+`bench compare` recebe arquivos completos de startup, world, streaming, driving
+ou animation do mesmo cenário. O limiar `--threshold-pct` padrão é 10%; só
+métricas de orçamento com direção produzem regressão. Base zero não produz
+Infinity. O código de saída é 0 sem regressão, 1 para erros ou amostras
+incompatíveis e 2 para regressão.
+
+### Autoria de veículos, animações e blueprints
+
+As duas entradas, `./bar` e `./engine/run bar`, oferecem os mesmos nomes.
+Descubra os comandos com `./bar catalog --json`, a ajuda geral com
+`./engine/run bar --help`, a de um grupo com `./bar vehicle --help`, a de uma
+folha com `./bar animation set --help` e a de um subgrupo com
+`./bar blueprint library --help`. Passe `--project PASTA` após `./bar`, antes
+de `bar` em `./engine/run --project PASTA bar`, ou depois de `bar`; também
+se aceita `--project=PASTA`. Com `--json`, estas operações retornam um único
+JSON no stdout, inclusive recusas (exit 1). Os comandos antigos
+`./engine/run vehicle`, `./engine/run animation` e `./engine/run blueprint`
+continuam disponíveis; sua apresentação e seus erros legados podem diferir.
+
+Essas áreas são operações individuais, fora de receitas e lotes BAR, sem
+paginação BAR. Resultados que são mapas ou listas podem vir no envelope
+`data`; leia o formato de cada resposta. A proposta de blueprint retornada
+pela prévia fica no topo do JSON, não dentro desse envelope.
+
+**Veículo.** Consulte a ficha; extraia o objeto `definition` para
+`ficha.json`, edite-o e use a `revision` retornada como `REV`:
+
+```sh
+./bar vehicle show --json
+./bar vehicle preview --revision REV --definition ficha.json --json
+./engine/run bar vehicle apply --revision REV --definition ficha.json --json
+./bar vehicle undo --revision NOVA_REV --json
+```
+
+Use a revisão devolvida pela gravação para desfazer. `vehicle inspect
+--revision REV --file modelo.glb` inspeciona um modelo articulado; preview e
+apply também aceitam `--file`. Sem ficha declarada, show retorna
+`definition: null`.
+
+**Animação e controladores.** Inspecione e importe fontes; os IDs são os
+retornados pela biblioteca. O recorte usa segundos e os marcadores repetidos
+substituem a lista anterior:
+
+```sh
+./bar animation inspect fonte.glb --json
+./engine/run bar animation import fonte.glb --clip Caminhar --json
+./bar animation set CLIPE --trim 0.2 1.5 --marker passo=0.4 --marker fim=1.1 --json
+./bar animation profile-list --json
+./bar animation profile-save --name Perfil --source FONTE --body CORPO --json
+./engine/run bar animation retarget CLIPE --profile PERFIL --json
+./bar animation retarget CLIPE --character PERSONAGEM --expect-file MODELO_DO_CARTAO.glb --json
+./bar animation controller-list --json
+./bar animation controller-check CONTROLADOR grafo.json --revision REV --json
+./bar animation controller-apply CONTROLADOR grafo.json --revision REV --json
+./bar animation controller-preview CONTROLADOR passos.json --json
+./bar animation controller-bind --model MODELO --controller CONTROLADOR --profile PERFIL --revision NOVA_REV --json
+./bar animation controller-prepare --json
+./bar animation controller-verify --json
+```
+
+Os modos de retarget com `--profile` e `--character` são alternativas.
+`--expect-file` vincula o personagem ao caminho exato do arquivo no cartão.
+
+`controller-check`, `controller-apply` e o ensaio dependem do validador
+nativo já compilado. `controller-bind`, `controller-prepare` e
+`controller-verify` também passam pelo validador nativo ao avaliar o pacote
+ou grafo; o BAR não compila o validador automaticamente. `controller-prepare`
+prepara o pacote em `.umbra/` do projeto. Consulte novamente a revisão após
+gravar antes de usá-la em outra alteração.
+
+**Blueprints.** Consulte os prontos e compare uma cópia da cena; gere uma
+prévia e passe o JSON integral retornado, com revisão e dados, à aplicação:
+
+```sh
+./bar blueprint library list --json
+./engine/run bar blueprint library show PRONTO --json
+./bar blueprint library diff GRAFO --json
+./bar blueprint preview --library PRONTO --to ENTIDADE --json > proposta.json
+./engine/run bar blueprint apply --proposal proposta.json --json
+./bar blueprint query --compact > blueprint.txt
+# Edite blueprint.txt antes de gerar a prévia.
+./bar blueprint preview --text blueprint.txt --json > texto-proposta.json
+./bar blueprint undo --json
+./engine/run bar blueprint redo --json
+```
+
+`query --compact` emite texto editável, não JSON: não combine com `--json`.
+Texto idêntico é recusado por não alterar a autoria.
+Na prévia de um pronto, `--ref NOME=ID` e `--set NOME=VALOR` são repetíveis;
+para conjuntos `@nome`, use `--house CASA` em vez de `--to ENTIDADE`.
 
 ### Planejar e modificar
 

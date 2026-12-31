@@ -13,11 +13,14 @@ COMMANDS = {
     'occurrence show': 'Consultar o manifesto completo de --id ID e o token para edição',
     'occurrence save': 'Criar com --manifest JSON ou atualizar com --manifest JSON --token TOKEN. '
                        'Para simular, use --preview; confirme com occurrence save --proposal ARQUIVO',
+    'occurrence parking': 'Prévia com --id ID --at X,Y,Z --degrees G --preview [--token TOKEN] '
+                          '(m, graus de +X para +Z); confirme ou reverta com --proposal ARQUIVO',
 }
 _OPTIONS = {
     'occurrence list': {'house', 'region', 'rect'},
     'occurrence show': {'id'},
     'occurrence save': {'manifest', 'token', 'proposal', 'preview'},
+    'occurrence parking': {'id', 'at', 'degrees', 'token', 'preview', 'proposal'},
 }
 
 
@@ -33,7 +36,76 @@ def execute(doc, name, p):
     desk = Desk(project.BUILD)
     if name == 'occurrence list':
         return _markers(doc, desk, p)
+    if name == 'occurrence parking':
+        return _parking(doc, desk, p)
     return _save(doc, desk, p)
+
+
+def _parking(doc, desk, p):
+    preview = p.get('preview', False)
+    revision = studio.revision(doc)
+
+    def stale():
+        return Invalid('occurrence', 'revision', 'mundo ou manifesto modificado desde a prévia',
+                       'Gere outra prévia.', code='stale_revision')
+
+    if 'proposal' in p:
+        if p.keys() - {'proposal', 'revision', 'agent'}:
+            raise ValueError('use --proposal sozinho para confirmar a prévia')
+        proposal = p['proposal']
+        if not isinstance(proposal, dict) or proposal.keys() != {'source', 'revision', 'id', 'token', 'placement'}:
+            raise ValueError('informe a prévia de occurrence parking')
+        if proposal['source'] != str(doc.path) or proposal['revision'] != revision:
+            raise stale()
+    else:
+        if preview is not True:
+            raise ValueError('use --preview para consultar a vaga antes de confirmar')
+        identifier = space._text(p.get('id'), 'id')
+        manifest = occurrence.load(identifier)
+        current = token(manifest)
+        if 'token' in p and p['token'] != current:
+            raise stale()
+        if 'degrees' not in p:
+            raise ValueError('informe --degrees')
+        proposal = dict(source=str(doc.path), revision=revision, id=identifier, token=current,
+                        placement={'estacionamento': dict(
+                            posicao=list(space._numbers(p.get('at'), 3, 'at', 'X,Y,Z')),
+                            graus=p['degrees'])})
+
+    identifier = occurrence._check_id(proposal['id'])
+    if not isinstance(proposal['token'], str) or not proposal['token']:
+        raise ValueError('informe token não vazio na proposta')
+    if not occurrence._manifest_path(identifier).is_file():
+        raise stale()
+    manifest = occurrence.load(identifier)
+    if token(manifest) != proposal['token']:
+        raise stale()
+    opening = manifest['abertura']
+    if 'estacionamento' in opening:
+        previous = {'estacionamento': deepcopy(opening['estacionamento'])}
+    elif opening['cabine']:
+        previous = {key: deepcopy(opening[key]) for key in ('olho', 'degrau')}
+    else:
+        previous = {}
+    placement = proposal['placement']
+    if not isinstance(placement, dict) or not (
+            set(placement) == {'estacionamento'}
+            or (opening['cabine'] and set(placement) == {'olho', 'degrau'})
+            or (not opening['cabine'] and not placement)):
+        raise ValueError('placement inválido para occurrence parking')
+    draft = deepcopy(manifest)
+    draft['abertura'].pop('estacionamento', None)
+    draft['abertura'].update(deepcopy(placement))
+    valid, scene = desk._accept(draft, proposal['token'], preview=preview,
+                                expected_scene=(doc.path, proposal['revision']))
+    result = dict(saved=not preview, manifest=valid, parking=valid['abertura'].get('estacionamento'),
+                  token=token(valid), revision=studio.revision(scene.doc), notices=_notices(valid, scene.doc))
+    if preview:
+        result['proposal'] = proposal
+    else:
+        result['reverse'] = dict(source=str(doc.path), revision=result['revision'], id=identifier,
+                                 token=result['token'], placement=previous)
+    return result
 
 
 def _markers(doc, desk, p):

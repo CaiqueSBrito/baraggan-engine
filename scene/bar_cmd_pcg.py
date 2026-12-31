@@ -50,7 +50,7 @@ def _defaults(name):
 _AREA = '--region NOME ou --rect X0,Z0,X1,Z1 (m, --relative REGIÃO|ID|X,Z desloca), recortados à grade; sem eles, a grade'
 _COMMON = (
     '--id GRAFO (ASCII sem espaços; repetir o ID refaz o grafo); --models A.glb,B.glb ou lista JSON de caminhos e de '
-    '{"resource", "weight" > 0, "radius" m, "impostor" m}; opcionais: --seed 0 a 4294967295 (padrão 0); '
+    '{"resource", "weight" > 0, "radius" m, "impostor" m, "trunk" m que barra a passagem}; opcionais: --seed 0 a 4294967295 (padrão 0); '
     '--radius m reservado por modelo sem raio próprio (padrão: metade da maior largura do GLB); --spacing m mínimo; '
     f'--scale MIN,MAX ({editing.MIN_SCALE:g} a {editing.MAX_SCALE:g}); --yaw MIN,MAX (graus); --slope-max 0 a '
     f'{space.SLOPE_MAX} (graus); --clearance m até obstáculos; --align true inclina com o solo; --solid true; '

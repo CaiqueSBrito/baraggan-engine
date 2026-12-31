@@ -6,6 +6,7 @@ porque `--project` precisa definir UMBRA_PROJECT antes de `project` ser lido.
 import importlib
 import json
 import re
+import subprocess
 import sys
 from argparse import Namespace
 from pathlib import Path
@@ -13,7 +14,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BOOL_FLAGS = {'json', 'verbose', 'preview'}
 # Valores que são texto literal, nunca JSON (IDs numéricos, caminhos e revisões).
-RAW_FLAGS = {'project', 'plan', 'district', 'batch', 'capture', 'agent', 'revision', 'token', 'output'}
+RAW_FLAGS = {'project', 'plan', 'district', 'batch', 'capture', 'agent', 'revision', 'token', 'output',
+             'confirm', 'expect_key', 'baseline', 'candidate'}
 # Aceitam JSON em linha, o caminho de um arquivo ou "-".
 FILE_FLAGS = {'changes', 'proposal', 'manifest'}
 SCOPE_FLAGS = ('plan', 'district')
@@ -24,7 +26,8 @@ CAPTURE = 'capture aerial'
 SOLO_COMMANDS = ('select', 'capture', 'occurrence')
 SOLO_OPERATIONS = {'terrain export'}
 # Saída reaplicável ou de referência: nunca é paginada.
-WHOLE_RESULTS = {'catalog', 'change catalog', 'preview', 'change preview', 'occurrence show', 'occurrence save'}
+WHOLE_RESULTS = {'catalog', 'change catalog', 'preview', 'change preview', 'occurrence show', 'occurrence save',
+                 'occurrence parking'}
 CHANGE_OPS = {
     'catalog': 'Listar operações, campos, limites e unidades de change',
     'show': 'Consultar conteúdo atual de uma seção e a revisão',
@@ -46,7 +49,15 @@ Comandos:
   catalog                     catálogo unificado (change, histórico, módulos bar_cmd_*)
   catalog resources           modelos, prefabs e materiais do projeto/cena
   world open | region list    mundo principal do projeto e suas regiões
-  occurrence list|show|save   localizar, consultar e gravar ocorrências no mundo
+  occurrence list|show|save|parking   localizar, consultar e gravar ocorrências e vagas no mundo
+  cache status|explain|clean  consultar e limpar artefatos do projeto
+  region dependencies|inspect|rebuild   consultar e reconstruir regiões
+  bench startup|streaming|world|driving|animation|compare
+  live drive|animation|...     controlar e consultar a sessão live
+  vehicle ...                 biblioteca de veículos
+  animation ...               biblioteca de animações
+  blueprint ...               autoria e biblioteca de blueprints
+  ai ...                      autoria e diagnóstico de inteligência
   change catalog|show|preview|apply|undo|redo
   show|preview|apply|undo|redo     aliases de change
   history | diff | snapshot create|list|restore
@@ -54,6 +65,8 @@ Comandos:
                               cada passo é uma proposta de change ou {"cmd": "NOME", ...argumentos}.
                               Tudo é gravado de uma vez, como uma entrada do histórico. Passos com
                               change, histórico, snapshot, seleção, ocorrência ou captura são recusados
+
+Use ./bar help GRUPO ou ./bar help GRUPO COMANDO para descobrir opções e subcomandos.
 
 Opções globais:
   --project CAMINHO           pasta do projeto (define UMBRA_PROJECT antes da leitura)
@@ -103,7 +116,17 @@ def _split(argv):
     index = 0
     while index < len(argv):
         token = argv[index]
+        if token == '--':
+            words.extend(argv[index + 1:])
+            break
         if token.startswith('--') and len(token) > 2:
+            if token.startswith('--project='):
+                value = token.partition('=')[2]
+                if not value:
+                    raise ValueError('opção sem valor: --project')
+                flags['project'] = value
+                index += 1
+                continue
             key = _snake(token[2:])
             if key in BOOL_FLAGS:
                 flags[key] = True
@@ -112,6 +135,8 @@ def _split(argv):
             if index + 1 >= len(argv):
                 raise ValueError(f'opção sem valor: {token}')
             raw = argv[index + 1]
+            if key == 'project' and (not raw or raw.startswith('--')):
+                raise ValueError('opção sem valor: --project')
             # Só o que abre um objeto ou uma lista é JSON em linha; o resto é caminho, inclusive "-".
             literal = key in RAW_FLAGS or key in FILE_FLAGS and not raw.lstrip().startswith(('{', '['))
             flags[key] = raw if literal else _value(raw)
@@ -122,13 +147,56 @@ def _split(argv):
     return words, flags
 
 
+# Só importe o registrador quando sua raiz for solicitada.
+REGISTRARS = {'live': 'live', 'vehicle': 'vehicle_authoring',
+              'animation': 'animation_cli', 'blueprint': 'blueprint', 'ai': 'intelligence_cli'}
+
+
+def _adapter(root):
+    from bar_argparse import Adapter
+    normalizer = (lambda args, result: {'data': result} if args.command == 'catalog' else result) if root == 'blueprint' else None
+    return Adapter(importlib.import_module(REGISTRARS[root]).register, normalizer)
+
+
+def _globals(argv):
+    remaining, flags = [], {}
+    help_requested = False
+    error = None
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == '--':
+            remaining.extend(argv[index:])
+            break
+        if token in ('--json', '--verbose'):
+            flags[token[2:]] = True
+        elif token in ('-h', '--help'):
+            help_requested = True
+        elif token == '--project':
+            if index + 1 >= len(argv) or not argv[index + 1] or argv[index + 1].startswith('-'):
+                error = 'opção sem valor: --project'
+            else:
+                index += 1
+                flags['project'] = argv[index]
+        elif token.startswith('--project='):
+            value = token.partition('=')[2]
+            if value:
+                flags['project'] = value
+            else:
+                error = 'opção sem valor: --project'
+        else:
+            remaining.append(token)
+        index += 1
+    return remaining, flags, help_requested, error
+
+
 def _set_project(flags):
     import os
     if 'project' in flags:
-        os.environ['UMBRA_PROJECT'] = str(Path(flags['project']).expanduser().resolve())
+        os.environ['UMBRA_PROJECT'] = flags['project']
 
 
-def _registry():
+def _registry(*, adapters=False):
     # Nome com espaços -> (dono, descrição). Dono: 'catalog', 'run', 'change', 'snap' ou módulo bar_cmd_*.
     registry = {
         'catalog': ('catalog', 'Catálogo unificado de todos os comandos'),
@@ -148,14 +216,21 @@ def _registry():
             if name in registry:
                 raise ValueError(f'comando duplicado: {name}')
             registry[name] = (module, text)
+    if adapters:
+        for root in REGISTRARS:
+            adapter = _adapter(root)
+            for name, text in adapter.commands.items():
+                if name in registry:
+                    raise ValueError(f'comando duplicado: {name}')
+                registry[name] = (adapter, text)
     return registry
 
 
 def _resolve(words, registry):
-    if len(words) >= 2 and f'{words[0]} {words[1]}' in registry:
-        return f'{words[0]} {words[1]}', words[2:]
-    if words and words[0] in registry:
-        return words[0], words[1:]
+    for length in range(len(words), 0, -1):
+        name = ' '.join(words[:length])
+        if name in registry:
+            return name, words[length:]
     raise ValueError(f'comando desconhecido: {" ".join(words) or "(vazio)"}; consulte ./bar catalog')
 
 
@@ -202,14 +277,19 @@ def _change(doc, op, params, dispatch):
 
 def _dispatch(registry):
     def dispatch(doc, name, params):
+        if params.get('batch') is True and name.split() and name.split()[0] in REGISTRARS:
+            raise ValueError(f'{name} não pode ser usado dentro de uma receita')
         if name not in registry:
             raise ValueError(f'comando desconhecido: {name}; consulte ./bar catalog')
         owner, _ = registry[name]
         if owner in ('catalog', 'resources', 'run'):
             raise ValueError(f'{name} não pode ser usado dentro de uma receita')
         batch = params.get('batch') is True
-        if batch and (isinstance(owner, str) or name.split()[0] in SOLO_COMMANDS or name in SOLO_OPERATIONS):
+        project_command = name in getattr(owner, 'PROJECT_COMMANDS', ())
+        if batch and (project_command or isinstance(owner, str) or name.split()[0] in SOLO_COMMANDS or name in SOLO_OPERATIONS):
             raise ValueError(f'{name} não pode ser usado dentro de uma receita')
+        if project_command:
+            return dict(ok=True) | owner.execute(None, name, params)
         import studio
         # bar_snap confere a revisão por conta própria.
         if doc is not None and owner != 'snap' and params.get('revision') not in (None, studio.revision(doc)):
@@ -219,11 +299,10 @@ def _dispatch(registry):
             return owner.execute(doc, name, dict(params, preview=True))
         if owner == 'change':
             return _change(doc, name.split()[-1], params, dispatch)
-        if name == 'occurrence save':
-            if 'manifest' in params:
-                params = dict(params, manifest=_content(params, 'manifest'))
-            if 'proposal' in params:
-                params = dict(params, proposal=_proposal(params))
+        if name == 'occurrence save' and 'manifest' in params:
+            params = dict(params, manifest=_content(params, 'manifest'))
+        if name in ('occurrence save', 'occurrence parking') and 'proposal' in params:
+            params = dict(params, proposal=_proposal(params))
         if owner == 'snap':
             import bar_snap
             if name == 'snapshot restore' and 'proposal' in params:
@@ -343,17 +422,74 @@ def _capture(scope, output, result, dispatch):
         return result | dict(ok=False, error=f'operação concluída, mas a captura falhou: {error}', capture=failure)
 
 
+def _print_result(result, as_json):
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=None if as_json else 2))
+
+
+def _status(result, name):
+    if result.get('ok', True) is False:
+        return 2 if name == 'bench compare' and result.get('code') == 'regression' else 1
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if not argv or argv[0] in ('-h', '--help', 'help'):
-        print(USAGE)
-        return 0
-    as_json = '--json' in argv
-    verbose = '--verbose' in argv
+    remaining, globals_, help_requested, global_error = _globals(argv)
+    as_json = globals_.get('json', False)
+    verbose = globals_.get('verbose', False)
     try:
-        words, flags = _split(argv)
-        _set_project(flags)
-        registry = _registry()
+        if global_error:
+            raise ValueError(global_error)
+        _set_project(globals_)
+        if remaining[:1] == ['help']:
+            remaining = remaining[1:]
+            help_requested = True
+        if remaining and remaining[0] in REGISTRARS:
+            registry = _registry()
+            adapter = _adapter(remaining[0])
+            for name, text in adapter.commands.items():
+                if name in registry:
+                    raise ValueError(f'comando duplicado: {name}')
+                registry[name] = (adapter, text)
+            if help_requested:
+                name, rest = _resolve(remaining, registry)
+                if rest:
+                    raise ValueError(f'argumentos posicionais não aceitos: {" ".join(rest)}')
+                text = adapter.help(name)
+                if as_json:
+                    _print_result(dict(ok=True, command=name, help=text), True)
+                else:
+                    print(text, end='')
+                return 0
+            result = adapter.execute(remaining, as_json=as_json)
+            if isinstance(result, str):
+                print(result)
+                return 0
+            _print_result(result, as_json)
+            return _status(result, remaining[0])
+        words, flags = _split(remaining)
+        flags.update(globals_)
+        if not argv or help_requested:
+            extra = flags.keys() - {'json', 'verbose', 'project'}
+            if extra:
+                raise ValueError(f'opções desconhecidas na ajuda: {", ".join(sorted(extra))}')
+            if not words:
+                if as_json:
+                    _print_result(dict(ok=True, command=None, help=USAGE), True)
+                else:
+                    print(USAGE)
+                return 0
+            registry = _registry()
+            name, rest = _resolve(words, registry)
+            if rest:
+                raise ValueError(f'argumentos posicionais não aceitos: {" ".join(rest)}')
+            text = registry[name][1]
+            if as_json:
+                _print_result(dict(ok=True, command=name, help=text), True)
+            else:
+                print(text)
+            return 0
+        registry = _registry(adapters=words == ['catalog'])
         # Tudo que pode ser recusado pelos argumentos vem antes de gravar.
         offset, limit = _count(flags, 'offset', 0, 0), _count(flags, 'limit', PAGE, 1)
         if words:
@@ -364,6 +500,12 @@ def main(argv=None):
             raise ValueError('informe um comando; consulte ./bar --help')
         if 'batch' in flags and name != 'run':
             raise ValueError('--batch não aceita outro comando além de run')
+        owner = registry[name][0]
+        project_command = name in getattr(owner, 'PROJECT_COMMANDS', ())
+        if project_command:
+            for key in ('plan', 'district', 'capture'):
+                if key in flags:
+                    raise ValueError(f'--{key} não vale para {name}')
         if 'capture' in flags:
             if flags.get('preview') or name in ('preview', 'change preview'):
                 raise ValueError('--capture não vale com prévia: a captura mostra a cena gravada')
@@ -374,6 +516,10 @@ def main(argv=None):
         dispatch = _dispatch(registry)
         if name == 'catalog':
             result = _catalog_all(registry)
+        elif project_command:
+            if rest:
+                raise ValueError(f'argumentos posicionais não aceitos: {" ".join(rest)}')
+            result = dispatch(None, name, params)
         else:
             import change
             doc = None if name in ('change catalog',) else change._document(scope)
@@ -390,18 +536,17 @@ def main(argv=None):
                 if rest:
                     raise ValueError(f'argumentos posicionais não aceitos: {" ".join(rest)}')
                 result = dispatch(doc, name, params)
-        if name not in WHOLE_RESULTS and not verbose:
+        if (name not in WHOLE_RESULTS and name != 'bench compare' and not verbose and
+                (not name.startswith('bench ') or 'limit' in flags or 'offset' in flags)):
             result = _page(result, offset, limit, 'limit' not in flags)
-        failed = False
         if 'capture' in flags:
             result = _capture(scope, flags['capture'], result, dispatch)
-            failed = not result['capture'].get('ok', True)
-        print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=None if as_json else 2))
-        return 1 if failed else 0
-    except (OSError, ValueError, OverflowError) as error:
+        _print_result(result, as_json)
+        return _status(result, name)
+    except (OSError, ValueError, OverflowError, RuntimeError, subprocess.SubprocessError) as error:
         detail = getattr(error, 'detail', None)
         if as_json:
-            print(json.dumps(dict(ok=False, error=str(error), detail=detail), ensure_ascii=False, allow_nan=False))
+            _print_result(dict(ok=False, error=str(error), detail=detail), True)
         else:
             print(error, file=sys.stderr)
             if verbose and detail is not None:
