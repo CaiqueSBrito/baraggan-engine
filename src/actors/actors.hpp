@@ -168,6 +168,7 @@ struct CreaturePose {
     bool alive = true, visible = true;
     std::span<const std::string_view> lost; // Ids das partes que não estão no corpo.
     std::span<const Mark> marks;
+    std::string_view piece;             // Só esta parte, arrancada: aparece onde a queda de `id` a pôs.
 };
 // Aparelho posto na cena: um modelo de mão do elenco, com a origem e o giro dele no mundo.
 struct PropPose {
@@ -175,7 +176,7 @@ struct PropPose {
     glm::vec3 at{};
     glm::quat turn{1, 0, 0, 0};
 };
-// Caixa de uma parte da espécie em repouso, com os pés na origem, a frente em +Z e +Y para fora do apoio.
+// Uma caixa de uma parte da espécie em repouso, com os pés na origem, a frente em +Z e +Y para fora do apoio.
 struct PartBounds {
     std::string_view id; // Dura até o próximo animate.
     glm::vec3 low, high;
@@ -275,6 +276,9 @@ public:
     [[nodiscard]] std::optional<ragdoll::Figure> figure(std::string_view model, glm::vec3 feet,
                                                         glm::quat orientation,
                                                         std::span<const std::string_view> detached = {}) const;
+    // Deixa em `figure` só a parte `piece`, sem o que ela já tinha perdido antes de sair. Falso, e nada muda, se a malha
+    // dela não tem corte ou se ela já não estava no corpo.
+    [[nodiscard]] bool detach(ragdoll::Figure& figure, std::string_view piece, std::span<const std::string_view> lost) const;
     [[nodiscard]] const ragdoll::Rig* rig(std::string_view model) const; // Nulo em quem não tem juntas.
     [[nodiscard]] std::span<const motion::Style> motionStyles() const;
     // Quem pode andar pela base: os personagens, o jogador e as criaturas com corpo de gente.

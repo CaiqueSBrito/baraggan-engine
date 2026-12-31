@@ -74,6 +74,9 @@ public:
     [[nodiscard]] std::optional<glm::vec3> hips(std::string_view id) const;
     // Em cima do quadril: onde a mão pousa.
     [[nodiscard]] std::optional<glm::vec3> top(std::string_view id) const;
+    // O sangue que escorre do corte de uma peça: cresce em degraus até ela assentar.
+    struct Pool { glm::vec3 at; float radius; };
+    [[nodiscard]] std::optional<Pool> pool(std::string_view id) const;
     [[nodiscard]] std::span<const Pose> pose(std::string_view id) const; // De cada junta, no mundo; vazio sem queda.
 
     [[nodiscard]] nlohmann::json save(const OriginFrame& origin = {}) const;

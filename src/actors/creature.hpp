@@ -50,6 +50,7 @@ struct Species {
         std::string id, name;
         std::vector<std::string> meshes, bones;
         float resistance;
+        float vital = 1; // Quanto da vida leva cada ponto de dano nela.
         bool lethal, detaches;
         std::vector<Dependency> dependents;
     };
@@ -248,6 +249,7 @@ public:
     bool usable(int part) const { return parts[part].there && !parts[part].lost; }
     // Continua no corpo, mesmo inutilizada.
     bool attached(int part) const;
+    bool dropped(int part) const { return parts[part].dropped; } // Arrancada por um golpe: a peça está na cena.
     float wound(int part) const { return parts[part].wound; }
     float share(int part) const; // Quanto da parte está ferido, de 0 a 1.
     // Uma ferida por parte machucada que continua no corpo; os textos são da espécie.
@@ -259,7 +261,7 @@ public:
     void restore(const nlohmann::json& in);
 
 private:
-    struct Part { float wound = 0; bool lost = false, there = true; };
+    struct Part { float wound = 0; bool lost = false, there = true, dropped = false; };
     const Species* species;
     std::vector<Part> parts;
     float life_;
@@ -382,6 +384,9 @@ public:
     void save(nlohmann::json& out, const OriginFrame& frame) const;
     // Em erro, lança com a causa e não altera a criatura.
     void restore(const nlohmann::json& in, const OriginFrame& frame);
+    // O estado salvo com outra versão da ficha, ajustado a esta: a vida guarda a proporção, a parte nova vem inteira
+    // e a que deixou de existir some.
+    [[nodiscard]] nlohmann::json revised(nlohmann::json saved) const;
     void perceivedSources(std::vector<int>& out) const;
     void restorePerceivedSources(std::span<const int> values);
 

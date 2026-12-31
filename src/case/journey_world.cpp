@@ -1,4 +1,5 @@
 #include "journey_world.hpp"
+#include "../actors/fallen.hpp"
 #include "../intelligence/help_save.hpp"
 
 #include <algorithm>
@@ -100,12 +101,15 @@ void anonymousPhotos(Json& items) {
         if (camera.contains("quadros")) for (Json& frame : camera["quadros"]) frame["sujeito"] = -1;
 }
 
+// Uma peça arrancada segue o destino do corpo de onde saiu.
+std::string_view bodyOf(std::string_view id) { return id.substr(0, id.find(Fallen::pieceMark)); }
+
 // Os corpos de `falls` para os quais `keep` vale.
 Json bodies(const Json& falls, const std::function<bool(std::string_view)>& keep) {
     Json out = Json::array();
     if (const Json* all = find(falls, "corpos"))
         for (const Json& one : *all)
-            if (keep(one.at("id").get_ref<const std::string&>())) out.push_back(one);
+            if (keep(bodyOf(one.at("id").get_ref<const std::string&>()))) out.push_back(one);
     return out;
 }
 } // namespace
@@ -231,7 +235,7 @@ void overlay(Json& scene, const Json& world, const Json& knowledge, const Contex
             return !find(*global,id) && (id.contains('/') || !find(*global,canonicalKey({},id)));
         }) : Json::array();
         if (mine) for (const Json& body : mine->at("corpos")) {
-            const auto& id = body.at("id").get_ref<const std::string&>();
+            const auto id = bodyOf(body.at("id").get_ref<const std::string&>());
             if (const auto* record = local ? find(*local,id) : nullptr) {
                 const auto source = originOf(*record,context.id);
                 const auto key = keyOf(*record,source);

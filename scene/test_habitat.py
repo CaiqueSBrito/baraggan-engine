@@ -132,6 +132,23 @@ class HabitatTests(unittest.TestCase):
         again = self.play(both, [dict(tiros=[shots[3]]), dict(tiros=[shot([-2.4, .35, 2], [-2.4, .35, 0])])], caixas=boxes)
         self.assertEqual(again['tiros'][1]['parte'], '')
 
+    def test_a_severed_limb_stays_lost_after_reopening(self):
+        sheet = hound()
+        sheet['corpo']['partes'][2] |= dict(resistencia=2., dano_na_vida=.25, ossos=['Cauda'])
+        self.publish(sheet)
+        boxes = dict(cao=[box('cauda', [-.1, .3, -.5], [.1, .4, -.3])])
+        tail = shot([-2.4, .35, 2], [-2.4, .35, 0], 1.)
+        here = [being('cao', (-2, 0, 0))]
+        once, run = [self.play(here, [dict(tiros=[tail] * n)], caixas=boxes) for n in (1, 2)]
+        first, second = [r['quadros'][0]['cao-1'] for r in (once, run)]
+        self.assertEqual([first['perdidas'], second['perdidas']], [[], ['cauda']])
+        self.assertAlmostEqual(second['vida'], 4.5, places=4)
+        after = self.play(here, [dict(vezes=3)], restaurar=run['estado'])
+        for frame in after['quadros']:
+            self.assertEqual([frame['cao-1']['perdidas'], frame['cao-1']['viva']], [['cauda'], True])
+            self.assertNotIn('perda', [e['tipo'] for e in frame['cao-1']['eventos']])
+        self.assertEqual(after['estado']['lista'][0]['estado']['corpo'], run['estado']['lista'][0]['estado']['corpo'])
+
     def test_a_shot_follows_the_body_onto_a_wall(self):
         self.publish(hound())
         state = self.play([being('cao')], [dict()])['estado']
@@ -239,14 +256,33 @@ class HabitatTests(unittest.TestCase):
             self.play([being('cao') | dict(id='outra')], [dict()], restaurar=saved)
         with self.assertRaisesRegex(ValueError, 'a criatura "outra" entrou na ocorrência depois'):
             self.play([being('cao'), being('cao') | dict(id='outra')], [dict()], restaurar=saved)
-        # Publicar de novo sem mudar nada não invalida a partida; mudar a ficha, sim.
+        # Mudar a ficha ajusta o estado; só o que ela já não tem como representar é recusado.
         self.publish(hound(), publicada='1' * 64)
         self.play([being('cao')], [dict()], restaurar=saved)
         changed = hound()
         changed['habilidades'][0]['dano'] = .5
         self.publish(changed)
+        self.play([being('cao')], [dict()], restaurar=saved)
+        saved['lista'][0]['estado']['forma'] = 'extinta'
         with self.assertRaisesRegex(ValueError, 'a espécie "cao" mudou depois deste salvamento'):
             self.play([being('cao')], [dict()], restaurar=saved)
+
+    def test_a_wounded_creature_keeps_its_share_of_life_when_the_sheet_changes(self):
+        self.publish(hound())
+        saved = self.play([being('cao')], [dict(vezes=1)])['estado']
+        body = saved['lista'][0]['estado']['corpo']
+        part = next(iter(body['partes']))
+        full = body.pop('vida_cheia')
+        body['vida'], body['partes'][part]['dano'] = full * .75, full * .25
+        changed = hound()
+        changed['corpo']['vida'] = full * 5
+        new = dict(changed['corpo']['partes'][0], id='chifre', nome='Chifre')
+        changed['corpo']['partes'].append(new)
+        self.publish(changed)
+        after = self.play([being('cao')], [dict(vezes=1)], restaurar=saved)['estado']['lista'][0]['estado']['corpo']
+        self.assertAlmostEqual(after['vida'], full * 5 * .75, places=4)
+        self.assertEqual(after['partes']['chifre'], {'dano': 0, 'perdida': False})
+        self.assertAlmostEqual(after['partes'][part]['dano'], full * .25, places=4)
 
     def test_transport_member_keeps_identity_and_refuses_changed_species(self):
         self.publish(hound())

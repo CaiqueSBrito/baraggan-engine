@@ -47,6 +47,9 @@ struct ViewWeather {
     int month, day;
     WeatherPeriod period;
 };
+// Sangue empoçado no chão.
+struct BloodPool { glm::vec3 at, normal; float radius; };
+
 struct View {
     glm::vec3 eye, forward;
     OriginFrame origin{}; // Fotografia da base da partida neste quadro.
@@ -87,6 +90,7 @@ struct View {
     std::vector<tv::Screen> televisions; // Uma por TV da casa; vazio não desenha tela.
     struct Torch { glm::vec3 from, to; };
     std::optional<Torch> torch; // Lanterna longe da câmera; vazio a prende ao olho.
+    std::vector<BloodPool> pools; // Da mais próxima à mais distante; além de oito, as últimas não aparecem.
     glm::vec4 clearing{}; // Corpo que a câmera acompanha e quanto a folhagem até ele se dissolve, de 0 a 1.
     // Desloca os pontos da vista de `d` (espaço do pacote) sem tocar `origin`.
     void shiftPoints(glm::vec3 d, int doors) {
@@ -95,6 +99,7 @@ struct View {
         for (auto& tv : televisions) tv.center += d;
         dustFeet += glm::vec4(d, 0.f);
         clearing += glm::vec4(d, 0.f);
+        for (auto& pool : pools) pool.at += d;
         for (size_t i = 0; i < dustBreach.size(); i += 2) dustBreach[i] += glm::vec4(d, 0.f);
         const glm::vec2 D(d.x, d.z);
         const size_t n = std::min<size_t>(static_cast<size_t>(doors), motion.size());

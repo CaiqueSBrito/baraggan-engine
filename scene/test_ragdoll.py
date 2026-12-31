@@ -102,7 +102,7 @@ def run_probe(probe, folder, request, *, package=None, species=()):
 class PlacementTests(unittest.TestCase):
     def test_descarga_inicia_queda_no_apoio_escolhido_sem_deformar(self):
         places = [([1, .4, 0], 0, .35), ([1, 1.3, 1], 1.15, -.33), ([1, -.5, -1], -1, .45)]
-        request = {'casos': [], 'folga_descarga': True,
+        request = {'casos': [], 'folga_descarga': True, 'arrancada': dict(modelo='rasga-mato', parte='perna-esquerda'),
                    'descargas': [dict(modelo='mara', pes=p, giro=yaw, inclinacao=pitch) for p, yaw, pitch in places]}
 
         def xz(p):
@@ -111,6 +111,12 @@ class PlacementTests(unittest.TestCase):
             path = Path(folder)
             result = run_probe(compile_probe(path), path, request,
                                species=(project.BUILD / 'especies' / 'rasga-mato.vig',))
+        self.assertEqual({k: result['arrancada'][k] for k in ('corpos', 'quedas', 'assentada', 'igual')},
+                         dict(corpos=2, quedas=1, assentada=True, igual=True))
+        # A pele cobre o corpo todo, mas o tiro no crânio é da cabeça, dona do osso, e não do tronco.
+        self.assertEqual(result['arrancada']['frente'], 'cabeca')
+        # As duas tampas do corte já existem na malha inteira: separar não cria nem perde triângulo.
+        self.assertEqual(result['arrancada']['separada'], result['arrancada']['inteira'])
         for (point, _, _), sample in zip(places, result['descargas'], strict=True):
             with self.subTest(point=point):
                 self.assertGreater(math.dist(xz(sample['natural']), xz(point)), .12, sample)

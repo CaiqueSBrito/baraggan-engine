@@ -65,6 +65,15 @@ vec3 startVelocity(const ragdoll::Figure& fig) {
     return speed > maxSpeed ? fig.velocity * (maxSpeed / speed) : fig.velocity;
 }
 
+// Uma peça arrancada salta para longe do corpo.
+vec3 parting(const ragdoll::Figure& fig) {
+    const auto& order = fig.rig->order;
+    const uint32_t root = *std::ranges::find_if(order, [&](uint32_t j) { return !fig.lost[j]; });
+    const vec3 away = (fig.world[root].origin - fig.world[order.front()].origin) * vec3{1, 0, 1};
+    const float length = glm::length(away);
+    return Up * .8f + (length > 1e-3f ? away * (1.6f / length) : vec3{});
+}
+
 // A figura vista cabe onde está: o quadril perto do ponto do piso, à vista dele, e nenhuma junta atrás de um sólido
 // visto do quadril.
 bool fits(const ragdoll::Figure& fig, vec3 hips, vec3 feet, const Room& room, const View& view) {
@@ -134,6 +143,7 @@ struct Fallen::Impl {
         bool refused{}; // Não caiu; não se tenta de novo enquanto o dono não o mudar de lugar.
         bool adopt{};   // Veio de `load`: o primeiro `feet` é adotado sem comparar.
         bool replayed{}; // "Ver a queda": cai da figura de pé em `feet`, sem velocidade, como se nunca tivesse caído.
+        bool piece{};    // Uma parte arrancada.
         bool moved{};    // O dono pôs o corpo em outro lugar: cai de novo com a figura atual, de onde está.
     };
     Actors& actors;
@@ -159,6 +169,14 @@ void Fallen::advance(std::span<const Downed> downed, const Room& room, const Vie
     for (const Downed& d : downed) {
         auto [it, fresh] = p.entries.try_emplace(std::string(d.id));
         Impl::Entry& e = it->second;
+        if (!d.piece.empty()) {
+            e.piece = true;
+            if (!fresh) continue;
+            auto fig = p.actors.figure(d.body);
+            e.refused = !fig || !p.actors.detach(*fig, d.piece, d.lost) ||
+                        !p.falls.start(d.id, *fig, startVelocity(*fig) + parting(*fig), room, view);
+            continue;
+        }
         if (d.placement && p.falls.adopt(*d.placement, view.origin)) {
             e = {.start = d.feet, .laid = d.feet};
             continue;
@@ -212,7 +230,7 @@ void Fallen::advance(std::span<const Downed> downed, const Room& room, const Vie
     for (const Downed& d : downed) {
         const auto it = p.entries.find(d.id);
         const auto hips = p.falls.hips(d.id);
-        if (it == p.entries.end() || !hips) continue;
+        if (it == p.entries.end() || !hips || !d.piece.empty()) continue;
         it->second.laid = {hips->x, floorUnder(room, *hips), hips->z};
         lay(d.id, it->second.laid);
     }
@@ -250,6 +268,22 @@ void Fallen::clear() {
 std::optional<vec3> Fallen::hips(std::string_view id) const { return impl->falls.hips(id); }
 std::optional<vec3> Fallen::top(std::string_view id) const { return impl->falls.top(id); }
 bool Fallen::settled(std::string_view id) const { return impl->falls.settled(id); }
+
+void Fallen::pools(const Room& room, std::vector<BloodPool>& out) const {
+    constexpr float step = .2f;
+    for (const auto& [id, entry] : impl->entries) {
+        const auto pool = entry.piece ? impl->falls.pool(id) : std::nullopt;
+        if (!pool || pool->radius <= 0.f) continue;
+        const auto floor = [&](float x, float z) { return floorUnder(room, pool->at + vec3{x, 0, z}); };
+        const float at = floor(0, 0);
+        // Um degrau ou a beira de uma laje não inclina a poça.
+        const auto slope = [&](float x, float z) {
+            const float rise = floor(x, z) - floor(-x, -z);
+            return std::abs(rise) < 2.f * step ? rise / (2.f * step) : 0.f;
+        };
+        out.push_back({{pool->at.x, at, pool->at.z}, glm::normalize(vec3{-slope(step, 0), 1.f, -slope(0, step)}), pool->radius});
+    }
+}
 
 bool Fallen::empty() const {
     return std::ranges::none_of(impl->entries, [&](const auto& e) { return impl->falls.has(e.first); });

@@ -80,13 +80,13 @@ struct Uniforms {
     glm::vec4 clearing{};
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && sizeof(LightVolume) == 20 && sizeof(Uniforms) == 12160);
-static_assert(offsetof(Uniforms, localClimate) == 12096 && offsetof(Uniforms, localWind) == 12112 &&
-              offsetof(Uniforms, previousLocalWind) == 12128 && offsetof(Uniforms, clearing) == 12144);
+static_assert(sizeof(Header) == 144 && sizeof(LightVolume) == 20 && sizeof(Uniforms) == 12544);
+static_assert(offsetof(Uniforms, localClimate) == 12480 && offsetof(Uniforms, localWind) == 12496 &&
+              offsetof(Uniforms, previousLocalWind) == 12512 && offsetof(Uniforms, clearing) == 12528);
 static_assert(offsetof(Uniforms, eyeExposure) == 448 && offsetof(Uniforms, meter) == 576 &&
               offsetof(Uniforms, motion) == 640 && offsetof(Uniforms, debug) == 2752 &&
-              offsetof(Uniforms, finish) == 2768 && offsetof(Uniforms, dustFeet) == 5808 &&
-              offsetof(Uniforms, lampColor) == 6112 && offsetof(Uniforms, volumes) == 8224);
+              offsetof(Uniforms, finish) == 2768 && offsetof(Uniforms, dustFeet) == 6192 &&
+              offsetof(Uniforms, lampColor) == 6496 && offsetof(Uniforms, volumes) == 8608);
 static_assert(sizeof(glm::mat4) + sizeof(Studio::Transform) == 96); // Placement em wind.slang.
 enum class Pass { Shadows, Surfaces, Probe, Lighting, Blend, Dust, DustCloud, Glass, Meter, Resolve,
                   Television, Depth, Actors, ProbeActors, Mirror, SolidShadows, SolidDepth, SolidSurfaces,

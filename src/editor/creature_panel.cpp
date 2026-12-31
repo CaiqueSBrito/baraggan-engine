@@ -1167,8 +1167,13 @@ void CreaturePanel::part(Json& row, const std::string& path) {
         }
     }
     number(row,path,"resistencia","Resistência","%.2f",.01f,"Dano que destrói a parte.");
+    // A ficha só guarda o valor quando ele muda algo; ver species_schema.Unless.
+    if (!row.contains("dano_na_vida")) row["dano_na_vida"] = 1.0;
+    number(row,path,"dano_na_vida","Dano na vida","%.2f",.01f,
+           "Quanto da vida leva cada ponto de dano nesta parte: 1 tira o mesmo, 0 não tira nada.");
+    if (row.at("dano_na_vida").get<double>() == 1.0) row.erase("dano_na_vida");
     toggle(row,path,"letal","Letal","Destruir esta parte mata a criatura.");
-    toggle(row,path,"arranca","Pode ser arrancada");
+    toggle(row,path,"arranca","Pode ser arrancada","Com osso, a malha é cortada nele e a peça cai no chão. Só com malha, a parte some.");
     if (ui::section("Se a parte for perdida")) {
         auto& depend = row.at("dependem");
         const auto closed = lock(path) != nullptr;

@@ -202,7 +202,7 @@ float3 shadeHit(Piece piece, uint triangle, float2 at, float3x4 place, float3 p,
         emitted = albedo.rgb*(.8*frame.exterior.z);
         albedo.rgb = float3(.03,.032,.034);
     }
-    if (editable && frame.finish.flags.y > 0) applyDecals(albedo,p,n,frame.finish.flags.y);
+    if (editable && frame.finish.flags.y > 0) applyDecals(albedo,p,n,0,frame.finish.flags.y);
 
     float3 N = n;
     float3 slope = 2.*detail.xyz - 1.;

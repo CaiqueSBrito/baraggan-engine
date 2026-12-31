@@ -196,6 +196,7 @@ Species Species::parse(const Json& json) {
         part.meshes = f["malhas"].texts();
         part.bones = f["ossos"].texts();
         part.resistance = f["resistencia"].number();
+        if (f.has("dano_na_vida")) part.vital = f["dano_na_vida"].number();
         part.lethal = f["letal"].flag();
         part.detaches = f["arranca"].flag();
         f["dependem"].each([&](const Field& d) {

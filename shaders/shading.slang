@@ -1,9 +1,9 @@
 // Decalques do acabamento e a BRDF comum. room.frag e o raio de reflexo incluem este arquivo.
 // Os dependentes (frame, FinishDecal) vêm de room.slang, incluído antes.
 
-bool applyDecals(inout float4 albedo, float3 world, float3 normal, int count) {
+bool applyDecals(inout float4 albedo, float3 world, float3 normal, int first, int count) {
     bool changed = false;
-    for (int i = 0; i < count; ++i) {
+    for (int i = first; i < count; ++i) {
         FinishDecal decal = frame.finish.decals[i];
         float radius = decal.position.w;
         float3 delta = world - decal.position.xyz;

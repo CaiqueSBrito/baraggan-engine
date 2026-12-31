@@ -254,6 +254,10 @@ struct Fall {
 std::vector<Piece> plan(const Rig& rig, std::span<const uint8_t> lost) {
     return rig.roles[motion::Hips] != motion::None ? person(rig, lost) : beast(rig, lost);
 }
+// Um membro arrancado, sem a raiz do corpo, cai mesmo sendo uma peça só; um corpo inteiro assim fica na pose pronta.
+bool articulated(const Rig& rig, std::span<const uint8_t> lost, std::span<const Piece> pieces) {
+    return pieces.size() >= (lost[rig.order.front()] ? 1 : minPieces);
+}
 // A peça de cada junta. Numa pessoa, dedos e clavículas seguem a peça acima deles.
 std::vector<uint8_t> owners(const Rig& rig, std::span<const Piece> pieces) {
     std::vector<uint8_t> owner(rig.parents.size());
@@ -844,7 +848,7 @@ PlacementFit fitPlacement(std::string_view id, const Figure& figure, vec3 feet, 
     const Rig& rig = *figure.rig;
     const auto pieces = plan(rig, figure.lost);
     const float fine = grain(rig);
-    if (pieces.size() < minPieces) {
+    if (!articulated(rig, figure.lost, pieces)) {
         // Uma malha rígida conserva a sua pose; testa cada junta que ainda tem volume, sem criar uma queda.
         auto world = supportWorld(feet, 0, fine, room, view);
         for (const auto j : rig.order) {
@@ -901,7 +905,7 @@ bool Falls::start(std::string_view id, const Figure& figure, vec3 velocity, cons
     if (has(id) || !valid(figure)) return false;
     const Rig& rig = *figure.rig;
     const auto pieces = plan(rig, figure.lost);
-    if (pieces.size() < minPieces) return false;
+    if (!articulated(rig, figure.lost, pieces)) return false;
     Fall fall = seed(id, figure, velocity, pieces);
     const float fine = grain(rig);
     const auto shapes = hulls(rig, fall, pieces.size(), fine);
@@ -1018,6 +1022,15 @@ std::optional<vec3> Falls::top(std::string_view id) const {
     }
     return peak;
 }
+std::optional<Falls::Pool> Falls::pool(std::string_view id) const {
+    const auto* fall = impl->find(id);
+    if (!fall) return std::nullopt;
+    const vec3 origin = fall->shown[fall->hips].origin;
+    float size = 0.f;
+    for (const Skin& s : fall->pelvis) size = std::max(size, glm::length(fall->shown[s.joint] * s.at - origin));
+    const float grown = fall->settled ? 1.f : std::min(1.f, std::floor(fall->time * 2.f) / 6.f);
+    return Pool{origin, std::clamp(.9f * size, .06f, .7f) * grown};
+}
 std::span<const Pose> Falls::pose(std::string_view id) const {
     const auto* fall = impl->find(id);
     return fall ? std::span<const Pose>{fall->shown} : std::span<const Pose>{};
@@ -1075,7 +1088,7 @@ void Falls::load(const Json& in, const std::function<const Rig*(std::string_view
             fall.lost.resize(bones.size());
             for (const auto& j : item.at("perdidas")) fall.lost.at(j.get<size_t>()) = 1;
             const auto pieces = plan(*rig, fall.lost);
-            if (pieces.size() < minPieces || parts.size() != pieces.size()) {
+            if (!articulated(*rig, fall.lost, pieces) || parts.size() != pieces.size()) {
                 if (person) broken("o modelo de " + fall.id + " mudou");
                 continue;
             }

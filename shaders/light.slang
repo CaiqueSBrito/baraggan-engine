@@ -20,7 +20,7 @@ struct FinishDecal {
 struct FinishData {
     int4 flags; // Materiais ativos, decalques, bits do abajur, exterior ativo.
     FinishMaterial materials[80];
-    FinishDecal decals[8];
+    FinishDecal decals[16];
     float4 exterior; // Céu, sol e umidade (aplicada a weather.y na CPU).
     float4 lamp;     // Posição efetiva e ganho relativo à potência original.
     float4 haze;     // Tom da neblina; W multiplica o véu de distância (1: sem neblina).

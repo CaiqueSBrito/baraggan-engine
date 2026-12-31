@@ -269,12 +269,13 @@ Wounds::Wounds(const Species& s) : species(&s), parts(s.parts.size()), life_(s.l
 Wounds::Result Wounds::hit(int part, float amount) {
     constexpr float rounding = 1e-5f; // Os chumbos de um tiro somam o dano dele com resto.
     Result result;
-    life_ -= amount;
+    life_ -= part < 0 ? amount : amount*species->parts[part].vital;
     if (part >= 0 && !parts[part].lost) {
         auto& p = parts[part];
         p.wound += amount;
         result.lost = p.lost = p.wound >= species->parts[part].resistance*(1-rounding);
         result.dead = p.lost && species->parts[part].lethal;
+        p.dropped = p.lost && species->parts[part].detaches;
     }
     result.dead |= life_ <= species->life*rounding;
     return result;
@@ -285,7 +286,7 @@ void Wounds::mark(int part, float share) {
 }
 void Wounds::heal(int part) {
     parts[part].wound = 0;
-    parts[part].lost = false;
+    parts[part].lost = parts[part].dropped = false;
 }
 void Wounds::revive() { life_ = species->life; }
 bool Wounds::hurt() const {
@@ -320,9 +321,11 @@ float Wounds::gain(Species::Need need, int index) const {
     return gain;
 }
 void Wounds::save(Json& out) const {
-    out = {{"vida",life_},{"partes",Json::object()}};
-    for (size_t i = 0; i < parts.size(); ++i)
-        out["partes"][species->parts[i].id] = {{"dano",parts[i].wound},{"perdida",parts[i].lost}};
+    out = {{"vida",life_},{"vida_cheia",species->life},{"partes",Json::object()}};
+    for (size_t i = 0; i < parts.size(); ++i) {
+        auto& part = out["partes"][species->parts[i].id] = {{"dano",parts[i].wound},{"perdida",parts[i].lost}};
+        if (parts[i].dropped) part["caida"] = true;
+    }
 }
 void Wounds::restore(const Json& in) {
     auto next = parts;
@@ -338,6 +341,8 @@ void Wounds::restore(const Json& in) {
         auto& p = next[part-species->parts.begin()];
         item.field("dano",p.wound);
         item.field("perdida",p.lost);
+        p.dropped = false;
+        if (value.contains("caida")) item.field("caida",p.dropped);
     }
     for (const auto& part : species->parts)
         if (!found->contains(part.id)) broken("não traz a parte \""+part.id+"\"");
@@ -1377,6 +1382,8 @@ bool Creature::findShelter(const World& world, Shelter shelter, vec3 danger) {
 bool Creature::escape(const World& world, Conduct conduct, Shelter shelter, vec3 danger, float pace, float dt) {
     enum { Going, Stuck, Safe };
     const vec3 raised = feet_+vec3(0,height()*.65f,0)-feet_, there = task_.goal+raised;
+    // Ferida de novo onde se julgava a salvo, procura outro lugar.
+    if (task_.step == Safe && hurt_ > painSeconds-.4f) task_.step = Stuck;
     const bool stale = !task_.set || task_.step == Stuck ||
         (shelter == Shelter::Hidden ? visible(world.room,world.view,danger,there)
          : shelter == Shelter::Dark ? std::max(world.ambient.light(there),world.ambient.sun(there)) >= bright
@@ -1850,6 +1857,24 @@ void Creature::save(Json& out, const OriginFrame& frame) const {
     }
     if (hosted_) out["hospedada"] = true;
     if (hidden_) out["escondida"] = true;
+}
+Json Creature::revised(Json saved) const {
+    Json now;
+    save(now,{});
+    const auto keep = [](Json& old, Json fresh) {
+        for (auto& [id,value] : fresh.items()) if (const auto found = old.find(id); found != old.end()) value = *found;
+        old = std::move(fresh);
+    };
+    for (const char* key : {"partes_presentes","estagios_presentes","estagios_perdidos","estagios_dano","liberadas",
+                            "recargas","regeneracao","mutacoes"}) keep(saved.at(key),now.at(key));
+    Json& body = saved.at("corpo");
+    // Salvamento sem a vida cheia vem de quando todo dano numa parte saía inteiro da vida.
+    double full = body.at("vida");
+    for (const Json& part : body.at("partes")) full += part.at("dano").get<double>();
+    full = body.value("vida_cheia",full);
+    if (const double life = body.at("vida"); life > 0) body["vida"] = life/full*species_->life;
+    keep(body.at("partes"),now.at("corpo").at("partes"));
+    return saved;
 }
 void Creature::restore(const Json& in, const OriginFrame& frame) {
     Creature next(*this);

@@ -93,8 +93,10 @@ Json transport(const OccurrenceSpec& spec) {
     };
     auto changed = std::make_shared<Species>(*authored.species);
     changed->content ^= 1;
+    Json stale = cargo;
+    stale["estado"]["forma"] = "extinta";
     const Json refusals = Json::array({refuse({nullptr,authored.who},"ausente",cargo),
-                                      refuse({changed,authored.who},"revisao",cargo),
+                                      refuse({changed,authored.who},"revisao",stale),
                                       refuse(authored,"origem/cao-1",cargo)});
     Habitat reopened(spec.creatures);
     reopened.translate({-110,0,87});

@@ -651,6 +651,39 @@ public:
             }
         }
         unloaded_.clear();
+        size_t count = 0;
+        for (size_t i = 0; i < habitat_.size(); ++i) {
+            const auto& c = habitat_.creature(i);
+            for (size_t p = 0; p < c.species().parts.size(); ++p) count += c.wounds().dropped(int(p));
+        }
+        if (!count) return;
+        pieces_.resize(count);
+        shed_.resize(habitat_.size());
+        for (size_t i = 0, k = 0; i < habitat_.size(); ++i) {
+            const auto& c = habitat_.creature(i);
+            const auto& parts = c.species().parts;
+            shed_[i].clear();
+            for (size_t p = 0; p < parts.size(); ++p) if (!c.wounds().attached(int(p))) shed_[i].push_back(parts[p].id);
+            for (size_t p = 0; p < parts.size(); ++p) {
+                if (!c.wounds().dropped(int(p))) continue;
+                auto& id = pieces_[k++];
+                id.assign(habitat_.id(i)).append(1,Fallen::pieceMark).append(parts[p].id);
+                out.push_back({.id = id,.model = c.species().id,.feet = c.feet(),.piece = parts[p].id,
+                               .body = habitat_.id(i),.lost = shed_[i]});
+            }
+        }
+    }
+
+    // As peças arrancadas, como Actors as desenha onde a queda as pôs.
+    void fillPieces(std::vector<CreaturePose>& out) const {
+        for (size_t i = 0, k = 0; i < habitat_.size(); ++i) {
+            const auto& c = habitat_.creature(i);
+            const auto& parts = c.species().parts;
+            for (size_t p = 0; p < parts.size(); ++p)
+                if (c.wounds().dropped(int(p)))
+                    out.push_back({.id = pieces_.at(k++),.species = c.species().id,.feet = c.feet(),.alive = false,
+                                   .lost = shed_.at(i),.piece = parts[p].id});
+        }
     }
 
     bool lay(std::string_view id, glm::vec3 feet) {
@@ -990,6 +1023,11 @@ private:
             if (ev.part >= 0 && ev.part < int(s.parts.size())) name = s.parts[ev.part].id;
             else if (ev.stage >= 0 && ev.stage < int(s.stages.size())) name = s.stages[ev.stage].id;
             emitDid(i, "perdeu parte", point, 0.0, name);
+            if (ev.part >= 0 && s.parts[ev.part].detaches) {
+                const glm::vec3 at = c.feet() + glm::vec3(0, .5f * s.model.height, 0);
+                audio_.play("creature_feed", at, .9f, .75f);
+                audio_.play("beast_roar", at, 1.f, std::clamp(2.1f / s.model.height, .7f, 1.6f));
+            }
             break;
         }
         case CreatureEvent::Kind::Mutation:
@@ -1050,6 +1088,8 @@ private:
     TransportCatalog catalog_;
     Json transport_ = Json::object();
     using Prepared = std::pair<size_t, std::shared_ptr<ragdoll::Placement>>;
+    std::vector<std::string> pieces_;                 // Ids das peças arrancadas neste quadro, por criatura e parte.
+    std::vector<std::vector<std::string_view>> shed_; // Por criatura, as partes fora do corpo; só com peças na cena.
     std::vector<Prepared> unloaded_; // Entregas à próxima atualização física, ainda fora da lista de quedas.
     std::vector<std::string> hosts_, initialHosts_;
     std::vector<Inhabitant> crowd_;
@@ -1090,6 +1130,9 @@ std::string_view beastsPresence(const Beasts& beasts, int presence) {
 
 void beastsDowned(Beasts& beasts, std::vector<Downed>& out) {
     static_cast<SceneBeasts&>(beasts).fillDowned(out);
+}
+void beastsPieces(const Beasts& beasts, std::vector<CreaturePose>& out) {
+    static_cast<const SceneBeasts&>(beasts).fillPieces(out);
 }
 
 bool beastsLay(Beasts& beasts, std::string_view id, glm::vec3 feet) {

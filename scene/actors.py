@@ -3312,6 +3312,222 @@ def _creature_humanoid(glb, joints, parents, bind, vertices):
     return roles, legs, compute_soles(skin, legs, parents, bind)[1], table
 
 
+def flesh_tile():
+    """Carne exposta de um corte, do osso no centro à pele na borda: o par (cor, normal) de uma camada."""
+    grid = (np.arange(TILE) + .5) / TILE * 2 - 1
+    x, y = np.meshgrid(grid, grid)
+    radius, angle = np.hypot(x, y), np.arctan2(y, x)
+    random = np.random.default_rng(7)
+
+    def rough(cells):
+        # Ruído suave: uma grade sorteada, ampliada com curvas.
+        coarse = random.random((cells + 1, cells + 1))
+        at = np.linspace(0, cells, TILE, endpoint=False)
+        low = at.astype(int)
+        part = at - low
+        part = part * part * (3 - 2 * part)
+        rows = coarse[low] * (1 - part)[:, None] + coarse[low + 1] * part[:, None]
+        return rows[:, low] * (1 - part) + rows[:, low + 1] * part
+
+    lumps, grain = rough(9), rough(70)
+    edge = radius + .05 * (lumps - .5) + .02 * np.sin(5 * angle)
+    fiber = .5 + .5 * np.sin(34 * angle + 9 * lumps + 14 * radius)
+    height = .55 * lumps + .35 * grain + .1 * fiber
+    color = np.array([.030, .003, .0025]) + height[..., None] * np.array([.075, .006, .005])
+
+    def layer(color, tone, inside):
+        return color + (np.asarray(tone) * (.7 + .5 * grain[..., None]) - color) * inside[..., None]
+
+    color = layer(color, (.09, .045, .025), np.clip((edge - .84) / .03, 0, 1) * np.clip((.93 - edge) / .03, 0, 1) * .4 * lumps)
+    color = layer(color, (.015, .004, .003), np.clip((edge - .92) / .04, 0, 1))
+    color = layer(color, (.17, .115, .07), np.clip((.21 - edge) / .015, 0, 1))
+    color = layer(color, (.04, .006, .005), np.clip((.10 - edge) / .02, 0, 1))
+    slope = np.stack(np.gradient(height * 26), axis=-1)
+    normal = np.dstack((-slope[..., 1], -slope[..., 0], np.ones_like(height)))
+    normal /= np.linalg.norm(normal, axis=2, keepdims=True)
+    base = np.empty((TILE, TILE, 4), dtype=np.uint8)
+    base[..., :3] = bake.unorm8(bake.linear_to_srgb(color))
+    base[..., 3] = bake.unorm8(.34 + .2 * grain)
+    bump = np.empty_like(base)
+    bump[..., :3] = bake.unorm8(normal * .5 + .5)
+    bump[..., 3] = 0
+    return base, bump
+
+
+# Um vértice de criatura diz, nos 8 bits altos da camada, a parte que ele acompanha quando ela é arrancada:
+# zero é o corpo; daí em diante, a posição dela na lista de partes mais um.
+CUT_SHIFT = 24
+CUT_RINGS = (1., .72, .4)
+
+
+def _mixed_influences(mesh, ends, share):
+    """Pesos de pontos entre dois vértices: as quatro maiores influências, somando 255."""
+    joints = mesh['joint'][ends].reshape(len(ends), -1)
+    weights = (mesh['weight'][ends] * np.stack((1 - share, share), axis=1)[..., None]).reshape(len(ends), -1)
+    return _strongest(joints, weights)
+
+
+def _strongest(joints, weights):
+    count = int(joints.max(initial=0)) + 1
+    total = np.zeros((len(joints), count))
+    np.add.at(total, (np.arange(len(joints))[:, None], joints), weights)
+    if count < 4:
+        total = np.pad(total, ((0, 0), (0, 4 - count)))
+    most = np.argsort(-total, axis=1, kind='stable')[:, :4]
+    kept = np.take_along_axis(total, most, axis=1)
+    kept *= 255 / kept.sum(axis=1, keepdims=True)
+    whole = np.floor(kept).astype(int)
+    whole[:, 0] += 255 - whole.sum(axis=1)
+    return np.where(whole > 0, most, 0).astype('u1'), whole.astype('u1')
+
+
+def _cut_loops(links):
+    """Contornos fechados: `links` leva cada ponto ao seguinte. Um contorno aberto é fechado pelas pontas."""
+    left, loops = dict(links), []
+    reached = set(left.values())
+    while left:
+        at = next((a for a in left if a not in reached), next(iter(left)))
+        loop = []
+        while at in left:
+            loop.append(at)
+            at = left.pop(at)
+        if at != loop[0]:
+            loop.append(at)
+        if len(loop) >= 3:
+            loops.append(loop)
+    return loops
+
+
+def _cut(mesh, tags, joints, tag, layer):
+    """Corta `mesh` no contorno em que as juntas da parte passam a mover mais que o resto e fecha os dois lados.
+
+    Devolve a malha e a parte de cada vértice. A tampa fica por dentro: com o corpo inteiro, ninguém a vê.
+    """
+    v, faces = mesh.vertices, mesh.faces
+    _, place = np.unique(v['position'], axis=0, return_inverse=True)
+    place = place.reshape(-1)
+    own = np.where(np.isin(v['joint'], list(joints)), v['weight'], 0).sum(axis=1) / 255.
+    own = (np.bincount(place, own) / np.bincount(place))[place]  # Costuras da textura partem juntas.
+    own = np.where(np.abs(own - .5) < 1e-4, .5001, own)
+    inside = own > .5
+    count = inside[faces].sum(axis=1)
+    if not inside.any() or inside.all():
+        return mesh, tags
+    whole = faces[(count == 0) | (count == 3)]
+    split = faces[(count == 1) | (count == 2)]
+    # O vértice sozinho no lado dele vai primeiro, sem mudar o sentido do triângulo.
+    odd = np.where(inside[split].sum(axis=1) == 1, inside[split].argmax(axis=1), (~inside[split]).argmax(axis=1))
+    split = np.take_along_axis(split, (odd[:, None] + np.arange(3)) % 3, axis=1)
+    edges = np.concatenate((split[:, (0, 1)], split[:, (0, 2)]))
+    edges = np.sort(edges, axis=1)
+    edges, which = np.unique(edges, axis=0, return_inverse=True)
+    which = which.reshape(-1)
+    a, b = edges.T
+    share = (.5 - own[a]) / (own[b] - own[a])
+    mix = lambda name: v[name][a] + (v[name][b] - v[name][a]) * (share if v[name].ndim == 1 else share[:, None])
+    rim = v[a].copy()
+    for name in ('position', 'normal', 'uv', 'ao', 'thin'):
+        rim[name] = mix(name)
+    rim['normal'] /= np.maximum(np.linalg.norm(rim['normal'], axis=1, keepdims=True), 1e-9)
+    rim['joint'], rim['weight'] = _mixed_influences(v, edges, share)
+    # O mesmo ponto do contorno, visto dos dois lados de uma costura, é um só.
+    welded = np.sort(place[edges], axis=1)
+    _, first, knot = np.unique(welded, axis=0, return_index=True, return_inverse=True)
+    knot = knot.reshape(-1)
+    rim['position'] = rim['position'][first][knot]
+    rim['joint'], rim['weight'] = rim['joint'][first][knot], rim['weight'][first][knot]
+    outer = np.where(inside[a], tags[b], tags[a])  # O contorno do lado do corpo segue quem já era dono dali.
+    n, r = len(v), len(rim)
+    one, two = which[:len(split)], which[len(split):]
+    lone = inside[split[:, 0]]
+    near = lambda edge, limb: n + edge + np.where(limb, r, 0)
+    pieces = [whole,
+              np.stack((split[:, 0], near(one, lone), near(two, lone)), axis=1),
+              np.stack((near(one, ~lone), split[:, 1], split[:, 2]), axis=1),
+              np.stack((near(one, ~lone), split[:, 2], near(two, ~lone)), axis=1)]
+    shape = mesh.morph.shape[1:]
+    moved = mesh.morph[a] + (mesh.morph[b] - mesh.morph[a]) * share.reshape(-1, *[1] * len(shape))
+    vertices, morph = [v, rim, rim], [mesh.morph, moved, moved]
+    owner = [np.where(inside, tag, tags), outer, np.full(r, tag)]
+    total = n + 2 * r
+    # Visto do corpo, o contorno corre no sentido em que a tampa aponta para fora dele.
+    start, stop = np.where(lone, one, two), np.where(lone, two, one)
+    links = {int(p): int(q) for p, q in zip(knot[start], knot[stop]) if p != q}
+    for loop in _cut_loops(links):
+        ring = rim[first[loop]]
+        points = ring['position'].astype(float)
+        center = points.mean(axis=0)
+        after = np.roll(points, -1, axis=0)
+        axis = np.cross(points - center, after - center).sum(axis=0)
+        size = np.linalg.norm(axis)
+        if size < 1e-12:
+            continue
+        axis /= size
+        spread = np.linalg.norm(points - center, axis=1)
+        radius = float(spread.mean())
+        flat = points - center - ((points - center) @ axis)[:, None] * axis
+        side = np.linalg.svd(flat, full_matrices=False)[2][0]
+        turn = np.arctan2(flat @ np.cross(axis, side), flat @ side)
+        k = len(loop)
+        joint, weight = _strongest(ring['joint'].reshape(1, -1), ring['weight'].reshape(1, -1).astype(float))
+        for sign, holder in ((1, None), (-1, tag)):
+            cap = np.zeros(k * len(CUT_RINGS) + 1, dtype=VERTEX)
+            for number, reach in enumerate(CUT_RINGS):
+                row = slice(number * k, (number + 1) * k)
+                dent = .10 * radius * (1 - reach * reach) * (1 + .5 * np.sin(3 * turn + number))
+                cap['position'][row] = center + reach * (points - center) + sign * dent[:, None] * axis
+                cap['uv'][row] = .5 + .485 * reach * np.stack((np.cos(turn), np.sin(turn)), axis=1)
+                cap['joint'][row], cap['weight'][row] = ring['joint'], ring['weight']
+            cap['position'][-1] = center + sign * .10 * radius * axis
+            cap['uv'][-1], cap['joint'][-1], cap['weight'][-1] = .5, joint[0], weight[0]
+            cap['ao'], cap['layer'] = 1., layer
+            here, following = np.arange(k), np.roll(np.arange(k), -1)
+            fan = [np.stack((here + (len(CUT_RINGS) - 1) * k, following + (len(CUT_RINGS) - 1) * k, np.full(k, len(cap) - 1)), axis=1)]
+            for number in range(len(CUT_RINGS) - 1):
+                low, high = number * k, (number + 1) * k
+                fan += [np.stack((here + low, following + low, following + high), axis=1),
+                        np.stack((here + low, following + high, here + high), axis=1)]
+            fan = np.concatenate(fan)
+            if sign < 0:
+                fan = fan[:, ::-1]
+            p = cap['position']
+            face = np.cross(p[fan[:, 1]] - p[fan[:, 0]], p[fan[:, 2]] - p[fan[:, 0]])
+            normal = np.zeros((len(cap), 3))
+            for corner in range(3):
+                np.add.at(normal, fan[:, corner], face)
+            length = np.linalg.norm(normal, axis=1, keepdims=True)
+            cap['normal'] = np.where(length > 1e-12, normal / np.maximum(length, 1e-12), sign * axis)
+            vertices.append(cap)
+            morph.append(np.zeros((len(cap), *shape), dtype=mesh.morph.dtype))
+            owner.append(np.full(len(cap), tag) if holder else np.full(len(cap), np.bincount(outer[first[loop]]).argmax()))
+            pieces.append(fan + total)
+            total += len(cap)
+    faces = np.concatenate(pieces).astype(mesh.faces.dtype)
+    return Mesh(np.concatenate(vertices), faces, np.concatenate(morph)), np.concatenate(owner)
+
+
+def _creature_cut(mesh, parts, claimed, bank):
+    """Separa do corpo, já fechadas, as partes com osso que podem ser arrancadas."""
+    loose = [(number + 1, {joint for joint, _ in joints})
+             for number, (part, (_, joints)) in enumerate(zip(parts, claimed)) if part['arranca'] and part['ossos']]
+    if not loose:
+        return mesh
+    layer = bank.register_raw(*flesh_tile(), ('corte',), 'Corte')
+    tags = np.zeros(len(mesh.vertices), dtype=np.uint32)
+    # De fora para dentro: a mão sai do braço, e não do tronco.
+    for tag, joints in sorted(loose, key=lambda item: -len(item[1])):
+        mesh, tags = _cut(mesh, tags, joints, tag, layer)
+    if len(mesh.vertices) > MAX_LOD_VERTS:
+        raise ValueError(f'com os cortes, o modelo tem {len(mesh.vertices)} vértices e o motor aceita {MAX_LOD_VERTS}')
+    order = np.argsort(tags, kind='stable')
+    place = np.empty(len(order), dtype=np.int64)
+    place[order] = np.arange(len(order))
+    vertices = mesh.vertices[order]
+    vertices['layer'] |= tags[order].astype('<u4') << CUT_SHIFT
+    return compact(Mesh(vertices, place[mesh.faces].astype(mesh.faces.dtype), mesh.morph[order]),
+                   place[mesh.faces].astype(mesh.faces.dtype))
+
+
 def creature(species, bank, deps, finishes, scenes=None):
     """Modelo de uma ficha de espécie. Recursos são relativos a cenas/."""
     import species_mesh
@@ -3340,6 +3556,7 @@ def creature(species, bank, deps, finishes, scenes=None):
     _creature_paint(glb, meshes, bank, finishes)
     near, far = _kept_meshes('lods de criatura', [compact(mesh, mesh.faces) for _, mesh, _ in meshes], len(joints),
                              lambda local: _creature_lods(local, len(joints)))
+    near, far = (_creature_cut(mesh, parts, claimed, bank) for mesh in (near, far))
     bind = np.tile(np.eye(4), (len(joints), 1, 1))
     for matrix, joint in zip(bind, joints):
         matrix[:3, 3] = -np.linalg.inv(joint.offset)[:3, 3]

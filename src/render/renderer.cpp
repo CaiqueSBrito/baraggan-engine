@@ -796,6 +796,11 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
         data.wiperAxis[used++] = {part.axis, part.angle};
     }
     data.finish = scene.studio.finish;
+    data.finish.flags.z |= data.finish.flags.y << 2;
+    for (const auto& [at, normal, radius] : view.pools) {
+        if (size_t(data.finish.flags.y) == std::size(data.finish.decals)) break;
+        data.finish.decals[data.finish.flags.y++] = {{at,radius},{normal,0.f},{.055f,.004f,.003f,.9f}};
+    }
     // Ao sobrevoar o mapa no editor, a névoa da rua não ocupa a coluna inteira até a câmera.
     // Limite o véu no alcance ampliado, sem alterar a atmosfera da cena nem a vista ao nível do chão.
     if (view.farther > 0 && data.exterior.x > 0) {

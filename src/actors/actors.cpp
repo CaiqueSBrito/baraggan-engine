@@ -21,6 +21,7 @@
 #include <exception>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <numbers>
 #include <optional>
@@ -125,12 +126,17 @@ struct Rest {
     std::vector<MeshVertex> vertices;
     std::vector<Morph> morphs;
 };
+// Onde começam os vértices de uma parte que pode ser arrancada; os do corpo vêm antes de todos.
+struct Cut { uint32_t part, first; };
+constexpr uint32_t CutShift = 24; // Bits de `layer` com a parte do vértice mais um; só no pacote.
+
 struct Lod {
     uint32_t source{}, count{}; // Vértices em readMeshes().
     std::vector<uint32_t> indices; // Agrupados por faixa: opacos | cutout c/ sombra | cutout s/ sombra.
     std::array<uint32_t, 3> bands{}; // Índices de cada faixa.
     uint32_t morphs{}; // Onde as expressões começam em readMeshes(), em palavras de 32 bits.
     std::array<uint32_t, 3> upper{}; // No fim de cada faixa: os da cabeça e do pescoço, que a câmera do próprio corpo não vê.
+    std::vector<Cut> cuts; // Na ordem das partes; vazio na malha que não se parte.
     std::vector<Bounds> reach; // O que cada junta move, com qualquer expressão; half negativo: nada.
 };
 struct Pose { vec3 origin; quat rotation; };
@@ -185,6 +191,8 @@ struct Part {
     std::string id;
     std::vector<Joint> joints;
 };
+// Um membro que sustenta o corpo e pode ser arrancado, em repouso no espaço da malha.
+struct Support { uint32_t part, root, foot; vec2 at; float hip; };
 // Pose congelada para Dead Blending e sua velocidade (translação em m/s, rotação em rad/s axis-angle).
 struct Frozen { vec3 origin{}, rate{}, angular{}; quat rotation{1.f, 0.f, 0.f, 0.f}; };
 // Um pé no mundo. Apoiado, o ponto da sola que toca o chão não sai do lugar: a diferença para a pose se acumula
@@ -266,6 +274,8 @@ struct Motion {
     std::array<vec3, 2> palms{}; // Onde cada mão toca, no mundo.
     HandTarget embrace; // Onde a mão esquerda segura quem ele carrega, no espaço do corpo; peso 0 antes da primeira vez.
     bool rising{}; // Levanta do assento antes de fazer outra coisa.
+    JointSet lost{}; // Juntas que já não estão no corpo.
+    vec3 slump{};    // Por falta de apoios: quanto o corpo desce, e a inclinação em x e em z.
     vec2 shift{};  // Quanto o tronco se deslocou para os olhos ficarem na câmera.
     bool seen{};
 };
@@ -306,10 +316,17 @@ struct Model {
     float stride{};
     bool stretches{};
     std::vector<Part> parts;
+    std::vector<Support> supports;
+    std::map<uint64_t, Lod> partials; // Malhas de quem perdeu partes, e das peças; ver partial().
     HeldInfo held; // Só no aparelho: a mão, o ponto e as pegas.
     ragdoll::Rig rig;
     Motion motion;
     int lod{};
+
+    // A parte tem corte na malha; as outras somem recolhidas à âncora.
+    bool severs(size_t part) const {
+        return std::ranges::find(lods[0].cuts, uint32_t(part), &Cut::part) != lods[0].cuts.end();
+    }
 };
 
 // As estruturas lidas em bloco têm o layout escalar de actors.py, não Vertex.
@@ -596,6 +613,14 @@ void readLod(Reader& input, Lod& lod, uint32_t joints, std::span<const LayerInfo
     input.block(vertices, nv);
     input.block(lod.indices, ni);
     input.block(morphs, nm);
+    for (uint32_t i = 0, last = 0; i < nv; ++i) {
+        auto& layer = vertices[i].layer;
+        const uint32_t tag = layer >> CutShift;
+        layer &= (1u << CutShift) - 1;
+        input.require(tag >= last, "cortes fora de ordem");
+        if (tag > last) lod.cuts.push_back({tag - 1, i});
+        last = tag;
+    }
     for (const auto& v : vertices) {
         const float norm = lengthSquared(v.normal);
         input.require(finite(v.position) && finite(v.normal) && finite(v.uv) && norm > .5f && norm < 1.5f &&
@@ -956,6 +981,8 @@ void readModel(Reader& input, Model& model, std::array<Rest, 2>& rests, std::spa
         ? std::span{nape} : std::span<const uint32_t>{};
     for (size_t k = 0; k < 2; ++k) readLod(input, model.lods[k], model.joints, looks, rests[k], head);
     const auto &near = model.lods[0], &far = model.lods[1];
+    input.require(std::ranges::equal(near.cuts, far.cuts, {}, &Cut::part, &Cut::part) && near.cuts.size() < 62 &&
+                  (near.cuts.empty() || near.cuts.back().part < model.parts.size()), "cortes incompatíveis com as partes");
     input.require(far.count <= near.count && far.indices.size() <= near.indices.size(), "LOD maior que o próximo");
     // A ponta da frente do aparelho: o vértice mais à frente da malha de perto, a partir da pega.
     if (model.kind == KindHeld)
@@ -1995,20 +2022,137 @@ Expression fallenFace(const Model& model, Motion& m, bool dead, float dt) {
     return expression;
 }
 
-// As juntas vêm do pai para o filho: entre duas partes perdidas, vale a âncora mais alta.
-std::array<uint8_t, MaxBones> anchorsOf(const Model& model, std::span<const std::string_view> lost) {
+// As juntas vêm do pai para o filho: entre duas partes perdidas, vale a âncora mais alta. Sem `severed`, só as que
+// não têm corte na malha.
+std::array<uint8_t, MaxBones> anchorsOf(const Model& model, std::span<const std::string_view> lost, bool severed = true) {
     std::array<uint8_t, MaxBones> anchor;
     anchor.fill(MaxBones);
     for (auto id : lost)
-        if (const auto part = std::ranges::find(model.parts, id, &Part::id); part != model.parts.end())
+        if (const auto part = std::ranges::find(model.parts, id, &Part::id); part != model.parts.end() &&
+            (severed || !model.severs(size_t(part - model.parts.begin()))))
             for (const auto [joint, to] : part->joints) anchor[joint] = std::min(anchor[joint], to);
     return anchor;
 }
 
-// Recolhe as partes que saíram do corpo à âncora delas; `at` dá onde está uma junta.
+JointSet jointsOf(const Model& model, std::span<const std::string_view> lost) {
+    JointSet set{};
+    if (lost.empty()) return set;
+    const auto anchor = anchorsOf(model, lost);
+    for (uint32_t j = 0; j < model.joints; ++j) if (anchor[j] != MaxBones) set[j / 32] |= 1u << j % 32;
+    return set;
+}
+
+// Se todas as juntas de `inner` são também de `outer`.
+bool within(const Part& inner, const Part& outer) {
+    return std::ranges::all_of(inner.joints, [&](Part::Joint own) {
+        return std::ranges::find(outer.joints, own.joint, &Part::Joint::joint) != outer.joints.end();
+    });
+}
+
+// A malha sem as partes com corte que saíram do corpo ou, com `piece`, só a dessa parte. Usa os mesmos vértices.
+const Lod& partial(Model& model, size_t k, std::span<const std::string_view> lost, std::string_view piece) {
+    const Lod& whole = model.lods[k];
+    if (whole.cuts.empty() || (lost.empty() && piece.empty())) return whole;
+    // O que leva `part` consigo ao sair do corpo.
+    const auto takes = [&](std::string_view id, const Part& part) {
+        const auto outer = std::ranges::find(model.parts, id, &Part::id);
+        return outer != model.parts.end() && model.severs(size_t(outer - model.parts.begin())) && within(part, *outer);
+    };
+    uint64_t mask = piece.empty(); // Bit 0: o corpo; daí em diante, cada corte.
+    for (size_t i = 0; i < whole.cuts.size(); ++i) {
+        const Part& part = model.parts[whole.cuts[i].part];
+        if (!piece.empty() && !takes(piece, part)) continue;
+        const bool gone = std::ranges::any_of(lost, [&](std::string_view id) {
+            if (id == piece || !takes(id, part)) return false;
+            return piece.empty() || takes(piece, *std::ranges::find(model.parts, id, &Part::id));
+        });
+        if (!gone) mask |= uint64_t(2) << i;
+    }
+    if (mask == (uint64_t(2) << whole.cuts.size()) - 1) return whole;
+    const auto [found, fresh] = model.partials.try_emplace(mask << 1 | k);
+    Lod& out = found->second;
+    if (!fresh) return out;
+
+    const auto region = [&](uint32_t vertex) {
+        const auto next = std::ranges::upper_bound(whole.cuts, vertex, {}, &Cut::first);
+        return size_t(next - whole.cuts.begin());
+    };
+    const auto first = [&](size_t i) { return i == 0 ? 0u : i > whole.cuts.size() ? whole.count : whole.cuts[i - 1].first; };
+    uint32_t low = whole.count, high = 0;
+    for (size_t i = 0; i <= whole.cuts.size(); ++i)
+        if (mask >> i & 1) low = std::min(low, first(i)), high = std::max(high, first(i + 1));
+    if (low >= high) low = high = 0;
+    out.source = whole.source + low;
+    out.count = high - low;
+    out.morphs = whole.morphs;
+    const uint32_t* in = whole.indices.data();
+    for (size_t band = 0; band < 3; ++band) {
+        for (uint32_t t = 0; t < whole.bands[band]; t += 3) {
+            if (!(mask >> region(in[t]) & 1)) continue;
+            for (uint32_t c = 0; c < 3; ++c) out.indices.push_back(in[t + c] - low);
+            out.bands[band] += 3;
+        }
+        in += whole.bands[band];
+    }
+    out.reach = whole.reach;
+    if (!piece.empty())
+        for (uint32_t j = 0; j < model.joints; ++j) {
+            const auto& own = std::ranges::find(model.parts, piece, &Part::id)->joints;
+            if (std::ranges::find(own, j, &Part::Joint::joint) == own.end()) out.reach[j] = {{}, vec3{-1.f}};
+        }
+    return out;
+}
+
+// Quem perdeu um apoio pende para o lado dele. Sem metade deles o corpo desce, e os que sobraram se abrem até o chão.
+void slump(const Model& model, Motion& m, std::span<const std::string_view> lost, bool alive, Skeleton& world, float dt,
+           bool snap) {
+    if (model.supports.empty()) return;
+    const auto gone = [&](const Support& s) {
+        return std::ranges::find(lost, std::string_view{model.parts[s.part].id}) != lost.end();
+    };
+    vec2 middle{}, away{};
+    float missing = 0.f, hip = 0.f;
+    for (const auto& s : model.supports) middle += s.at / float(model.supports.size());
+    for (const auto& s : model.supports) {
+        hip += s.hip / float(model.supports.size());
+        if (gone(s)) ++missing, away += s.at - middle;
+    }
+    vec3 want{};
+    if (alive && missing > 0.f) {
+        if (2.f * missing >= float(model.supports.size())) want.x = -.55f * hip;
+        else {
+            const float drop = .24f * hip;
+            const vec2 lean = away * (-.6f * drop / std::max(glm::dot(away, away), 1e-4f));
+            want = {-.4f * drop, lean.x, lean.y};
+        }
+    }
+    m.slump += (want - m.slump) * approach(dt, 5.f, snap);
+    if (glm::dot(m.slump, m.slump) < 1e-8f) return;
+    const vec3 pivot{middle.x, model.floor, middle.y};
+    const quat tilt = turn(Up, glm::normalize(vec3{-m.slump.y, 1.f, -m.slump.z}));
+    std::array<float, MaxBones> before;
+    for (uint32_t j = 0; j < model.joints; ++j) {
+        auto& at = world[j];
+        before[j] = at.origin.y;
+        at = {pivot + tilt * (at.origin - pivot) + Up * m.slump.x, glm::normalize(tilt * at.rotation)};
+    }
+    for (const auto& s : model.supports) {
+        const vec3 joint = world[s.root].origin, limb = world[s.foot].origin - joint;
+        const float rise = before[s.foot] - world[s.foot].origin.y, reach = glm::length(limb);
+        if (gone(s) || rise < .005f || reach < 1e-4f) continue;
+        const vec3 out = unit(vec3{joint.x - pivot.x, 0.f, joint.z - pivot.z}, Right);
+        const float to = std::asin(std::clamp((limb.y + rise) / reach, -1.f, .3f));
+        const float by = std::clamp(to - std::atan2(limb.y, glm::dot(limb, out)), -1.5f, 1.5f);
+        const quat open = glm::angleAxis(by, glm::cross(out, Up));
+        for (const auto [j, anchor] : model.parts[s.part].joints)
+            world[j] = {joint + open * (world[j].origin - joint), glm::normalize(open * world[j].rotation)};
+    }
+}
+
+// Recolhe à âncora as partes sem corte que saíram do corpo; `at` dá onde está uma junta.
 void gather(const Model& model, std::span<const std::string_view> lost, std::span<Transform> transforms, auto&& at) {
     if (lost.empty()) return;
-    const auto anchor = anchorsOf(model, lost);
+    const auto anchor = anchorsOf(model, lost, false);
     for (uint32_t j = 0; j < transforms.size(); ++j)
         if (anchor[j] != MaxBones) transforms[j] = {mat3{0.f}, at(anchor[j])};
 }
@@ -2047,6 +2191,7 @@ void drawFallen(const Model& model, Motion& m, std::span<const ragdoll::Pose> po
     m.velocity = {};
     m.sink = m.footing = 0.f;
     m.source = Fallen;
+    m.lost = jointsOf(model, lost);
     m.sight.reset();
     m.seen = true;
     m.at = m.feet = feet;
@@ -2092,6 +2237,8 @@ void drawCreature(const Model& model, Motion& m, const CreaturePose& pose, vec3 
     };
     for (size_t i = 0; i < Shapes; ++i) ease(m.expression[i], m.expressionGap[i], expression[i]);
     solveWorld(model, local, world);
+    m.lost = jointsOf(model, pose.lost);
+    slump(model, m, pose.lost, pose.alive, world, dt, snap);
 
     const float norm = glm::dot(pose.orientation, pose.orientation);
     const quat orientation = std::isfinite(norm) && norm > 1e-6f ? pose.orientation * (1.f / std::sqrt(norm))
@@ -3048,6 +3195,21 @@ struct Entry {
 static_assert(sizeof(MeshVertex) % sizeof(uint32_t) == 0 && sizeof(Morph) % sizeof(uint32_t) == 0);
 constexpr uint32_t LooksWords = MaxLayers; // Antes dos vértices, em readMeshes().
 
+// Anota a parte entre os apoios se, em repouso, ela chega ao chão.
+void sustain(Model& model, uint32_t number) {
+    const auto& joints = model.parts[number].joints;
+    const auto own = [&](int32_t j) { return std::ranges::find(joints, uint32_t(j), &Part::Joint::joint) != joints.end(); };
+    Support support{number, joints.front().joint, 0, {}, 0.f};
+    float low = std::numeric_limits<float>::max();
+    for (const auto [joint, anchor] : joints) {
+        if (!own(model.bones[joint].parent)) support.root = joint;
+        for (const vec3 p : model.rig.flesh[joint])
+            if (p.y < low) low = p.y, support.foot = joint, support.at = {p.x, p.z};
+    }
+    support.hip = model.rig.rest[support.root].origin.y - model.floor;
+    if (low < model.floor + .15f * support.hip) model.supports.push_back(support);
+}
+
 // Monta o que se tira da malha e devolve os vértices e as expressões como a GPU os lê, como se fossem os primeiros.
 std::vector<std::byte> assemble(Model& model, std::array<Rest, 2>& rests, std::span<const LayerInfo> looks,
                                 const motion::Library& library) {
@@ -3070,6 +3232,7 @@ std::vector<std::byte> assemble(Model& model, std::array<Rest, 2>& rests, std::s
             model.rig.rest.push_back({turned * -bind.origin, turned});
         }
         model.rig.flesh = fleshOf(rests[0].vertices, model.joints);
+        for (const auto& cut : model.lods[0].cuts) sustain(model, cut.part);
     }
     std::vector<std::byte> block;
     const auto append = [&](auto values) {
@@ -3590,6 +3753,10 @@ void Actors::Data::place() {
             lod.source += moved;
             lod.morphs += moved * uint32_t(sizeof(MeshVertex) / sizeof(uint32_t));
         }
+        for (auto& [key, lod] : model.partials) {
+            lod.source += moved;
+            lod.morphs += moved * uint32_t(sizeof(MeshVertex) / sizeof(uint32_t));
+        }
         const auto& near = model.lods[0];
         if (model.kind == KindCreature) {
             creatureVertices += near.count;
@@ -3835,6 +4002,7 @@ std::optional<ragdoll::Figure> Actors::figure(std::string_view id) const {
             result.world[j] = {deformation.origin + origin, quat{1.f, 0.f, 0.f, 0.f}};
             continue;
         }
+        result.lost[j] = motion->lost[j / 32] >> j % 32 & 1;
         const Transform bind = shownBind(*model, *motion, j);
         const mat3 turned = basis * glm::inverse(bind.basis);
         result.world[j] = {deformation.origin + origin - turned * bind.origin,
@@ -3879,6 +4047,21 @@ std::optional<ragdoll::Figure> Actors::figure(std::string_view id, vec3 feet, qu
         for (uint32_t j = 0; j < model.joints; ++j) result.lost[j] = anchor[j] != MaxBones;
     }
     return result;
+}
+
+bool Actors::detach(ragdoll::Figure& figure, std::string_view piece, std::span<const std::string_view> lost) const {
+    const auto& model = data->models[data->byId.find(figure.rig->model)->second];
+    const auto part = std::ranges::find(model.parts, piece, &Part::id);
+    if (part == model.parts.end() || !model.severs(size_t(part - model.parts.begin())) ||
+        figure.lost[part->joints.front().joint]) return false;
+    std::ranges::fill(figure.lost, uint8_t{1});
+    for (const auto [joint, anchor] : part->joints) figure.lost[joint] = 0;
+    for (const auto id : lost) {
+        const auto other = std::ranges::find(model.parts, id, &Part::id);
+        if (id == piece || other == model.parts.end() || !within(*other, *part)) continue;
+        for (const auto [joint, anchor] : other->joints) figure.lost[joint] = 1;
+    }
+    return true;
 }
 
 const ragdoll::Rig* Actors::rig(std::string_view model) const {
@@ -4189,7 +4372,20 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
                         seated ? person->seat : std::nullopt, item});
     };
     for (const auto& pose : creatures)
-        if (pose.visible) enlist(nullptr, pose, pose.id, pose.species, pose.feet);
+        if (pose.visible) {
+            vec3 at = pose.feet;
+            if (!pose.piece.empty()) {
+                // Uma peça só aparece onde a queda a pôs.
+                const auto found = byId.find(pose.species);
+                if (found == byId.end()) continue;
+                const auto& model = models[found->second];
+                const auto fall = fallen(pose.id, model);
+                const auto part = std::ranges::find(model.parts, pose.piece, &Part::id);
+                if (fall.empty() || part == model.parts.end()) continue;
+                at = fall[part->joints.front().joint].origin;
+            }
+            enlist(nullptr, pose, pose.id, pose.species, at);
+        }
     for (const auto& pose : people) {
         CreaturePose creature; // Para quando o modelo posto na planta é o de uma criatura.
         creature.orientation = glm::angleAxis(std::isfinite(pose.yaw) ? pose.yaw : 0.f, Up);
@@ -4208,10 +4404,14 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
     });
 
     auto fits = [&](size_t v, size_t idx) { return v <= maxVertices && idx <= indices.size(); };
+    const auto meshOf = [&](const Candidate& c, int lod) -> const Lod& {
+        auto& model = models[c.modelIndex];
+        return model.kind == KindCreature ? partial(model, size_t(lod), c.creature.lost, c.creature.piece) : model.lods[lod];
+    };
     // Passada 1: garante o máximo de instâncias próximas em LOD1 dentro do buffer GPU fixo.
     for (auto& c : list) {
         const int least = c.person && c.person->crowd && models[c.modelIndex].lods[2].count ? 2 : 1;
-        const auto& far = models[c.modelIndex].lods[least];
+        const auto& far = meshOf(c, least);
         if (fits(usedV + far.count, usedI + far.indices.size())) {
             c.lod = least;
             usedV += far.count;
@@ -4237,8 +4437,9 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
             const auto was = placed.find(c.id);
             if (!keepsFine(c.dist2, simplifies(model), was == placed.end() || !was->second.fine)) continue;
         }
-        const size_t dv = model.lods[to].count - model.lods[to + 1].count;
-        const size_t di = model.lods[to].indices.size() - model.lods[to + 1].indices.size();
+        const auto &finer = meshOf(c, to), &coarser = meshOf(c, to + 1);
+        const size_t dv = finer.count - coarser.count;
+        const size_t di = finer.indices.size() - coarser.indices.size();
         if (!fits(usedV + dv, usedI + di)) continue;
         c.lod = to;
         usedV += dv;
@@ -4384,7 +4585,7 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
         const auto& model = models[c.modelIndex];
         auto& state = *c.state;
         auto& m = state.motion;
-        const auto& mesh = model.lods[c.lod];
+        const auto& mesh = meshOf(c, c.lod);
         const auto fall = fallen(c.id, model);
         const Model* carried = nullptr;
         if (!fall.empty()) {
@@ -4552,6 +4753,34 @@ std::vector<PartBounds> Actors::partBounds(std::string_view species) const {
     Skeleton local{}, world{};
     sampleLocal(model, rest, 0.f, local);
     solveWorld(model, local, world);
+    if (!model.lods[0].cuts.empty()) {
+        // Quem perde membros é mirado de perto: uma caixa por junta, da parte cuja âncora está mais perto dela;
+        // no empate, da que tem menos juntas.
+        for (uint32_t j = 0; j < model.joints; ++j) {
+            const Part* owner = nullptr;
+            int nearest = -1;
+            for (const auto& part : model.parts) {
+                const auto own = std::ranges::find(part.joints, j, &Part::Joint::joint);
+                if (own == part.joints.end()) continue;
+                const int anchor = own->anchor;
+                if (anchor < nearest || (anchor == nearest && part.joints.size() >= owner->joints.size())) continue;
+                owner = &part;
+                nearest = anchor;
+            }
+            if (!owner || model.rig.flesh[j].empty()) continue;
+            Transform bind = model.bones[j].bind;
+            if (!rest.stretch.empty()) bind = stretched(rest.stretch[j], bind);
+            const auto [basis, origin] = skinTransform(world[j], bind, mat3{1.f});
+            vec3 low{std::numeric_limits<float>::max()}, high{std::numeric_limits<float>::lowest()};
+            for (const vec3 p : model.rig.flesh[j]) {
+                const vec3 at = basis * p + origin - Up * model.floor;
+                low = glm::min(low, at);
+                high = glm::max(high, at);
+            }
+            result.push_back({owner->id, low, high});
+        }
+        return result;
+    }
     for (const auto& part : model.parts) {
         vec3 low{std::numeric_limits<float>::max()}, high{std::numeric_limits<float>::lowest()};
         for (const auto [joint, anchor] : part.joints) {

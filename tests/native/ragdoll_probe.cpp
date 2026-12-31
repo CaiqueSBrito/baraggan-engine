@@ -569,6 +569,41 @@ Json refusals(const Json& item, Actors& actors) {
     }
     return out;
 }
+// Uma parte arrancada cai sozinha, assenta e volta igual do salvamento; o corpo fica de pé, sem ela.
+Json severed(const Json& item, Actors& actors) {
+    const Scene scene = build({{"cenario", "plano"}});
+    const auto model = item.at("modelo").get<std::string>(), part = item.at("parte").get<std::string>();
+    const std::string piece = std::string(who) + "#" + part;
+    std::vector<std::string_view> lost;
+    const auto show = [&](Fallen& falls) {
+        std::vector<Downed> down;
+        std::vector<CreaturePose> poses{{.id = who, .species = model, .lost = lost}};
+        if (!lost.empty()) {
+            down.push_back({.id = piece, .model = model, .piece = part, .body = who, .lost = lost});
+            poses.push_back({.id = piece, .species = model, .alive = false, .lost = lost, .piece = part});
+        }
+        falls.advance(down, scene.room, scene.view, frame, [](std::string_view, vec3) {});
+        actors.animate({0, 1.6f, 4}, frame, {}, {}, nullptr, poses);
+    };
+    Fallen falls(actors);
+    falls.publish();
+    for (int i = 0; i < 10; ++i) show(falls);
+    const size_t whole = actors.indices().size();
+    lost.push_back(part);
+    for (int i = 0; i < 600; ++i) show(falls);
+    const Json saved = falls.save(scene.view.origin);
+    const size_t apart = actors.indices().size(), bodies = actors.bodies().size();
+    Fallen again(actors);
+    again.load(saved, scene.room, scene.view);
+    again.publish();
+    for (int i = 0; i < 30; ++i) show(again);
+    const auto boxes = actors.partBounds(model);
+    const auto front = std::ranges::max_element(boxes, {}, [](const PartBounds& box) { return box.high.z; });
+    const Json out{{"frente", front->id}, {"inteira", whole}, {"separada", apart}, {"corpos", bodies}, {"assentada", again.settled(piece)},
+                   {"quedas", saved.at("corpos").size()}, {"igual", again.save(scene.view.origin) == saved}};
+    actors.setFalls(nullptr);
+    return out;
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -582,6 +617,7 @@ int main(int argc, char** argv) try {
         out["descargas"] = Json::array();
         for (const auto& item : request["descargas"]) out["descargas"].push_back(placement(item, actors));
     }
+    if (request.contains("arrancada")) out["arrancada"] = severed(request["arrancada"], actors);
     if (request.value("folga_descarga", false)) {
         const int samples = std::clamp(request.value("amostras_folga", 1), 1, 15);
         for (size_t open = 0; open < 3; ++open) out["folga_descarga"].push_back(placementContacts(actors, open, samples));

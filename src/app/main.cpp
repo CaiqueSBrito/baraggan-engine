@@ -3602,11 +3602,19 @@ class PlaySession : private Runtime {
             });
             if (match_->game) match_->game->dress();
             const Habitat* wild = beasts ? beastsHabitat(*beasts) : nullptr;
+            if (wild) {
+                match_->creaturePoses(*wild);
+                beastsPieces(*beasts,match_->creaturePoses.poses);
+            }
+            auto& pools = match_->camera.view.pools;
+            pools.clear();
+            match_->fallen->pools(renderer.room(),pools);
+            std::ranges::sort(pools,{},[eye = match_->camera.view.eye](const BloodPool& p) { return glm::distance(p.at,eye); });
             auto pose = match_->avatar->pose();
             match_->player->animatePlayer(pose, step);
             actors->animate(match_->avatar->camera(),step,pose,match_->population ? match_->population->with(people) : people,
                             match_->game ? &match_->game->state : match_->place.systems.people->shoulder(),
-                            wild ? match_->creaturePoses(*wild) : std::span<const CreaturePose>{});
+                            wild ? std::span<const CreaturePose>(match_->creaturePoses.poses) : std::span<const CreaturePose>{});
             checkCast();
             if (opts.focus <= 0) {
                 auto& v = match_->camera.view;

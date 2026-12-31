@@ -242,6 +242,15 @@ void Habitat::save(Json& out, const OriginFrame& frame) const {
         out["ruidos"].push_back({{"criatura",creatures[creature].id},{"forca",noise.loudness},{"ponto",{p.x,p.y,p.z}}});
     }
 }
+namespace {
+void reopen(Creature& body, const Json& item, const Species& species, const OriginFrame& frame) {
+    const Json& state = field(item,"estado");
+    if (field(item,"conteudo") == species.content) return body.restore(state,frame);
+    try {
+        body.restore(body.revised(state),frame);
+    } catch (const std::exception&) { broken("a espécie \""+species.id+"\" mudou depois deste salvamento"); }
+}
+} // namespace
 size_t Habitat::appendMember(const Member& authored, std::string localId, const Json& saved, const OriginFrame& frame) {
     if (localId.empty() || std::ranges::find(creatures,localId,&Entry::id) != creatures.end())
         broken("a criatura \""+localId+"\" tem identificador repetido ou vazio");
@@ -250,8 +259,6 @@ size_t Habitat::appendMember(const Member& authored, std::string localId, const 
     const Json& state = field(saved,"estado");
     if (field(state,"individuo") != authored.who.id || field(state,"especie") != authored.species->id)
         broken("o exemplar transportado não corresponde à ficha autorizada");
-    if (field(saved,"conteudo") != authored.species->content)
-        broken("a espécie da criatura transportada mudou depois deste salvamento");
     Individual who;
     who.id = authored.who.id;
     who.position = frame.toLocal(GlobalPoint{glm::dvec3(authored.who.position)}).value;
@@ -259,7 +266,7 @@ size_t Habitat::appendMember(const Member& authored, std::string localId, const 
     if (who.territory)
         who.territory->center = frame.toLocal(GlobalPoint{glm::dvec3(who.territory->center)}).value;
     Entry next{authored.species,std::move(localId),{},{},who.position,Creature(*authored.species,who)};
-    next.body.restore(state,frame);
+    reopen(next.body,saved,*authored.species,frame);
     creatures.push_back(std::move(next));
     terrain.reset();
     navigator.reset();
@@ -288,11 +295,9 @@ void Habitat::restore(const Json& in, const OriginFrame& frame) {
     for (const Json& item : saved) {
         const int i = index(field(item,"id"));
         auto& entry = next[i];
-        const auto species = "a espécie \""+entry.species->id+"\"";
         if (const Json& state = field(item,"estado"); field(state,"especie") != entry.species->id)
             broken("a criatura \""+entry.id+"\" era de outra espécie");
-        if (field(item,"conteudo") != entry.species->content) broken(species+" mudou depois deste salvamento");
-        entry.body.restore(field(item,"estado"),frame);
+        reopen(entry.body,item,*entry.species,frame);
         seen[i] = 1;
     }
     for (size_t i = 0; i < size(); ++i)

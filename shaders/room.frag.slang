@@ -478,8 +478,9 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         detail.xy = lerp(detail.xy,float2(.5),.55 * coat);
     }
     bool editedDecal = false;
-    if (editable && frame.finish.flags.y > 0)
-        editedDecal = applyDecals(albedo,world,basis.n,frame.finish.flags.y);
+    int firstDecal = paintedSoil ? frame.finish.flags.z >> 2 : 0;
+    if ((editable || paintedSoil) && frame.finish.flags.y > firstDecal)
+        editedDecal = applyDecals(albedo,world,basis.n,firstDecal,frame.finish.flags.y);
     float3 normalDetail;
     if (unitySource) {
         // Fonte Unity: RG é o normal codificado; B é AO e A é metalicidade.

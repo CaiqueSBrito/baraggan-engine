@@ -176,10 +176,23 @@ class Some(Obj):
                 for name, spec in self.fields.items() if value.get(name) is not None}
 
 
+class Unless(Obj):
+    """Objeto que só guarda as chaves de `usual` com valor diferente: ficha antiga conserva o digest."""
+
+    def __init__(self, fields, usual):
+        super().__init__(fields)
+        self.usual = usual
+
+    def clean(self, value, path):
+        value = super().clean(value, path)
+        return {name: item for name, item in value.items() if name not in self.usual or item != self.usual[name]}
+
+
 NOTE = Obj({'opcao': Text(), 'nota': Text()})
 DEPENDENCY = Obj({'tipo': Choice(DEPENDS), 'alvo': Text(), 'efeito': Choice(EFFECTS), 'fator': Num()})
-PART = Obj({'id': Id(), 'nome': Text(), 'malhas': List(Text()), 'ossos': List(Text()),
-            'resistencia': Num(), 'letal': Bool(), 'arranca': Bool(), 'dependem': List(DEPENDENCY)})
+PART = Unless({'id': Id(), 'nome': Text(), 'malhas': List(Text()), 'ossos': List(Text()),
+               'resistencia': Num(), 'dano_na_vida': Num(1.0), 'letal': Bool(), 'arranca': Bool(),
+               'dependem': List(DEPENDENCY)}, {'dano_na_vida': 1.0})
 CONDITION = Obj({'condicao': Choice(CONDITIONS), 'valor': Num()})
 STAGE = Obj({'id': Id(), 'nome': Text(), 'resistencia': Num(), 'surge': CONDITION, 'termina': CONDITION,
              'ambiente': Text(), 'percebe': Text(), 'afeta': List(Choice(HARMS)), 'habilidades': List(Id())})

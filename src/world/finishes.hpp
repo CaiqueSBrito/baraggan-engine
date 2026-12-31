@@ -23,10 +23,11 @@ struct alignas(16) FinishDecal {
 
 struct alignas(16) FinishData {
     // Contagens de materiais e decalques; ajustes do abajur; ajuste exterior.
-    // No abajur, bit 0 usa a escala de potência e bit 1 indica posição explícita.
+    // No abajur, bit 0 usa a escala de potência e bit 1 indica posição explícita; os bits acima dizem, no quadro,
+    // de qual decalque em diante são poças de sangue. Só elas aparecem no solo do terreno.
     glm::ivec4 flags{0};
     FinishMaterial materials[80]{};
-    FinishDecal decals[8]{};
+    FinishDecal decals[16]{};  // Finishes::decalLimit do acabamento; o resto, de View::pools.
     glm::vec4 exterior{0.f};
     glm::vec4 lamp{0.f};
     glm::vec4 haze{1.f};           // Tom da neblina, sem brilho; W multiplica o véu de distância.
@@ -38,10 +39,10 @@ static_assert(sizeof(FinishMaterial) == 32 && offsetof(FinishMaterial,tint) == 0
               offsetof(FinishMaterial,params) == 16);
 static_assert(sizeof(FinishDecal) == 48 && offsetof(FinishDecal,position) == 0 &&
               offsetof(FinishDecal,normal) == 16 && offsetof(FinishDecal,color) == 32);
-static_assert(alignof(FinishData) == 16 && sizeof(FinishData) == 3040);
+static_assert(alignof(FinishData) == 16 && sizeof(FinishData) == 3424);
 static_assert(offsetof(FinishData,flags) == 0 && offsetof(FinishData,materials) == 16 &&
-              offsetof(FinishData,decals) == 2576 && offsetof(FinishData,exterior) == 2960 &&
-              offsetof(FinishData,lamp) == 2976 && offsetof(FinishData,haze) == 2992);
+              offsetof(FinishData,decals) == 2576 && offsetof(FinishData,exterior) == 3344 &&
+              offsetof(FinishData,lamp) == 3360 && offsetof(FinishData,haze) == 3376);
 
 struct Distances {
     float facade = 36.f; // m até onde aparece o detalhe das fachadas de cenário

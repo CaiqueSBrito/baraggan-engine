@@ -158,19 +158,22 @@ bool CaseControl::command(const std::string& name, const json& args) {
 json CaseControl::creature(const Creature& c) const {
     const auto& species = c.species();
     const auto id = [](const auto& list, int i) { return i < 0 ? json() : json(list[size_t(i)].id); };
-    json lost = json::array(), percepts = json::array();
-    for (size_t i = 0; i < species.parts.size(); ++i) if (c.wounds().lost(int(i))) lost.push_back(species.parts[i].id);
+    json lost = json::array(), percepts = json::array(), wounds = json::object();
+    for (size_t i = 0; i < species.parts.size(); ++i) {
+        if (c.wounds().lost(int(i))) lost.push_back(species.parts[i].id);
+        wounds[species.parts[i].id] = c.wounds().share(int(i));
+    }
     for (const auto& p : c.percepts()) {
         const auto who = beastsPresence(*player->systems->beasts,p.presence);
         percepts.push_back({{"sense",idOf(p.sense)},{"presence",who.empty() ? json() : json(who)},{"strength",p.strength},
                             {"distance",p.distance},{"position",xyz(view->origin,p.point)}});
     }
-    return {{"species",species.id},{"name",species.name},{"position",xyz(view->origin,c.feet())},{"room",roomAt(*room,c.center())},
-            {"alive",c.alive()},{"visible",c.manifested()},{"life",c.wounds().life()},{"speed",c.speed()},
+    return {{"species",species.id},{"name",species.name},{"position",xyz(view->origin,c.feet())},{"yaw",glm::degrees(c.yaw())},
+            {"room",roomAt(*room,c.center())},{"alive",c.alive()},{"visible",c.manifested()},{"life",c.wounds().life()},{"speed",c.speed()},
             {"decision",label(c.decision())},{"reason",reason(c.decision())},{"clip",idOf(c.pose())},
             {"stage",id(species.stages,c.stage())},{"form",id(species.forms,c.form())},
             {"mutation",id(species.mutations,c.mutation())},{"mutationProgress",c.mutationProgress()},
-            {"lost",std::move(lost)},{"percepts",std::move(percepts)}};
+            {"lost",std::move(lost)},{"wounds",std::move(wounds)},{"percepts",std::move(percepts)}};
 }
 
 json CaseControl::state() const {
