@@ -20,11 +20,12 @@ _INSTRUCTIONS = (
     'Entre as regras elegíveis vence a de maior valor de objetivo, depois a de maior prioridade, depois a de maior '
     'soma de peso vezes traço. relogio.entre exige execucao.horario com de e ate em HH:MM; de entra, ate não, e o '
     'intervalo pode cruzar a meia-noite. Sem relogio.entre, horario é nulo. permanencia são os minutos do relógio do '
-    'mundo no destino: ao acabar, a regra cede a vez às outras de mesmo objetivo e prioridade. npc.expressao em '
+    'mundo no destino: ao acabar, a regra cede a vez às outras de mesmo objetivo e prioridade. O alvo '
+    'percepcao pedido_ajuda leva até quem pediu ajuda; use-o, e não um lugar, na regra que atende um pedido. npc.expressao em '
     'efeitos exige execucao.expressao; sem expressão, efeitos fica vazio.')
 _CORRECTION = 'A resposta anterior foi inválida. Corrija as edições respeitando o esquema e o catálogo.'
 _RETRY_INSTRUCTIONS = _INSTRUCTIONS + '\n' + _CORRECTION
-_INSTRUCTION_REVISION = '2'
+_INSTRUCTION_REVISION = '3'
 _SCHEMA_REVISION = '2'
 _CATEGORIES = ('acoes', 'condicoes', 'efeitos', 'objetivos', 'tracos', 'alvos', 'expressoes', 'fatos')
 _RULE_FIELDS = ('acao', 'objetivo', 'prioridade', 'condicoes', 'efeitos', 'fatores', 'execucao')
