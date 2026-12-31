@@ -30,13 +30,13 @@ DEV = BUILD / 'dev'
 
 
 def compilers(meminfo=Path('/proc/meminfo')):
-    """Compiladores ao mesmo tempo: até 1,2 GiB para cada um, com 3,5 GiB de RAM de reserva e metade dos núcleos livre."""
+    """Compiladores ao mesmo tempo: até 1,2 GiB para cada um, com um quarto da RAM de reserva e metade dos núcleos livre."""
     try:
         fields = dict(line.split(':', 1) for line in meminfo.read_text().splitlines())
-        free = int(fields['MemAvailable'].split()[0]) / 2**20
+        free, total = (int(fields[name].split()[0]) / 2**20 for name in ('MemAvailable', 'MemTotal'))
     except (OSError, KeyError):
         return 1  # Sem a leitura do Linux, não arrisca a memória.
-    return max(1, min((os.cpu_count() or 2) // 2, int((free - 3.5) / 1.2)))
+    return max(1, min((os.cpu_count() or 2) // 2, int((free - total / 4) / 1.2)))
 
 
 def compile_resources(args):
