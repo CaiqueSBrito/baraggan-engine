@@ -111,6 +111,10 @@ constexpr size_t cubeLimit = 24;
 // Plantas do PCG por instância: o teto cabe no SSBO de cada quadro; o excedente segue desenhado uma a uma.
 // As instâncias de planta começam em `plantBase`, depois dos setores (8..520), e o shader lê a pose delas.
 constexpr uint32_t plantLimit = 16384, plantBase = 1024;
+// Poses das plantas nos mapas do sol, no mesmo SSBO, depois das da câmera.
+constexpr uint32_t plantCastLimit = 32768;
+// Tangente da altura da luz até onde um cartão de pé ainda faz a sombra da planta.
+constexpr float cardSteep = .8f;
 constexpr vk::Extent2D fixedSize{512, 512};
 constexpr float fixedNear = .05f, fixedFar = 12.f; // repetidos em penumbra.slang; 12 m é o maior alcance de uma luz
 constexpr vk::Extent2D shadowSize{4096, 4096}, farShadowSize{2048, 2048};
@@ -219,6 +223,7 @@ struct SunMap {
     glm::mat4 vp{0};
     SunRegion dirty;
     glm::vec3 direction{};
+    glm::vec3 eye{};           // Vista de quando o mapa foi refeito inteiro.
     float half = 0;            // Zero: ajustado à cena.
     float angularBudget = 0;   // Tangente que a luz pode girar antes de refazer o mapa.
 
@@ -238,6 +243,16 @@ struct SunMap {
     }
 
     void include(const Bounds& b) { dirty.include(b,vp,size); }
+};
+
+// As plantas de um mapa do sol. A escolha entre malha e cartão sai da vista e da luz guardadas em `map`, para que
+// refazer só um trecho repita a do mapa inteiro.
+struct SunPlants {
+    Buffer& poses;
+    uint32_t used = 0; // Já gravadas neste quadro.
+    const SunMap* map = nullptr;
+    bool distant = false; // O último mapa: todas em cartão.
+    float least = 0; // Menor altura desenhada, em metros.
 };
 
 // O mapa sem o que se move, para não refazer casas e chão a cada quadro.
@@ -305,16 +320,21 @@ struct Scene {
             result.rotation.w = core;
             if (fade > 0) {
                 const auto offset = eye - item->bounds.center;
-                const auto n = glm::normalize(glm::vec2(offset.x,offset.z));
-                const glm::vec2 axis(result.rotation);
-                const float angle = std::atan2(glm::dot(axis,n),axis.x*n.y-axis.y*n.x);
-                result.positionScale = glm::vec4(item->bounds.center,result.positionScale.w);
-                result.rotation = {n.y,-n.x,fade,angle*(4.f/3.14159265f)};
+                result = facing(*item,glm::normalize(glm::vec2(offset.x,offset.z)),fade);
             }
             return result;
         }
+        // O cartão de pé no centro da planta, virado para `n` no plano XZ.
+        static Studio::Transform facing(const Studio::Instance& item, glm::vec2 n, float fade) {
+            const glm::vec2 axis(item.transform.rotation);
+            const float angle = std::atan2(glm::dot(axis,n),axis.x*n.y-axis.y*n.x);
+            return {glm::vec4(item.bounds.center,item.transform.positionScale.w),
+                    {n.y,-n.x,fade,angle*(4.f/3.14159265f)}};
+        }
     };
     std::vector<PlantDraw> plantItems; // Plantas vistas pela câmera; ver gatherPlants.
+    struct PlantCast { const Studio::Instance* item; uint32_t model; uint8_t level; bool card; float ahead; };
+    std::vector<PlantCast> plantCasts; // Reaproveitada a cada mapa; ver castPlants.
     size_t plantsWhole = 0; // As primeiras de plantItems, malha ou cartão sem pontilhado: entram em drawDepth.
     float plantSpan = 0; // Menor altura desenhada a 1 m do olho; ver select.
     float clearing = 0; // Metros até onde a folhagem se abre em volta da lente; zero não abre. Ver View::clearing.
@@ -858,13 +878,72 @@ struct Scene {
         return triangles;
     }
 
+    // As plantas num mapa do sol, um desenho por modelo e nível. Onde a câmera já mostra o cartão, a sombra também sai
+    // de um, virado para a luz: a malha inteira de milhares de árvores custava dezenas de milissegundos. `deviation`
+    // como em drawVisible.
+    void castPlants(vk::CommandBuffer cmd, const Frustum& frustum, SunPlants& plants, float deviation) {
+        const auto& map = *plants.map;
+        const glm::vec2 level(map.direction.x,map.direction.z);
+        const float flat = glm::length(level);
+        const bool cards = map.half > 0 && map.direction.y < cardSteep*flat;
+        plantCasts.clear();
+        // Levas da luz para trás: a planta da frente já encobre as outras, e o recorte por alfa delas nem é lido. Dentro
+        // da leva, as de mesma malha se juntam.
+        constexpr size_t wave = 64;
+        for (const auto& item : studio.instances) {
+            if (!planted(item) || item.hidden || 2.f*item.bounds.half.y < plants.least || !frustum.sees(item.bounds)) continue;
+            const float scale = item.transform.positionScale.w;
+            const float ahead = glm::dot(map.direction,item.bounds.center);
+            const glm::vec2 away(item.bounds.center.x-map.eye.x,item.bounds.center.z-map.eye.z);
+            // A distância em que gatherPlants termina a troca.
+            if (cards && item.cardStart > 0 && (plants.distant || glm::length(away) > 1.25f*item.cardStart*scale))
+                plantCasts.push_back({&item,item.card,0,true,ahead});
+            else plantCasts.push_back({&item,item.model,coarsest(deviation/scale),false,ahead});
+        }
+        std::sort(plantCasts.begin(),plantCasts.end(),[](const PlantCast& a, const PlantCast& b) { return a.ahead > b.ahead; });
+        for (size_t start = 0; start < plantCasts.size(); start += wave)
+            std::sort(plantCasts.begin()+start,plantCasts.begin()+std::min(start+wave,plantCasts.size()),
+                      [](const PlantCast& a, const PlantCast& b) {
+                          return std::tuple(a.model,a.level) < std::tuple(b.model,b.level);
+                      });
+        const auto pose = [&](const PlantCast& plant) {
+            if (!plant.card) return plant.item->transform;
+            auto result = PlantDraw::facing(*plant.item,level/flat,1);
+            // À frente do centro, como a copa que ele substitui: a própria planta segue na sombra dela. Andar na
+            // direção da luz não muda a silhueta no mapa.
+            const auto& half = plant.item->bounds.half;
+            result.positionScale += glm::vec4(map.direction*(.5f*std::min(half.x,half.z)),0);
+            return result;
+        };
+        const size_t posed = std::min<size_t>(plantCasts.size(),plantCastLimit-plants.used);
+        const uint32_t first = plantLimit+plants.used;
+        auto* poses = static_cast<Studio::Transform*>(plants.poses.mapped)+first;
+        for (size_t i = 0; i < posed; ++i) poses[i] = pose(plantCasts[i]);
+        if (posed) check(vmaFlushAllocation(plants.poses.allocator,plants.poses.memory,first*sizeof(Studio::Transform),
+                                            posed*sizeof(Studio::Transform)));
+        plants.used += uint32_t(posed);
+        for (size_t start = 0, end; start < plantCasts.size(); start = end) {
+            const auto& head = plantCasts[start];
+            const auto mesh = studio.levels[head.model][head.level];
+            end = start+1;
+            if (start < posed) {
+                while (end < posed && plantCasts[end].model == head.model && plantCasts[end].level == head.level) ++end;
+                cmd.drawIndexed(mesh.count,uint32_t(end-start),mesh.first,0,plantBase+first+uint32_t(start));
+            } else {
+                const auto placed = pose(head);
+                cmd.pushConstants(*layout,vk::ShaderStageFlagBits::eVertex,sizeof(glm::mat4),sizeof(placed),&placed);
+                cmd.drawIndexed(mesh.count,1,mesh.first,0,2);
+            }
+        }
+    }
+
     // Unir vizinhos visíveis sem criar uma lista de comandos por câmera.
     // A câmera principal também descarta os lotes cobertos pelas paredes.
     // Lâmpada, lanterna e sonda passam em `from` as paredes vistas do seu próprio centro.
     // `deviation` é o desvio tolerado a 1 m desse centro; no sol, sem `from`, a qualquer distância.
     bool drawVisible(vk::CommandBuffer cmd, const glm::mat4& vp, Pass pass, float deviation = 0,
                      const Visibility* from = nullptr, Buffer* plants = nullptr, bool closed = false,
-                     Layer layer = Layer::All) {
+                     Layer layer = Layer::All, SunPlants* casters = nullptr) {
         Frustum frustum(vp);
         auto allowed = [&](const Bounds& b) { return from ? deviation*b.distance(from->eye) : deviation; };
         Run run{cmd};
@@ -897,7 +976,7 @@ struct Scene {
         if (plants && !closed) gatherPlants(frustum,*plants);
         for (const auto& item : studio.instances) {
             if (!layered(layer,false,false)) break;
-            if (item.hidden || (plants && planted(item)) || !frustum.sees(item.bounds)) continue;
+            if (item.hidden || ((plants || casters) && planted(item)) || !frustum.sees(item.bounds)) continue;
             // Nada fica de pé onde o relevo já acabou.
             if (pass == Pass::Surfaces && sectors.active() && item.bounds.distance(camera.eye) >= sectors.ground()) continue;
             if (!bound) {
@@ -913,7 +992,15 @@ struct Scene {
             cmd.drawIndexed(mesh.count,1,mesh.first,0,2);
         }
         select(Pass::Surfaces);
-        // Sombras e sondas mantêm a silhueta 3D vista da luz, acima; os cartões são só da câmera.
+        if (casters && layered(layer,false,false) && !studio.instances.empty()) {
+            if (!bound) {
+                cmd.bindVertexBuffers(0,vk::Buffer(models->handle),vk::DeviceSize(0));
+                cmd.bindIndexBuffer(models->handle,studio.vertexBytes,vk::IndexType::eUint32);
+                bound = true;
+            }
+            castPlants(cmd,frustum,*casters,deviation);
+        }
+        // As sombras das lâmpadas e as sondas mantêm a silhueta 3D, acima; os cartões são da câmera e do sol.
         if (plants && !plantItems.empty()) {
             if (!bound) {
                 cmd.bindVertexBuffers(0,vk::Buffer(models->handle),vk::DeviceSize(0));
@@ -1072,7 +1159,7 @@ struct Scene {
     bool cast(vk::CommandBuffer cmd, vk::ImageView face, vk::Extent2D size, const glm::mat4& vp,
               vk::Rect2D area = {}, const Visibility* from = nullptr,
               float nearest = 0, const glm::mat4* walls = nullptr, bool distant = false, Layer layer = Layer::All,
-              const glm::mat4* lens = nullptr) {
+              const glm::mat4* lens = nullptr, SunPlants* casters = nullptr) {
         auto cull = lens ? *lens : vp;
         if (area.extent.width) {
             // O recorte só muda o teste dos lotes, não a projeção usada no desenho.
@@ -1090,7 +1177,7 @@ struct Scene {
         bindGeometry(cmd);
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
         bool wind = drawVisible(cmd, cull, Pass::Shadows,
-            studio.distances.shadow()*pixelSize(vp,float(size.width),float(size.height)), from, nullptr, false, layer);
+            studio.distances.shadow()*pixelSize(vp,float(size.width),float(size.height)), from, nullptr, false, layer, casters);
         bool cutoutBound = false;
         const Frustum shadowFrustum(cull);
         if (sectors.active()) {
@@ -1135,7 +1222,9 @@ struct Scene {
     // Refaz o que mudou nos mapas do sol. Sem exterior, um só mapa ajustado à cena; com ele,
     // o próximo acompanha a vista e os largos cobrem o resto do alcance. `cut`: a vista pulou e nenhum mapa espera a vez.
     // Diz se a iluminação dos mapas mudou de direção ou se algum mapa largo foi refeito.
-    bool castSun(vk::CommandBuffer cmd, glm::vec3 direction, glm::vec3 eye, double time, bool cut, bool exact, auto stamp) {
+    bool castSun(vk::CommandBuffer cmd, glm::vec3 direction, glm::vec3 eye, double time, bool cut, bool exact, Buffer& poses,
+                 auto stamp) {
+        SunPlants plants{poses};
         const bool windMoved = time != sunTime;
         sunTime = time;
         const auto view = glm::lookAt(direction, glm::vec3(0), glm::vec3(0,1,0));
@@ -1167,6 +1256,7 @@ struct Scene {
                     high = {center+half,high.z};
                 }
                 rotated |= map.direction != direction;
+                map.eye = eye;
                 map.orient(direction,high-low);
                 map.vp = glm::ortho(low.x,high.x,low.y,high.y,-high.z,-low.z) * view;
                 if (!distant) sunScale = {1.f/glm::vec2(high-low), high.z-low.z, 0.f};
@@ -1174,6 +1264,9 @@ struct Scene {
             const vk::Rect2D area = full ? vk::Rect2D{} : map.dirty.area(map.size);
             const bool altered = full || area.extent.width;
             const uint32_t mapIndex = distant ? layer+1 : 0;
+            plants.map = &map;
+            plants.distant = distant && !still;
+            plants.least = distant ? 4.f*map.half/float(map.size.width) : 0.f; // Dois texels, como nos setores.
             if (still) {
                 if (!distant && (full || windMoved)) restless();
                 if (!altered && (still->stale.set.none() || (distant && !midDue))) return false;
@@ -1182,7 +1275,7 @@ struct Scene {
                 map.dirty = {};
                 if (full) still->stale.set.set();
                 stamp(mapIndex,uint32_t(still->stale.set.count())*(map.size.width/SunTiles::side)*(map.size.height/SunTiles::side));
-                if (altered) castStill(cmd,map,*still,area,full,distant);
+                if (altered) castStill(cmd,map,*still,area,full,distant,plants);
                 castLive(cmd,map,*still,image,face,layer,full,distant);
                 stamp(mapIndex,0);
                 return true;
@@ -1196,7 +1289,7 @@ struct Scene {
             transition(cmd, image.handle, range, full ? Layout::eUndefined : Layout::eShaderReadOnlyOptimal,
                        Layout::eDepthStencilAttachmentOptimal,
                        Stage::eFragmentShader, Access::eShaderSampledRead, depthStages, Access::eDepthStencilAttachmentWrite);
-            cast(cmd, face, map.size, map.vp, area, nullptr, 0, nullptr, distant);
+            cast(cmd, face, map.size, map.vp, area, nullptr, 0, nullptr, distant, Layer::All, nullptr, &plants);
             transition(cmd, image.handle, range, Layout::eDepthStencilAttachmentOptimal, Layout::eShaderReadOnlyOptimal,
                        depthStages, Access::eDepthStencilAttachmentWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
             stamp(mapIndex,0);
@@ -1237,12 +1330,14 @@ struct Scene {
     }
 
     // Refaz em `area` a cópia parada; vazia, o mapa todo.
-    void castStill(vk::CommandBuffer cmd, const SunMap& map, const SunStill& still, vk::Rect2D area, bool full, bool distant) {
+    void castStill(vk::CommandBuffer cmd, const SunMap& map, const SunStill& still, vk::Rect2D area, bool full, bool distant,
+                   SunPlants& plants) {
         const auto& image = still.image;
         transition(cmd, image.handle, image.range, full ? Layout::eUndefined : Layout::eTransferSrcOptimal,
                    Layout::eDepthStencilAttachmentOptimal, Stage::eTransfer, Access::eTransferRead,
                    depthStages, Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite);
-        cast(cmd, *image.view, map.size, map.vp, area, nullptr, 0, nullptr, distant, distant ? Layer::Fixed : Layer::Still);
+        cast(cmd, *image.view, map.size, map.vp, area, nullptr, 0, nullptr, distant, distant ? Layer::Fixed : Layer::Still,
+             nullptr, &plants);
         transition(cmd, image.handle, image.range, Layout::eDepthStencilAttachmentOptimal, Layout::eTransferSrcOptimal,
                    depthStages, Access::eDepthStencilAttachmentWrite, Stage::eTransfer, Access::eTransferRead);
     }

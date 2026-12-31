@@ -152,7 +152,7 @@ struct Frame {
         constexpr auto written = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
         uniforms.create(gpu, sizeof(Uniforms), vk::BufferUsageFlagBits::eUniformBuffer, written);
         lights.create(gpu, ScreenLights::bytes, vk::BufferUsageFlagBits::eStorageBuffer, written);
-        plants.create(gpu, plantLimit*sizeof(Studio::Transform), vk::BufferUsageFlagBits::eStorageBuffer, written);
+        plants.create(gpu, (plantLimit+plantCastLimit)*sizeof(Studio::Transform), vk::BufferUsageFlagBits::eStorageBuffer, written);
         weatherCover = std::make_unique<Buffer>(MemoryKind::Upload);
         weatherCoverCapacity = sizeof(uint32_t);
         weatherCover->create(gpu, weatherCoverCapacity, vk::BufferUsageFlagBits::eStorageBuffer, written);
@@ -236,7 +236,7 @@ struct Frame {
         vk::DescriptorBufferInfo lists[] = {{lights.handle, 0, ScreenLights::lightBytes},
                                             {lights.handle, ScreenLights::lightBytes, VK_WHOLE_SIZE}};
         vk::DescriptorImageInfo farImage{*scene.depthSampler, *scene.farShadow.view, sampled};
-        vk::DescriptorBufferInfo poses{plants.handle, 0, plantLimit*sizeof(Studio::Transform)};
+        vk::DescriptorBufferInfo poses{plants.handle, 0, VK_WHOLE_SIZE};
         vk::DescriptorBufferInfo materials{scene.stream.table.handle,0,VK_WHOLE_SIZE};
         vk::DescriptorBufferInfo cover{weatherCover->handle,0,VK_WHOLE_SIZE};
         vk::DescriptorImageInfo high[4];
@@ -1507,7 +1507,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     if (exactSun && lightMoved) probePending |= ProbeShadows;
     if (scene.sectors.active() || lightMoved ||
         (view.shadows && (moving || !previous.shadows || stale(scene.sunTime,60)))) {
-        if (scene.castSun(cmd, direction, view.eye, view.time, jumped && !feedFrame,exactSun,stampMap))
+        if (scene.castSun(cmd, direction, view.eye, view.time, jumped && !feedFrame,exactSun,frame.plants,stampMap))
             probePending |= ProbeShadows;
     }
     if (traceShadows) for (uint32_t map = 0; map < ShadowTrace::maps; ++map)

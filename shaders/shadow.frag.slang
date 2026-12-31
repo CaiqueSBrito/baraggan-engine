@@ -22,7 +22,13 @@ void main([[vk::location(0)]] float2 uv,
     int source = int(round(layer));
     float2 dx = ddx(uv), dy = ddy(uv);
     if (family < 0.) {
+#ifdef DEPTH_PREPASS
         float3 at = cardAddress(-1. - family,uv,dx,dy,position.xy,frame.screen.z);
+#else
+        // No mapa de sombra o sorteio fica preso ao cartão: a silhueta passa de uma vista a outra aos poucos e não
+        // ferve quando o sol gira.
+        float3 at = cardAddress(-1. - family,uv,dx,dy,floor(uv*float2(60.,120.)),0.);
+#endif
         if (modelColor.SampleLevel(float3(at.xy,source - modelBase),at.z).a < cardCutoff) discard;
         return;
     }
