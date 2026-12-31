@@ -135,6 +135,9 @@ struct NpcRuntime {
     bool explicitOrder{};
     bool reconsiderCompleted{};
     bool retryRoute{};
+    double stayed{};                   // Segundos do relógio no destino da regra concluída.
+    std::optional<std::size_t> rested; // Regra que cumpriu a permanência e cede a vez.
+    bool borrowed{};                   // Outro sistema moveu o corpo no último passo; ver Host::npcPuppet.
 };
 
 // Números gravados nos alvos: nome → ID → valor. Zero não ocupa lugar.
@@ -187,6 +190,8 @@ struct Machine::Impl {
     intelligence::Monitor intelligenceMonitor{};
     std::vector<CognitionPulse> intelligencePulses;
     double intelligenceTime{};
+    double clockStep{};                // Segundos do relógio neste avanço; sem relógio, os do quadro.
+    std::optional<double> clockMinute; // Minuto do dia; nulo sem relógio.
     std::vector<std::size_t> intelligenceArrivals;
     std::vector<std::string> commonNames; // Variáveis de partida.
     std::vector<PinType> commonTypes;
@@ -234,8 +239,12 @@ struct Machine::Impl {
     void takeNpc(std::uint32_t npc, Host& host);
     void endWalk(std::size_t npc);
     bool beginWalk(std::size_t, glm::vec3, std::string_view id, float pace, std::uint32_t owner, std::uint32_t node, Navigator&, bool waitForPath = false);
+    // Onde o NPC para diante do destino de uma regra do perfil, que pode ser o centro de um móvel; nulo: não há lado livre.
+    // `kept` é o ponto de uma marcha já começada, mantido enquanto servir.
+    std::optional<glm::vec3> profileStop(std::size_t npc, std::size_t place, const Navigator&, std::optional<glm::vec3> kept = {}) const;
     void beginSpeech(std::size_t, const NpcLine&, float, Host&, std::uint64_t interview = 0);
-    void stepIntelligence(std::size_t npc, Host& host, double seconds, std::optional<glm::vec3> observer);
+    void stepIntelligence(std::size_t npc, Host& host, double seconds, std::optional<glm::vec3> observer,
+                          const std::optional<NpcPuppet>& puppet);
     bool finishIntelligence(std::size_t, std::uint64_t, intelligence::Phase, Host*,
                             intelligence::Reason reason = intelligence::Reason::Eligible);
     void reportIntelligenceController(std::size_t npc, intelligence::Reason owner, std::optional<glm::vec3> destination) const;

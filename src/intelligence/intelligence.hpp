@@ -20,13 +20,18 @@ enum class Condition { Walking, OwnState, ClockBetween, Count };
 enum class Effect { Mood, AnimationParameter };
 enum class Curve { Linear, Quadratic };
 enum class Truth { Unknown, No, Yes };
-enum class Reason { Eligible, Physical, Reserved, Explicit, MissingBinding, TargetUnavailable, NavigationUnavailable, CapabilityUnavailable, ConditionUnknown, ConditionFalse, StateUnavailable, ObservationMissing, ObservationExpired, PathBlocked, DestinationUnreachable };
+enum class Reason { Eligible, Physical, Reserved, Explicit, MissingBinding, TargetUnavailable, NavigationUnavailable, CapabilityUnavailable, ConditionUnknown, ConditionFalse, StateUnavailable, ObservationMissing, ObservationExpired, PathBlocked, DestinationUnreachable, StayFinished };
 enum class Stimulus { Noise, Help, Presence };
 enum class Sense { Hearing, Sight };
 struct Observation { Stimulus stimulus{}; Sense sense{}; double at{}; float confidence{}; GlobalPoint point{}; std::string source; };
 struct Slice { size_t start{}, count{}; };
 struct Factor { size_t trait{}; double weight{}; Curve curve{}; };
-struct Binding { std::string target; float pace{1}; std::string mood; double helpValidity{}; };
+struct Hours { int from{}, to{}; }; // Minutos do dia: `from` entra, `to` não; cruza a meia-noite.
+struct Binding {
+    std::string target; float pace{1}; std::string mood; double helpValidity{};
+    std::optional<Hours> hours;
+    double stay{}; // Minutos do relógio no destino antes de ceder a vez; zero: até outra regra vencer.
+};
 struct Rule {
     std::string id; Action action{}; size_t objective{}; int priority{};
     Slice conditions, effects, factors; std::optional<Binding> binding;
@@ -57,6 +62,7 @@ private:
 };
 struct Input {
     std::span<const double> traits; std::array<Truth, size_t(Condition::Count)> conditions{};
+    std::optional<double> minute; // Minuto do dia; nulo: não há relógio.
     std::optional<size_t> current; Reason takeover{Reason::Eligible}; const void* context{};
     Reason (*available)(const void*, const Rule&){};
 };

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -120,6 +121,9 @@ struct Exploration::Lights final : Host {
     std::optional<vec3> player() override { return house.feet(); }
     Navigator* navigator() override { return house.navigation.get(); }
     bool npcBusy(std::string_view id) override { return house.claimed(id); }
+    std::optional<NpcPuppet> npcPuppet(std::string_view id) override {
+        return house.puppets && house.claimed(id) ? house.puppets(id) : std::nullopt;
+    }
     glm::vec3 npcCognitionLocal(GlobalPoint point) const override { return house.room.frame.toLocal(point).value; }
     bool npcCognitionReady(vec3 local) override {
         const auto& grid = house.room.heightGrid;
@@ -440,13 +444,25 @@ void Exploration::sit(View& view, vec3 at, float eyes) {
 
 void Exploration::bindCognition(const std::filesystem::path& folder) {
     const auto path = folder / "inteligencia.vig";
-    auto approved = std::filesystem::exists(path)
-        ? std::make_shared<const intelligence::Package>(intelligence::Package::load(path)) : nullptr;
+    std::shared_ptr<const intelligence::Package> approved;
+    if (std::filesystem::exists(path)) try {
+        approved = std::make_shared<const intelligence::Package>(intelligence::Package::load(path));
+    } catch (const std::exception& error) { // Sem perfis, a partida segue com a rotina da cena.
+        std::cerr << path.string() << " recusado: " << error.what() << '\n';
+    }
     bindCognition(std::move(approved));
 }
 
+void Exploration::bindProfiles(const std::shared_ptr<const intelligence::Package>& package) {
+    if (!machine || !package) return;
+    machine->bindIntelligence(package, [&](std::string_view id) -> std::optional<vec3> {
+        const Thing* thing = room.thing(id);
+        return thing && thing->kind != Target::Kind::Rule ? std::optional(thing->at) : std::nullopt;
+    });
+}
+
 void Exploration::bindCognition(std::shared_ptr<const intelligence::Package> approved) {
-    if (machine && approved) machine->bindIntelligence(approved);
+    bindProfiles(approved);
     cognitivePackage = std::move(approved);
 }
 
@@ -472,7 +488,7 @@ void Exploration::restart() {
             throw std::runtime_error("a regra \"" + rule + "\" não existe neste lugar ou não tem blueprint. "
                                      "Prepare a ocorrência ou tire a regra dela.");
     machine = room.blueprints ? std::make_shared<Machine>(*room.blueprints,room.lightIds,cited) : nullptr;
-    if (machine && cognitivePackage) machine->bindIntelligence(cognitivePackage);
+    bindProfiles(cognitivePackage);
     if (machine && machine->empty() && !machine->hasIntelligence() &&
         std::ranges::none_of(machine->npcs(), [&](const auto& npc) { return rootRigs.contains(npc.id); }))
         machine.reset();
@@ -535,7 +551,11 @@ bool Exploration::resume(const Ticket& ticket, std::size_t exit, std::span<const
     return machine->resume(ticket,exit,host,out);
 }
 
-void Exploration::reserve(std::function<bool(std::string_view)> cast) { reserved = std::move(cast); }
+void Exploration::reserve(std::function<bool(std::string_view)> cast,
+                          std::function<std::optional<NpcPuppet>(std::string_view)> puppet) {
+    reserved = std::move(cast);
+    puppets = std::move(puppet);
+}
 
 void Exploration::bar(std::span<const uint8_t> locked) {
     locks.assign(locked.begin(),locked.end());

@@ -169,6 +169,10 @@ public:
     [[nodiscard]] float rootFootGround(glm::vec3 at) const;
     // Ponto livre mais próximo ao lado do corpo que está sob os pés, no caminho deles ou os prende.
     std::optional<glm::vec3> aside(glm::vec3 feet, const Traveler& traveler) const;
+    // Onde ficar para usar o que está em `at`: ali mesmo, se o corpo cabe; senão, o ponto livre mais próximo no piso do
+    // mesmo cômodo, a até `besideReach` do centro e de onde se sai. Nulo: não há.
+    std::optional<glm::vec3> beside(glm::vec3 at, const Traveler& traveler) const;
+    static constexpr float besideReach = 1.28f;
 
 private:
     struct Surfaces;

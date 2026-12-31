@@ -234,9 +234,13 @@ void validateIntelligenceScenario(const nlohmann::json& scenario) {
     text(scene["package"], 4096, "scene.package");
     text(scene["revision"], 128, "scene.revision");
     const auto& start = scenario["start"];
-    object(start, {"eye", "forward"}, {}, "start");
+    object(start, {"eye", "forward"}, {"hour"}, "start");
     point(start["eye"], false, "start.eye");
     point(start["forward"], true, "start.forward");
+    if (start.contains("hour")) {
+        const auto& hour = start["hour"];
+        if (!hour.is_number() || !(hour.get<double>() >= 0 && hour.get<double>() < 24)) invalid("start.hour");
+    }
     const auto ticks = unsignedInteger(scenario["ticks"], 3600, "ticks");
     if (!ticks) invalid("ticks");
     unsignedInteger(scenario["seed"], std::numeric_limits<uint32_t>::max(), "seed");

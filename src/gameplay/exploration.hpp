@@ -128,7 +128,9 @@ public:
     // As marcas de um NPC da planta: as da máquina, se ele está nela; senão as da planta.
     std::span<const Mark> marks(const PlacedActor& placed) const;
     // NPCs que a ocorrência comanda por conta própria: os blueprints não os mudam, e eles saem de npcs().
-    void reserve(std::function<bool(std::string_view)> cast);
+    // `puppet`: o corpo dos que ainda aceitam as decisões do perfil deles.
+    void reserve(std::function<bool(std::string_view)> cast,
+                 std::function<std::optional<NpcPuppet>(std::string_view)> puppet = {});
     // Varre uma esfera (raio zero: um raio) pela casa sólida, com portas e móveis onde estão.
     // `through`: os corpos desta peça não contam.
     RayHit sweep(glm::vec3 origin, glm::vec3 direction, float limit, float radius = 0, const Thing* through = nullptr) const;
@@ -202,6 +204,7 @@ private:
     friend struct Snapshot;
 
     void bindCognition(std::shared_ptr<const intelligence::Package> approved);
+    void bindProfiles(const std::shared_ptr<const intelligence::Package>& package); // Na máquina de agora.
     void bindAnimationState(const std::filesystem::path& folder, const std::shared_ptr<const intelligence::Package>* candidate);
 
     const Room& room;
@@ -292,6 +295,7 @@ private:
     };
     const AnimationOps* animationOps = nullptr;
     std::function<bool(std::string_view)> reserved;
+    std::function<std::optional<NpcPuppet>(std::string_view)> puppets;
     std::set<std::string, std::less<>> unseen; // NPCs e peças que uma regra escondeu.
     std::vector<std::string> cited;            // Regras desligadas que esta partida usa.
     // Nasce com a cena, se ela tem NPC; sem nenhum, quando uma regra pergunta por um caminho.

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -77,6 +78,17 @@ struct AnimationOrder {
 };
 struct AnimationReply { std::uint32_t execution{}; std::string_view reason; };
 
+// Para onde o perfil manda um NPC que outro sistema move. `target` vale enquanto a máquina existir.
+struct NpcDirective { std::string_view target; glm::vec3 point{}; float pace = 1; std::uint64_t serial{}; };
+// O corpo desse NPC, contado por quem o move. Enquanto `free` é falso o perfil não decide.
+struct NpcPuppet {
+    glm::vec3 feet{};
+    float yaw = 0;
+    bool settled = false; // Falso até o primeiro quadro: a decisão que veio do save espera.
+    bool free = false, walking = false;
+    std::uint64_t arrived{}, failed{}; // `serial` da ordem em cujo destino ele está, e da que não alcançou.
+};
+
 // Ações do jogo chamadas pela máquina; o chamador decide como aplicar luz e ligação.
 struct Host {
     virtual void light(std::uint32_t light, LightAction action) = 0;
@@ -90,6 +102,8 @@ struct Host {
     virtual std::optional<glm::vec2> npcRoot(std::string_view, float) { return std::nullopt; }
     virtual void door(int) {} // Porta que um NPC empurra neste passo.
     virtual bool npcBusy(std::string_view) { return false; }
+    // Só para NPC ocupado (`npcBusy`): o corpo dele, se quem o move aceita as decisões do perfil.
+    virtual std::optional<NpcPuppet> npcPuppet(std::string_view) { return std::nullopt; }
     virtual bool npcCognitionReady(glm::vec3) { return false; }
     virtual glm::vec3 npcCognitionLocal(GlobalPoint point) const { return OriginFrame{}.toLocal(point).value; }
     virtual void cutNpcSpeech(std::string_view) {}
@@ -126,7 +140,9 @@ public:
     // Luzes que só um alvo escolhido na partida alcança: começam acesas, como as que ninguém controla.
     LightMask wired() const;
     std::span<const NpcState> npcs() const;
-    void bindIntelligence(std::shared_ptr<const intelligence::Package>);
+    // `place`: o ponto da planta de um destino do perfil que nenhuma regra cita; nulo se a peça não existe.
+    void bindIntelligence(std::shared_ptr<const intelligence::Package>,
+                          const std::function<std::optional<glm::vec3>(std::string_view)>& place = {});
     bool hasIntelligence() const;
     bool hasIntelligence(std::string_view npc) const;
     // Bytes de campos e arrays cognitivos vivos, sem pacote, heap interno de contêineres ou outros domínios.
@@ -142,6 +158,8 @@ public:
         bool routed{};
     };
     [[nodiscard]] std::optional<NpcActing> npcActing(std::size_t index) const;
+    // A ordem de marcha em vigor, também depois da chegada; nulo: o perfil não manda andar agora.
+    [[nodiscard]] std::optional<NpcDirective> npcDirective(std::string_view npc) const;
     struct IntelligenceStatus {
         std::string_view profile, revision, rule;
         std::uint64_t serial{};

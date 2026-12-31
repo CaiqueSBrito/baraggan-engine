@@ -132,7 +132,7 @@ nlohmann::json optionalNumber(const std::optional<std::uint64_t>& value) {
 }
 
 nlohmann::json runArm(const nlohmann::json& scenario, std::shared_ptr<const intelligence::Package> package,
-                      std::uint32_t population, std::uint32_t warmup) {
+                      std::uint32_t population, std::uint32_t warmup, nlohmann::json& notes) {
     const bool active = static_cast<bool>(package);
     IntelligenceStage stage(scenario, std::move(package));
     const auto* machine = stage.machine();
@@ -146,7 +146,7 @@ nlohmann::json runArm(const nlohmann::json& scenario, std::shared_ptr<const inte
         }
     }
     if ((active && profiled != population) || (!active && profiled != 0))
-        throw std::invalid_argument("intelligence population mismatch");
+        throw std::invalid_argument("A população pedida difere da quantidade de NPCs com perfil na cena.");
     auto monitor = sink.monitor();
     if (machine) machine->monitorIntelligence(monitor);
     const auto ticks = scenario.at("ticks").get<std::uint32_t>();
@@ -178,6 +178,7 @@ nlohmann::json runArm(const nlohmann::json& scenario, std::shared_ptr<const inte
     }
     sink.measured = false;
     if (machine) machine->monitorIntelligence({});
+    notes = stage.notes();
     std::array<std::uint64_t, 4> levels{};
     std::uint64_t unclassified = 0;
     for (const auto& [id, level] : sink.levels) {
@@ -258,13 +259,14 @@ std::pair<nlohmann::json, std::string_view> runKernel(const nlohmann::json& scen
                                                       std::uint32_t population) {
     IntelligenceStage stage(scenario, std::move(package));
     const auto* machine = stage.machine();
-    if (!machine) throw std::invalid_argument("intelligence population mismatch");
+    if (!machine) throw std::invalid_argument("A cena não tem NPC nem blueprint a medir.");
     KernelCapture capture;
     capture.limit = std::min<std::size_t>(population, 64);
     capture.snapshots.reserve(capture.limit);
     for (const auto& npc : machine->npcs())
         if (machine->hasIntelligence(npc.id)) capture.selected.emplace(npc.id, false);
-    if (capture.selected.size() != population) throw std::invalid_argument("intelligence population mismatch");
+    if (capture.selected.size() != population)
+        throw std::invalid_argument("A população pedida difere da quantidade de NPCs com perfil na cena.");
     intelligence::Monitor monitor{};
     monitor.context = &capture; monitor.evaluate = KernelCapture::evaluate; monitor.rule = KernelCapture::rule;
     machine->monitorIntelligence(monitor);
@@ -289,13 +291,15 @@ nlohmann::json measureIntelligenceScenario(const nlohmann::json& scenario,
                                           std::uint32_t population, std::uint32_t warmupTicks) {
     const auto ticks = scenario.at("ticks").get<std::uint32_t>();
     if (!package || population < 1 || population > 1000 || warmupTicks > 120 || warmupTicks >= ticks)
-        throw std::invalid_argument("invalid intelligence benchmark parameters");
-    auto baseline = runArm(scenario, nullptr, population, warmupTicks);
-    auto profiled = runArm(scenario, package, population, warmupTicks);
+        throw std::invalid_argument("Medição pedida com população ou aquecimento fora da faixa.");
+    nlohmann::json notes;
+    auto baseline = runArm(scenario, nullptr, population, warmupTicks, notes);
+    auto profiled = runArm(scenario, package, population, warmupTicks, notes);
     auto [kernel, coverage] = runKernel(scenario, std::move(package), population);
     return {{"format", 1}, {"ok", true}, {"scope", "native_intelligence"}, {"tick_hz", 60},
             {"population_requested", population}, {"baseline", std::move(baseline)},
             {"profiled", std::move(profiled)}, {"kernel", std::move(kernel)}, {"kernel_coverage", coverage},
+            {"notes", std::move(notes)},
             {"worker_threads", 1}, {"hardware_threads", std::thread::hardware_concurrency()},
             {"renderer_initialized", false}, {"lod4_coverage", "not_measured"}, {"shared_heap_bytes", nullptr}};
 }

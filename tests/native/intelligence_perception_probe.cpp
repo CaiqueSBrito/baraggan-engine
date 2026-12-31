@@ -61,6 +61,7 @@ std::string_view label(Reason reason) {
     case Reason::ObservationExpired: return "ObservationExpired";
     case Reason::PathBlocked: return "PathBlocked";
     case Reason::DestinationUnreachable: return "DestinationUnreachable";
+    case Reason::StayFinished: return "StayFinished";
     }
     throw std::logic_error("motivo cognitivo desconhecido");
 }

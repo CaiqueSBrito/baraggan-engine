@@ -26,6 +26,7 @@ constexpr std::pair<intelligence::Reason, std::string_view> reasons[] = {
     {intelligence::Reason::StateUnavailable, "state_unavailable"},
     {intelligence::Reason::ObservationMissing, "observation_missing"},
     {intelligence::Reason::ObservationExpired, "observation_expired"},
+    {intelligence::Reason::StayFinished, "stay_finished"},
     {intelligence::Reason::PathBlocked, "path_blocked"},
     {intelligence::Reason::DestinationUnreachable, "destination_unreachable"}
 };
@@ -407,7 +408,8 @@ void Machine::save(nlohmann::json& out, const Targets* targets, const OriginFram
                     {"ponto", {point.x, point.y, point.z}}, {"fonte", observation.source}, {"cumprido", request.fulfilled}};
         }
         if (!runtime.controlled && !runtime.cognition.serial) {
-            if (!help.is_null()) {
+            // Sem decisão guardada não há revisão a comparar: o pedido passageiro do corpo emprestado não vai ao arquivo.
+            if (!help.is_null() && !runtime.borrowed) {
                 out["versao"] = intelligence::transientHelpVersion;
                 out[intelligence::transientHelpKey][impl_->npcDefs[index].id] = std::move(help);
             }
@@ -428,6 +430,9 @@ void Machine::save(nlohmann::json& out, const Targets* targets, const OriginFram
                 {"regra", profile.rules[*runtime.cognition.rule].id}, {"serial", runtime.cognition.serial},
                 {"fase", savedName(runtime.cognition.phase, phases)}, {"rearmar", runtime.reconsiderCompleted},
                 {"motivo", savedName(runtime.cognitionReason, reasons)}};
+            if (runtime.stayed > 0) saved["cognicao"]["permanencia"] = runtime.stayed;
+            if (runtime.rested) saved["cognicao"]["cedeu"] = profile.rules[*runtime.rested].id;
+            if (runtime.borrowed) saved["cognicao"]["emprestado"] = true;
         }
         if (view.push != glm::vec3{}) saved["empurrao"] = {view.push.x, view.push.y, view.push.z};
         if (!view.mood.empty()) saved["humor"] = view.mood;
@@ -552,6 +557,20 @@ void Machine::restore(const nlohmann::json& in, const OriginFrame& origin) {
             {intelligence::Stimulus::Help, intelligence::Sense::Hearing, help.instant,
              help.confidence, GlobalPoint{help.global}, std::string(help.source)}, help.age, help.fulfilled};
     };
+    // O que o save guarda de um corpo emprestado ainda é do perfil e das vozes de agora.
+    const auto current = [&](std::size_t index, const Json& saved, const Json& mind) {
+        if (!impl_->intelligencePackage || impl_->intelligenceProfiles.empty()) return false;
+        const auto* profile = impl_->intelligenceProfiles[index];
+        const auto is = [&](const char* key, const std::string& value) {
+            const auto found = mind.find(key);
+            return found != mind.end() && *found == value;
+        };
+        if (!profile || !is("perfil", profile->id) || !is("revisao", profile->revision)) return false;
+        const auto help = saved.find("percepcao_ajuda");
+        if (help == saved.end() || !help->is_object() || !help->contains("fonte") || !help->at("fonte").is_string()) return true;
+        const auto* subject = impl_->intelligencePackage->subject(impl_->npcDefs[index].id);
+        return subject && std::ranges::binary_search(subject->voices, help->at("fonte").get_ref<const std::string&>());
+    };
     if (in.contains("npcs")) {
         checkObject(in["npcs"], root + ".npcs");
         for (const auto& [id, saved] : in["npcs"].items()) {
@@ -562,6 +581,17 @@ void Machine::restore(const nlohmann::json& in, const OriginFrame& origin) {
                         {"humor", "gesto", "movimento", "fala", "fala_restante", "lugar", "destino", "dono", "rota", "empurrao", "marcas", "ritmo", "cognicao", "percepcao_ajuda"});
             NpcState& view = stagedViews[index];
             NpcRuntime& runtime = stagedRuntime[index];
+            if (const auto mind = saved.find("cognicao"); mind != saved.end() && mind->is_object()) {
+                // Antes de tudo: não se descarta nem se lê o que uma versão mais nova gravou.
+                if (const auto version = mind->find("formato"); version == mind->end() || !version->is_number_integer() || *version != 1)
+                    fail(where + ".cognicao.formato: versão desconhecida");
+                if (const auto borrowed = mind->find("emprestado"); borrowed != mind->end()) {
+                    if (!borrowed->is_boolean()) fail(where + ".cognicao.emprestado: esperado verdadeiro ou falso");
+                    runtime.borrowed = borrowed->get<bool>();
+                    // O corpo está no save de quem o encena; o perfil de agora, se houver, decide de novo.
+                    if (runtime.borrowed && !current(index, saved, *mind)) continue;
+                }
+            }
             runtime.controlled = true;
             view.feet = localPosition(saved["pes"], where + ".pes", origin);
             view.yaw = static_cast<float>(numberLiteral(saved["giro"], where + ".giro"));
@@ -646,9 +676,8 @@ void Machine::restore(const nlohmann::json& in, const OriginFrame& origin) {
             if (saved.contains("cognicao")) {
                 const auto& cognitive = saved["cognicao"];
                 const std::string at = where + ".cognicao";
-                checkFields(cognitive, at, {"formato", "perfil", "revisao", "regra", "serial", "fase", "rearmar", "motivo"});
-                if (!cognitive["formato"].is_number_integer() || cognitive["formato"] != 1)
-                    fail(at + ".formato: versão desconhecida");
+                checkFields(cognitive, at, {"formato", "perfil", "revisao", "regra", "serial", "fase", "rearmar", "motivo"},
+                            {"permanencia", "cedeu", "emprestado"});
                 if (!cognitive["perfil"].is_string() || !cognitive["revisao"].is_string() ||
                     !cognitive["regra"].is_string() || !cognitive["rearmar"].is_boolean())
                     fail(at + ": campos inválidos");
@@ -699,6 +728,16 @@ void Machine::restore(const nlohmann::json& in, const OriginFrame& origin) {
                 runtime.cognition.phase = phase;
                 runtime.cognitionReason = reason;
                 runtime.reconsiderCompleted = cognitive["rearmar"].get<bool>();
+                if (cognitive.contains("permanencia")) {
+                    runtime.stayed = numberLiteral(cognitive["permanencia"], at + ".permanencia");
+                    if (!(runtime.stayed >= 0)) fail(at + ".permanencia: valor negativo");
+                }
+                if (cognitive.contains("cedeu")) {
+                    const auto rested = std::ranges::find_if(profile.rules,
+                        [&](const intelligence::Rule& entry) { return cognitive["cedeu"] == entry.id; });
+                    if (rested == profile.rules.end()) fail(at + ".cedeu: regra desconhecida");
+                    runtime.rested = static_cast<std::size_t>(rested - profile.rules.begin());
+                }
             }
         }
     }

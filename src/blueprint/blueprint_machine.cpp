@@ -1182,13 +1182,32 @@ void Machine::Impl::updateNpcs(double seconds, Host& host) {
         }
         const auto previousPhase = runtime.cognition.phase;
         const auto previousSerial = runtime.cognition.serial;
-        if (assess && intelligenceProfiles[index])
-            stepIntelligence(index, host, seconds, observer);
+        std::optional<NpcPuppet> puppet;
+        if (assess && intelligenceProfiles[index]) {
+            puppet = host.npcPuppet(npcDefs[index].id);
+            runtime.borrowed = puppet.has_value();
+            if (puppet) {
+                view.feet = puppet->feet;
+                view.yaw = puppet->yaw;
+                if (!puppet->settled) continue;
+                view.walking = puppet->walking;
+            }
+            stepIntelligence(index, host, seconds, observer, puppet);
+        }
         if ((previousPhase == intelligence::Phase::Running &&
              (runtime.cognition.serial != previousSerial || runtime.cognition.phase == intelligence::Phase::Interrupted ||
               runtime.cognition.phase == intelligence::Phase::Failed)) ||
             (runtime.cognition.serial != previousSerial && runtime.cognition.phase == intelligence::Phase::Failed)) continue;
         if (seconds == 0 && runtime.cognition.phase == intelligence::Phase::Running) continue;
+        if (puppet && cognitiveWalk(index)) { // Quem move o corpo diz quando ele chegou.
+            const auto serial = runtime.cognition.serial;
+            if (puppet->arrived == serial) {
+                if (finishIntelligence(index, serial, intelligence::Phase::Completed, &host, intelligence::Reason::Eligible))
+                    intelligenceArrivals.push_back(index);
+            } else if (puppet->failed == serial)
+                finishIntelligence(index, serial, intelligence::Phase::Failed, &host, intelligence::Reason::DestinationUnreachable);
+            continue;
+        }
         const bool speaking = cognitiveSpeech(index);
         const bool helpWalk = cognitiveWalk(index) &&
             intelligenceProfiles[index]->rules[*runtime.cognition.rule].binding->helpValidity > 0;
@@ -1262,7 +1281,13 @@ void Machine::Impl::updateNpcs(double seconds, Host& host) {
             if (helpWalk) runtime.destination = host.npcCognitionLocal(runtime.perception->help->observation.point);
             else {
                 const auto place = findDef(lugarDefs, runtime.destinationId);
-                runtime.destination = lugarDefs[place].position;
+                const auto stop = profileStop(index, place, *nav, runtime.destination);
+                if (!stop) {
+                    finishIntelligence(index, runtime.cognition.serial, intelligence::Phase::Failed, &host,
+                                       intelligence::Reason::DestinationUnreachable);
+                    continue;
+                }
+                runtime.destination = *stop;
             }
             runtime.route.clear();
             runtime.route.assigned = true;
@@ -1271,6 +1296,7 @@ void Machine::Impl::updateNpcs(double seconds, Host& host) {
         }
         runtime.route.goal = runtime.destination;
         runtime.route.assigned = true;
+        const int trials = runtime.route.trials;
         const auto progress = nav->follow(runtime.route, view.feet, view.yaw, runtime.destination,
                                           static_cast<float>(seconds), def.speed * runtime.pace, traveler, .05f,
                                           view.root ? budget : -1.f);
@@ -1303,6 +1329,11 @@ void Machine::Impl::updateNpcs(double seconds, Host& host) {
                     if (intelligenceMonitor.controller)
                         reportIntelligenceController(index, intelligence::Reason::Eligible, runtime.destination);
                 }
+                continue;
+            }
+            // Num terreno grande a procura acaba antes do destino; a seguinte tem mais fôlego, como em Navigator::seek.
+            if (cognitiveWalk(index) && runtime.route.trials > trials && trials < Navigator::farTrials) {
+                runtime.route.retry = 0;
                 continue;
             }
             runtime.failTime += static_cast<float>(seconds);
@@ -1398,6 +1429,9 @@ std::optional<std::string> Machine::Impl::advance(double seconds, Host& host) {
         clockAt = now;
     }
     drain(host);
+    clockStep = scene->clock ? clockSeconds : seconds;
+    clockMinute.reset();
+    if (scene->clock) clockMinute = std::fmod(std::round((scene->clock->start() + scene->clock->now()) * 1000), 86'400'000.) / 60'000;
     updateNpcs(seconds, host);
     updateNear(host);
     drain(host);

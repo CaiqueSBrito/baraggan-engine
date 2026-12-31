@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <unordered_set>
 #include <utility>
 
 namespace venn {
@@ -1522,5 +1523,53 @@ std::optional<vec3> Navigator::aside(vec3 feet, const Traveler& traveler) const 
     for (int y = lo.y; y <= hi.y; ++y) for (int x = lo.x; x <= hi.x; ++x)
         for (const int i : buckets[x+y*bucketSize.x]) escape(i,room->bodies[i]);
     return best;
+}
+
+std::optional<vec3> Navigator::beside(vec3 at, const Traveler& traveler) const {
+    if (walk(at,at,traveler)) return at;
+    at.y = support(*room,xz(at),at.y+.026f,terrain); // A peça pode estar sobre outra ou presa à parede.
+    if (at.y == missing) return std::nullopt;
+    if (walk(at,at,traveler)) return at;
+    Traveler still = traveler;
+    still.opens = false; // Não para no vão de uma porta fechada.
+    const auto* zone = room->zone(at+vec3(0,.04f,0));
+    const ivec2 center = index(xz(at));
+    std::vector<std::pair<float,int>> sides;
+    constexpr int extent = int(besideReach/cell);
+    for (int z = -extent; z <= extent; ++z) for (int x = -extent; x <= extent; ++x) {
+        const ivec2 pos = center+ivec2(x,z);
+        if (!contains(pos)) continue;
+        const auto [begin,end] = column(pos);
+        for (int i = begin; i < end; ++i) {
+            const vec3 p = nodes[i].p;
+            if (const float d = norm2(at-p); d <= besideReach*besideReach && std::abs(at.y-p.y) <= step &&
+                room->zone(p+vec3(0,.04f,0)) == zone && clear(p,p,still,true)) sides.push_back({d,i});
+        }
+    }
+    std::ranges::sort(sides);
+    // O vão entre a cama e a parede é o mais próximo e não serve: ninguém chega a ele. Vale o lado de onde se sai.
+    constexpr float outside = 2*besideReach;
+    std::unordered_set<int> seen;
+    std::vector<int> open;
+    for (const auto& [distance,side] : sides) {
+        if (!seen.insert(side).second) continue;
+        open.assign(1,side);
+        while (!open.empty()) {
+            const Node n = nodes[open.back()]; // Um ladrilho novo pode mover o vetor.
+            open.pop_back();
+            if (norm2(xz(n.p-at)) > outside*outside) return nodes[side].p;
+            for (int z = -1; z <= 1; ++z) for (int x = -1; x <= 1; ++x) {
+                const ivec2 pos = n.column+ivec2(x,z);
+                if ((!x && !z) || !contains(pos)) continue;
+                const auto [begin,end] = column(pos);
+                for (int i = begin; i < end; ++i)
+                    if (!seen.contains(i) && std::abs(n.p.y-nodes[i].p.y) <= step && walk(n.p,nodes[i].p,traveler)) {
+                        seen.insert(i);
+                        open.push_back(i);
+                    }
+            }
+        }
+    }
+    return std::nullopt;
 }
 } // namespace venn

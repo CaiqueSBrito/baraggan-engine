@@ -26,6 +26,7 @@
 namespace venn::diagnostics {
 namespace {
 constexpr float kStep = 1.f / 60.f;
+constexpr std::size_t maxNotes = 16;
 
 struct StageClock final : Clock {
     double first{}, seconds{}, elapsed{};
@@ -41,7 +42,7 @@ glm::vec3 point(const nlohmann::json& value) {
     for (int i = 0; i < 3; ++i) {
         const double component = value.at(i).get<double>();
         if (!std::isfinite(component) || std::abs(component) > double(std::numeric_limits<float>::max()))
-            throw std::runtime_error("Coordenada fora do alcance do palco");
+            throw IntelligenceStartError("O início pedido fica fora da cena.");
         result[i] = float(component);
     }
     return result;
@@ -98,6 +99,7 @@ struct IntelligenceStage::Impl {
     Movement movement{};
     std::size_t nextInput{};
     std::uint32_t nextTick{};
+    std::vector<std::string> notes;
 
     Impl(const nlohmann::json& source, std::shared_ptr<const intelligence::Package> candidate)
         : scenario(source), package(source.at("scene").at("package").get<std::string>()), folder(package.parent_path()) {
@@ -117,14 +119,20 @@ struct IntelligenceStage::Impl {
         Studio studio;
         auto studioPath = package;
         studio.load(room, batches, sectors, studioPath.replace_extension(".studio"));
-        if ((room.creatures && !room.creatures->at("creatures").empty()) || room.drive)
-            throw std::runtime_error("Palco não oferece domínio de criatura ou veículo");
+        // Os domínios de criatura e de veículo pedem o jogo inteiro; o ensaio segue sem eles.
+        if (room.creatures && !room.creatures->at("creatures").empty()) note("O ensaio não simula as criaturas desta cena.");
+        if (room.drive) note("O ensaio não simula o veículo desta cena.");
+        room.creatures.reset();
+        room.drive.reset();
 
         view.motion.fill({1, 0, 0, 0});
         view.origin = room.frame;
         view.eye = point(source.at("start").at("eye"));
         view.forward = direction(source.at("start").at("forward"));
-        if (!room.heightGrid) {
+        if (room.heightGrid) {
+            if (!room.heightGrid->sample(room.terrainXZ({view.eye.x, view.eye.z})))
+                throw IntelligenceStartError("O início pedido fica fora da cena.");
+        } else {
             glm::vec2 low(std::numeric_limits<float>::infinity());
             glm::vec2 high(-std::numeric_limits<float>::infinity());
             for (const auto& batch : batches) {
@@ -132,7 +140,7 @@ struct IntelligenceStage::Impl {
                 high = glm::max(high, glm::vec2(batch.center.x + batch.half.x, batch.center.z + batch.half.z));
             }
             if (view.eye.x < low.x || view.eye.x > high.x || view.eye.z < low.y || view.eye.z > high.y)
-                throw std::runtime_error("Início fora dos limites do palco");
+                throw IntelligenceStartError("O início pedido fica fora da cena.");
         }
         acoustics = std::make_unique<Acoustics>(room);
         for (std::size_t i = 0; i < studio.ambients.size(); ++i)
@@ -143,12 +151,14 @@ struct IntelligenceStage::Impl {
         player = std::make_unique<Exploration>(room, view, choosePlayer(room, folder));
         const glm::vec3 feet = view.eye - glm::vec3(0.f, player->who().eye, 0.f);
         const auto ground = player->ground(feet);
-        if (!ground || std::abs(*ground - feet.y) > .001f || !player->canStand(feet))
-            throw std::runtime_error("Início sem apoio válido no palco");
-        const float eye = view.eye.y;
+        if (!ground || std::abs(*ground - feet.y) > .5f)
+            throw IntelligenceStartError("Não há piso a até meio metro dos pés no início pedido.");
+        if (!player->canStand({feet.x, *ground, feet.z}))
+            throw IntelligenceStartError("O corpo não cabe em pé no início pedido: há uma parede ou um móvel no lugar.");
+        const float eye = view.eye.y = *ground + player->who().eye;
         player->stand(view);
         if (std::abs(view.eye.y - eye) > .001f || !player->canStand(player->feet()))
-            throw std::runtime_error("Início incompatível com o apoio no palco");
+            throw IntelligenceStartError("O piso do início pedido não sustenta o corpo.");
         view.eye.y = eye;
         player->bindAnimations(folder, std::move(candidate));
         player->attach(audio.get());
@@ -156,11 +166,11 @@ struct IntelligenceStage::Impl {
         systems.actions = &keys;
         systems.clock = &clock;
         systems.targets = &targets;
-        systems.teleport = [](NodeCall&, const Target&, std::string_view) {
-            throw std::runtime_error("Teleporte indisponível no palco");
+        systems.teleport = [](NodeCall& call, const Target&, std::string_view node) {
+            call.stop(std::string(node) + ": o ensaio não teleporta o jogador");
         };
         keys.adopt(room.blueprints.get());
-        clock.first = 3600. * room.hour.value_or(10.5f);
+        clock.first = 3600. * source.at("start").value("hour", double(room.hour.value_or(10.5f)));
         player->join(&systems);
         if (const auto* machine = player->blueprintMachine()) room.controlled = machine->controlled();
         else room.controlled.reset();
@@ -183,9 +193,12 @@ struct IntelligenceStage::Impl {
         targets.close();
     }
 
-    void checkFailure() const {
-        if (!player->failure().empty()) throw std::runtime_error("Falha de execução no palco");
+    void note(std::string_view text) {
+        if (notes.size() < maxNotes && !text.empty() && std::ranges::find(notes, text) == notes.end()) notes.emplace_back(text);
     }
+
+    // Um blueprint que para por falta de um sistema não derruba o ensaio: vira nota, e os outros seguem.
+    void checkFailure() { note(player->failure()); }
 
     void step(std::uint32_t tick) {
         if (tick != nextTick || tick >= scenario.at("ticks").get<std::uint32_t>())
@@ -240,5 +253,6 @@ IntelligenceStage::~IntelligenceStage() = default;
 const Machine* IntelligenceStage::machine() const { return impl_->player->blueprintMachine(); }
 const std::filesystem::path& IntelligenceStage::scenePackage() const { return impl_->package; }
 GlobalPoint IntelligenceStage::global(glm::vec3 local) const { return impl_->room.frame.toGlobal(LocalPoint{local}); }
+std::span<const std::string> IntelligenceStage::notes() const { return impl_->notes; }
 void IntelligenceStage::step(std::uint32_t tick) { impl_->step(tick); }
 } // namespace venn::diagnostics

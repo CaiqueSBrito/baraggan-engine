@@ -201,7 +201,6 @@ Package Package::load(const std::filesystem::path& path) {
                 row(f, 3); size_t trait = index(f[0], p.traits.size()); double weight = number(f[1], -1, 1);
                 size_t curve = index(f[2], 2); p.factors.push_back({trait, weight, curve ? Curve::Quadratic : Curve::Linear});
             }
-            if (record[4].empty()) fail("perfil sem regras");
             names.clear(); size_t cs = 0, es = 0, fs = 0;
             for (const auto& r : record[4]) {
                 row(r, 11); Rule rule; rule.id = ident(r[0]); identifier(rule.id, false);
@@ -215,7 +214,17 @@ Package Package::load(const std::filesystem::path& path) {
                 for (size_t i = rule.effects.start; i < es; ++i) if (!seenEffects.insert(p.effects[i]).second) fail("efeito duplicado");
                 for (size_t i = rule.factors.start; i < fs; ++i) if (!seenTraits.insert(p.factors[i].trait).second) fail("fator duplicado");
                 if (!r[10].is_null()) {
-                    row(r[10], 3); Binding binding;
+                    if (!r[10].is_array() || (r[10].size() != 3 && r[10].size() != 5)) fail("linha inválida");
+                    Binding binding;
+                    if (r[10].size() == 5 && !r[10][3].is_null()) {
+                        row(r[10][3], 2);
+                        if (!seenConditions.contains(Condition::ClockBetween)) fail("horário sem condição");
+                        binding.hours = {int(index(r[10][3][0], 24 * 60)), int(index(r[10][3][1], 24 * 60))};
+                    }
+                    if (r[10].size() == 5 && !r[10][4].is_null()) {
+                        if (rule.action != Action::Walk) fail("fala não admite permanência");
+                        binding.stay = number(r[10][4], .25, 720);
+                    }
                     if (r[10][0].is_array()) {
                         if (rule.action != Action::Walk) fail("fala não admite destino perceptivo");
                         row(r[10][0], 2);

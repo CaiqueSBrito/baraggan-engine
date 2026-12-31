@@ -107,7 +107,7 @@ void Exploration::bindAnimationState(const std::filesystem::path& folder,
                  return cognitivePackage->profile(npc.key()) != nullptr;
              })))) {
             machine = std::make_shared<Machine>(*room.blueprints, room.lightIds, cited);
-            if (cognitivePackage) machine->bindIntelligence(cognitivePackage);
+            bindProfiles(cognitivePackage);
             paths();
         }
     }

@@ -138,6 +138,8 @@ public:
     virtual void dress() {}
     // O NPC que o caso encena não obedece aos blueprints de atuação.
     bool claims(std::string_view id) const;
+    // O corpo de um NPC encenado que o caso deixa ao perfil dele nos momentos livres; nulo: nunca deixa.
+    virtual std::optional<NpcPuppet> puppet(std::string_view) const { return std::nullopt; }
     // `reticle`: posição da mira na tela, de 0 a 1. Devolve o topo das legendas, em pixels.
     float draw(glm::vec2 reticle, const struct Settings& settings);
     // O que o corpo do jogador e a câmera precisam saber do caso neste quadro.

@@ -6,6 +6,17 @@
 
 namespace venn::intelligence {
 
+namespace {
+Truth holds(Condition condition, const Rule& rule, const Input& input) {
+    if (condition != Condition::ClockBetween || !input.minute || !rule.binding || !rule.binding->hours)
+        return input.conditions[size_t(condition)];
+    const auto [from, to] = *rule.binding->hours;
+    const double now = *input.minute;
+    const bool inside = from <= to ? now >= from && now < to : now >= from || now < to;
+    return inside ? Truth::Yes : Truth::No;
+}
+}
+
 Decision decide(const Profile& profile, const Input& input, Trace trace) {
     Decision best, current;
     int bestGoal = 0, bestPriority = 0, currentGoal = 0, currentPriority = 0;
@@ -20,7 +31,7 @@ Decision decide(const Profile& profile, const Input& input, Trace trace) {
         if (detail.reason == Reason::Eligible) {
             for (size_t j = 0; j < rule.conditions.count; ++j) {
                 const Condition condition = profile.conditions[rule.conditions.start + j];
-                const Truth value = input.conditions[size_t(condition)];
+                const Truth value = holds(condition, rule, input);
                 if (value != Truth::Yes) {
                     detail.reason = value == Truth::Unknown ? Reason::ConditionUnknown : Reason::ConditionFalse;
                     detail.condition = condition;

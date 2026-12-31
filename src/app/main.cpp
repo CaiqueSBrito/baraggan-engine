@@ -1759,7 +1759,8 @@ class PlaySession : private Runtime {
     static void bindIncident(const SceneStage& stage, Incident& current, Fallen* bodies, Driving* car) {
         auto* owner = &current.game;
         if (bodies) owner->attachFallen(*bodies);
-        stage.player.reserve([owner](std::string_view id) { return owner->claims(id); });
+        stage.player.reserve([owner](std::string_view id) { return owner->claims(id); },
+                             [owner](std::string_view id) { return owner->puppet(id); });
         stage.targets.add([owner](std::vector<Being>& out) { owner->beings(out); },
                           [owner](glm::vec3 from, glm::vec3 way, float reach) { return owner->touch(from,way,reach); });
         stage.targets.add([people = stage.systems.people](std::vector<Being>& out) { people->beings(out); });

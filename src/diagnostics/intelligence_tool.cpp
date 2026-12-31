@@ -16,6 +16,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 
 namespace venn::diagnostics {
@@ -24,8 +25,31 @@ using Json = nlohmann::json;
 namespace fs = std::filesystem;
 constexpr std::size_t maxDocument = 16u * 1024u * 1024u;
 constexpr std::size_t maxTrace = 15u * 1024u * 1024u;
-struct Refusal { const char* code; };
-[[noreturn]] void reject(const char* code = "intelligence_bad_request") { throw Refusal{code}; }
+constexpr std::size_t maxReason = 400; // Bytes UTF-8.
+struct Refusal { const char* code; std::string_view reason; };
+[[noreturn]] void reject(const char* code = "intelligence_bad_request", std::string_view reason = {}) { throw Refusal{code, reason}; }
+
+Json refusal(const char* code, std::string_view reason) {
+    Json out = {{"format", 1}, {"ok", false}, {"code", code}};
+    if (reason.size() > maxReason) {
+        std::size_t end = maxReason;
+        while (end && (static_cast<unsigned char>(reason[end]) & 0xc0) == 0x80) --end;
+        reason = reason.substr(0, end);
+    }
+    if (!reason.empty()) out["reason"] = reason;
+    return out;
+}
+// Só as frases da própria engine: as da biblioteca padrão e do JSON vêm em inglês, e as do sistema citam arquivos.
+std::string_view spoken(const std::exception& error) {
+    if (dynamic_cast<const std::system_error*>(&error) ||
+        !(dynamic_cast<const std::runtime_error*>(&error) || dynamic_cast<const std::invalid_argument*>(&error))) return {};
+    const std::string_view text = error.what();
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const bool starts = i == 0 || std::string_view(" \t\n\"'(`:=").contains(text[i - 1]);
+        if ((starts && (text[i] == '/' || text[i] == '~')) || text[i] == '\\') return {}; // Caminho da máquina.
+    }
+    return text;
+}
 
 void shape(const Json& value, std::initializer_list<const char*> keys) {
     if (!value.is_object() || value.size() != keys.size()) reject();
@@ -140,7 +164,7 @@ const char* reason(intelligence::Reason value) {
     case R::ConditionUnknown: return "condition_unknown"; case R::ConditionFalse: return "condition_false";
     case R::StateUnavailable: return "state_unavailable"; case R::ObservationMissing: return "observation_missing";
     case R::ObservationExpired: return "observation_expired"; case R::PathBlocked: return "path_blocked";
-    case R::DestinationUnreachable: return "destination_unreachable";
+    case R::DestinationUnreachable: return "destination_unreachable"; case R::StayFinished: return "stay_finished";
     }
     throw std::runtime_error("razão inválida");
 }
@@ -264,12 +288,14 @@ int intelligenceTool(std::istream& in, std::ostream& out, std::string_view engin
                 status = 0;
             } else {
                 const auto* profile = package->profile(individual);
-                if (!profile || profile->revision != revision) reject("intelligence_revision_mismatch");
+                if (!profile || profile->revision != revision)
+                    reject("intelligence_revision_mismatch", "O pacote preparado não tem o perfil deste NPC na revisão pedida.");
                 IntelligenceStage stage(scenario, package);
                 const Machine* machine = stage.machine();
-                if (!machine) reject("intelligence_revision_mismatch");
+                if (!machine) reject("intelligence_revision_mismatch", "A cena não tem NPC nem blueprint em jogo.");
                 const auto active = machine->intelligenceStatus(individual);
-                if (!active || active->profile != profile->id || active->revision != revision) reject("intelligence_revision_mismatch");
+                if (!active || active->profile != profile->id || active->revision != revision)
+                    reject("intelligence_revision_mismatch", "O NPC ensaiado não está na cena com este perfil ativo.");
                 Fingerprint packageHash; packageHash.file("package", path);
                 Json identity = {{"engine", engine}, {"scene_revision", scenario["scene"]["revision"]},
                     {"scene_content", sceneFingerprint(scenario, stage.scenePackage())}, {"package_content", packageHash.finish()},
@@ -298,17 +324,19 @@ int intelligenceTool(std::istream& in, std::ostream& out, std::string_view engin
                     }
                     machine->monitorIntelligence({});
                     trace["entries"] = std::move(capture.entries);
-                    if (op == "simulate") { response = {{"format", 1}, {"ok", true}, {"trace", std::move(trace)}}; status = 0; }
+                    if (op == "simulate") { response = {{"format", 1}, {"ok", true}, {"notes", stage.notes()}, {"trace", std::move(trace)}}; status = 0; }
                     else { response = replayResult(compareIntelligenceReplay(request["trace"], trace)); status = response["ok"].get<bool>() ? 0 : 1; }
                 }
             }
         }
     } catch (const Refusal& error) {
-        response = {{"format", 1}, {"ok", false}, {"code", error.code}}; status = 1;
-    } catch (const std::exception&) {
-        response = {{"format", 1}, {"ok", false}, {"code", failure}}; status = 1;
+        response = refusal(error.code, error.reason); status = 1;
+    } catch (const IntelligenceStartError& error) {
+        response = refusal("intelligence_trial_start", spoken(error)); status = 1;
+    } catch (const std::exception& error) {
+        response = refusal(failure, spoken(error)); status = 1;
     }
-    std::string encoded = response.dump();
+    std::string encoded = response.dump(-1, ' ', false, Json::error_handler_t::replace);
     if (encoded.size() + 1 > maxDocument) {
         encoded = R"({"format":1,"ok":false,"code":"intelligence_trace_limit"})";
         status = 1;

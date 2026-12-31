@@ -24,11 +24,15 @@ struct DecisionContext {
     const HelpRequest* help;
     const Rule* failed{};
     bool filterFailed{};
+    bool puppet{};
+    const Rule* rested{};
 };
 
 Reason available(const void* raw, const Rule& rule) {
     const auto& ctx = *static_cast<const DecisionContext*>(raw);
     if (ctx.filterFailed && ctx.failed == &rule) return Reason::NavigationUnavailable;
+    if (ctx.rested == &rule) return Reason::StayFinished;
+    if (ctx.puppet && rule.action == Action::Speak) return Reason::CapabilityUnavailable; // A voz é de quem o encena.
     const Binding& binding = *rule.binding;
     if (rule.action == Action::Walk) {
         if (!ctx.walks) return Reason::CapabilityUnavailable;
@@ -80,7 +84,8 @@ void traceAdvantage(void* raw, double advantage) {
 }
 }
 
-void Machine::bindIntelligence(std::shared_ptr<const intelligence::Package> package) {
+void Machine::bindIntelligence(std::shared_ptr<const intelligence::Package> package,
+                               const std::function<std::optional<glm::vec3>(std::string_view)>& place) {
     auto& m = *impl_;
     if (m.intelligencePackage == package) return;
     if (m.host) throw std::logic_error("Máquina de blueprints chamada de dentro de um nó; use Systems::signals.");
@@ -104,6 +109,12 @@ void Machine::bindIntelligence(std::shared_ptr<const intelligence::Package> pack
             phase *= 1099511628211ull;
         }
         m.intelligencePulses[i].phase = phase;
+        if (!place) continue;
+        for (const auto& rule : profile->rules) {
+            if (rule.action != intelligence::Action::Walk || !rule.binding || helpRule(rule) ||
+                findDef(m.lugarDefs, rule.binding->target) != static_cast<std::size_t>(-1)) continue;
+            if (const auto at = place(rule.binding->target)) m.lugarDefs.push_back({rule.binding->target, *at});
+        }
     }
 }
 
@@ -210,6 +221,26 @@ std::optional<Machine::NpcActing> Machine::npcActing(std::size_t index) const {
     return out;
 }
 
+std::optional<NpcDirective> Machine::npcDirective(std::string_view npc) const {
+    using namespace intelligence;
+    const auto& m = *impl_;
+    if (m.intelligenceProfiles.empty()) return std::nullopt;
+    const auto index = findDef(m.npcDefs, npc);
+    if (index == static_cast<std::size_t>(-1) || !m.intelligenceProfiles[index]) return std::nullopt;
+    const auto& runtime = m.npcRuntime[index];
+    const auto& execution = runtime.cognition;
+    if (!execution.rule) return std::nullopt;
+    const auto& rule = m.intelligenceProfiles[index]->rules[*execution.rule];
+    const bool running = execution.phase == Phase::Running;
+    if (rule.action != Action::Walk ||
+        !(running || (execution.phase == Phase::Completed && runtime.cognitionReason == Reason::Eligible))) return std::nullopt;
+    if (helpRule(rule))
+        return running ? std::optional(NpcDirective{{}, runtime.destination, rule.binding->pace, execution.serial}) : std::nullopt;
+    const auto place = findDef(m.lugarDefs, rule.binding->target);
+    if (place == static_cast<std::size_t>(-1)) return std::nullopt;
+    return NpcDirective{rule.binding->target, m.lugarDefs[place].position, rule.binding->pace, execution.serial};
+}
+
 std::optional<Machine::IntelligenceStatus> Machine::intelligenceStatus(std::string_view npc) const {
     const auto index = findDef(impl_->npcDefs, npc);
     if (index == static_cast<std::size_t>(-1) || impl_->intelligenceProfiles.empty() ||
@@ -230,6 +261,17 @@ bool Machine::interruptIntelligence(std::string_view npc, Host& host) {
     Impl::Turn turn(*impl_, host);
     return impl_->finishIntelligence(index, impl_->npcRuntime[index].cognition.serial,
                                      intelligence::Phase::Interrupted, &host, intelligence::Reason::Explicit);
+}
+
+std::optional<glm::vec3> Machine::Impl::profileStop(std::size_t npc, std::size_t place, const Navigator& nav,
+                                                     std::optional<glm::vec3> kept) const {
+    const auto& def = npcDefs[npc];
+    const glm::vec3 at = lugarDefs[place].position;
+    Traveler traveler{def.radius, def.height, def.radius * 2.f, true};
+    traveler.opens = true;
+    if (kept && glm::length(xz(*kept - at)) <= Navigator::besideReach && !nav.walk(at, at, traveler) &&
+        nav.walk(*kept, *kept, traveler)) return kept;
+    return nav.beside(at, traveler);
 }
 
 bool Machine::Impl::beginWalk(std::size_t npc, glm::vec3 destination, std::string_view id, float pace,
@@ -344,7 +386,8 @@ bool Machine::Impl::finishIntelligence(std::size_t npc, std::uint64_t serial, in
     return true;
 }
 
-void Machine::Impl::stepIntelligence(std::size_t npc, Host& host, double seconds, std::optional<glm::vec3> observer) {
+void Machine::Impl::stepIntelligence(std::size_t npc, Host& host, double seconds, std::optional<glm::vec3> observer,
+                                     const std::optional<NpcPuppet>& puppet) {
     using namespace intelligence;
     if (intelligenceProfiles.empty() || !intelligenceProfiles[npc]) return;
     const auto& profile = *intelligenceProfiles[npc];
@@ -364,18 +407,29 @@ void Machine::Impl::stepIntelligence(std::size_t npc, Host& host, double seconds
     if (scene && scene->people && scene->targets) {
         if (auto target = scene->targets->named(def.id)) body = scene->people->state(*target);
     }
-    const bool walks = !body || (body->walks && body->condition != venn::Condition::Dead && !body->buried);
-    const bool physical = view.pose == kFallPose || view.pose == "Carregado" || view.pose == "Morrendo" ||
+    const bool walks = puppet || !body || (body->walks && body->condition != venn::Condition::Dead && !body->buried);
+    const bool physical = !puppet && (view.pose == kFallPose || view.pose == "Carregado" || view.pose == "Morrendo" ||
         view.pose == "Deitado" || view.pose == "Dormindo" ||
-        (body && (body->condition == venn::Condition::Dead || body->buried));
+        (body && (body->condition == venn::Condition::Dead || body->buried)));
     const bool explicitOrder = std::exchange(runtime.explicitOrder, false);
     Reason takeover = Reason::Eligible;
     if (physical) takeover = Reason::Physical;
-    else if (host.npcBusy(def.id)) takeover = Reason::Reserved;
+    else if (puppet ? !puppet->free : host.npcBusy(def.id)) takeover = Reason::Reserved;
     else if (explicitOrder || (runtime.route.assigned && !cognitiveWalk(npc)) ||
              (view.speech && !cognitiveSpeech(npc))) takeover = Reason::Explicit;
 
     auto& pulse = intelligencePulses[npc];
+    if (takeover == Reason::Eligible && execution.phase == Phase::Completed && execution.rule &&
+        (!puppet || puppet->arrived == execution.serial)) {
+        const auto& done = profile.rules[*execution.rule];
+        if (done.binding && done.binding->stay > 0 && runtime.rested != execution.rule) {
+            runtime.stayed += clockStep;
+            if (runtime.stayed >= done.binding->stay * 60) {
+                runtime.rested = execution.rule;
+                pulse.dirty = true;
+            }
+        }
+    }
     std::uint8_t level = 0;
     if (observer) {
         const double dx = double(view.feet.x) - observer->x;
@@ -411,10 +465,13 @@ void Machine::Impl::stepIntelligence(std::size_t npc, Host& host, double seconds
     pulse.dirty = false;
 
     DecisionContext context{def, view, lugarDefs, host, host.navigator(), walks, help};
+    context.puppet = puppet.has_value();
+    if (runtime.rested) context.rested = &profile.rules[*runtime.rested];
     intelligence::Input input;
     input.conditions[std::size_t(intelligence::Condition::Walking)] = view.walking ? Truth::Yes : Truth::No;
     input.conditions[std::size_t(intelligence::Condition::OwnState)] = !body ? Truth::Unknown : walks ? Truth::Yes : Truth::No;
     input.conditions[std::size_t(intelligence::Condition::ClockBetween)] = Truth::Unknown;
+    input.minute = clockMinute;
     input.takeover = takeover;
     input.context = &context;
     input.available = available;
@@ -463,6 +520,11 @@ void Machine::Impl::stepIntelligence(std::size_t npc, Host& host, double seconds
     if (execution.phase == Phase::Running) finishIntelligence(npc, execution.serial, Phase::Interrupted, &host);
     if (!decision.rule) {
         runtime.cognitionReason = trace.first;
+        if (runtime.rested) { // Ninguém tomou a vez: ela volta a quem a cedeu.
+            runtime.rested.reset();
+            runtime.stayed = 0;
+            pulse.dirty = true;
+        }
         return;
     }
     if (execution.phase == Phase::Completed && execution.rule == decision.rule && !runtime.reconsiderCompleted) {
@@ -471,6 +533,7 @@ void Machine::Impl::stepIntelligence(std::size_t npc, Host& host, double seconds
     }
     const auto& rule = profile.rules[*decision.rule];
     if (!execution.begin(*decision.rule)) return;
+    runtime.stayed = 0;
     static const EventId decided = eventNamed("ia.decidiu");
     if (decided < listeners.size() && !listeners[decided].empty())
         scene->signals.push({.event = decided, .out = {Value{.text = def.id}, Value{.text = rule.id}}, .filter = rule.id});
@@ -480,9 +543,27 @@ void Machine::Impl::stepIntelligence(std::size_t npc, Host& host, double seconds
     if (rule.action == Action::Walk) {
         const bool isHelp = helpRule(rule);
         const auto place = isHelp ? 0 : findDef(lugarDefs, rule.binding->target);
-        const glm::vec3 destination = isHelp ? host.npcCognitionLocal(help->observation.point) : lugarDefs[place].position;
+        glm::vec3 destination = isHelp ? host.npcCognitionLocal(help->observation.point) : lugarDefs[place].position;
+        if (!isHelp && !puppet) {
+            const auto stop = profileStop(npc, place, *context.navigator);
+            if (!stop) {
+                finishIntelligence(npc, execution.serial, Phase::Failed, &host, Reason::DestinationUnreachable);
+                return;
+            }
+            destination = *stop;
+        }
         const std::string_view id = isHelp ? std::string_view{} : std::string_view{rule.binding->target};
-        if (!beginWalk(npc, destination, id, rule.binding->pace,
+        if (puppet) {
+            runtime.route.clear();
+            runtime.route.assigned = true;
+            runtime.destination = destination;
+            runtime.destinationId = id;
+            runtime.pace = rule.binding->pace;
+            runtime.failTime = 0;
+            runtime.owner = runtime.node = Machine::kNoInstance;
+            runtime.controlled = true;
+            if (intelligenceMonitor.controller) reportIntelligenceController(npc, Reason::Eligible, runtime.destination);
+        } else if (!beginWalk(npc, destination, id, rule.binding->pace,
                        Machine::kNoInstance, Machine::kNoInstance, *context.navigator, isHelp))
             finishIntelligence(npc, execution.serial, Phase::Failed, &host);
         else if (intelligenceMonitor.controller)
