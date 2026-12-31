@@ -77,11 +77,12 @@ struct Uniforms {
     std::array<glm::vec4,2> climateSlots{};
     glm::vec4 climateLight{};
     glm::vec4 localClimate{}, localWind{}, previousLocalWind{};
+    glm::vec4 clearing{};
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && sizeof(LightVolume) == 20 && sizeof(Uniforms) == 12144);
+static_assert(sizeof(Header) == 144 && sizeof(LightVolume) == 20 && sizeof(Uniforms) == 12160);
 static_assert(offsetof(Uniforms, localClimate) == 12096 && offsetof(Uniforms, localWind) == 12112 &&
-              offsetof(Uniforms, previousLocalWind) == 12128);
+              offsetof(Uniforms, previousLocalWind) == 12128 && offsetof(Uniforms, clearing) == 12144);
 static_assert(offsetof(Uniforms, eyeExposure) == 448 && offsetof(Uniforms, meter) == 576 &&
               offsetof(Uniforms, motion) == 640 && offsetof(Uniforms, debug) == 2752 &&
               offsetof(Uniforms, finish) == 2768 && offsetof(Uniforms, dustFeet) == 5808 &&
@@ -290,11 +291,14 @@ struct Scene {
         uint8_t level;
         float fade;
         float away; // m até o olho.
+        float core = -1; // Raio de madeira que a câmera não atravessa; negativo mantém a planta inteira.
 
         Studio::Transform pose(glm::vec3 eye) const {
             auto result = item->transform;
-            // A rotação estática usa só xy. z carrega o pontilhado; w, o azimute local em oitavos.
+            // A rotação estática usa só xy. z carrega o pontilhado; w, o azimute local do cartão em oitavos ou, na
+            // malha, `core`.
             result.rotation.z = fade;
+            result.rotation.w = core;
             if (fade > 0) {
                 const auto offset = eye - item->bounds.center;
                 const auto n = glm::normalize(glm::vec2(offset.x,offset.z));
@@ -309,6 +313,7 @@ struct Scene {
     std::vector<PlantDraw> plantItems; // Plantas vistas pela câmera; ver gatherPlants.
     size_t plantsWhole = 0; // As primeiras de plantItems, malha ou cartão sem pontilhado: entram em drawDepth.
     float plantSpan = 0; // Menor altura desenhada a 1 m do olho; ver select.
+    float clearing = 0; // Metros até onde a folhagem se abre em volta da lente; zero não abre. Ver View::clearing.
     std::vector<Batch> batches;
     std::vector<MeshLevels> levels; // Um por lote.
     std::vector<uint8_t> opaqueAtlas; // Um por lote, válido para todos os níveis.
@@ -793,8 +798,10 @@ struct Scene {
             if (sectors.active() && away >= sectors.ground()) continue;
             // Com menos de quatro pixels de altura, só custa.
             if (2.f*item.bounds.half.y < plantSpan*away) continue;
+            // Junto à lente vale a malha inteira: só ela passa em drawDepth, onde a folhagem se abre.
+            const bool open = away < clearing && studio.cutout[item.model];
             float fade = 0;
-            if (item.cardStart > 0) {
+            if (item.cardStart > 0 && !open) {
                 const auto delta = camera.eye - item.bounds.center;
                 const float horizontal = glm::length(glm::vec2(delta.x,delta.z));
                 const float start = item.cardStart * item.transform.positionScale.w;
@@ -805,7 +812,8 @@ struct Scene {
                            (1.f-glm::smoothstep(.4f*steep,.8f*steep,std::abs(delta.y)/horizontal));
                 }
             }
-            if (fade < 1) plantItems.push_back({&item,item.model,item.level,-fade,away});
+            const float core = open ? item.core*item.transform.positionScale.w : -1.f;
+            if (fade < 1) plantItems.push_back({&item,item.model,item.level,-fade,away,core});
             if (fade > 0) plantItems.push_back({&item,item.card,0,fade,away});
         }
         // Malhas inteiras, cartões inteiros e as duas metades da troca; em cada grupo, um intervalo por modelo e nível,

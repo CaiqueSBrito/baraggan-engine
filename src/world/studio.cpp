@@ -849,6 +849,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
                 thing.body = int(room.bodies.size());
                 thing.bodies = 1;
                 Body body = *thing.box;
+                instance.core = item.value("trunk",1e6f); // Sem raio próprio, a caixa inteira barra a câmera.
                 // A copa fica acima de quem passa: só o tronco barra.
                 if (const auto trunk = item.find("trunk"); trunk != item.end()) {
                     const float radius = trunk->get<float>()*thing.scale;

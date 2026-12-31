@@ -9,7 +9,15 @@
 [shader("fragment")]
 void main([[vk::location(0)]] float2 uv,
           [[vk::location(1)]] nointerpolation float layer,
-          [[vk::location(2)]] nointerpolation float family, float4 position : SV_Position) {
+          [[vk::location(2)]] nointerpolation float family,
+#ifdef DEPTH_PREPASS
+          [[vk::location(3)]] float shown,
+#endif
+          float4 position : SV_Position) {
+#ifdef DEPTH_PREPASS
+    // O pontilhado de room.frag.slang. A cor passa em eEqual e herda este recorte; as sombras não o têm.
+    if (shown < .999 && frac(52.982 * frac(dot(position.xy,float2(.06711056,.00583715))) + frame.screen.z*.618034) >= shown) discard;
+#endif
     if (family != leafFamily && family >= 0.) return;
     int source = int(round(layer));
     float2 dx = ddx(uv), dy = ddy(uv);

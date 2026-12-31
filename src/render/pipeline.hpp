@@ -12,7 +12,7 @@ constexpr Sources sources[] = {
     {"room.vert.spv","blend.frag.spv"},
     {"dust.vert.spv","dust.frag.spv"}, {"dust.vert.spv","dust.frag.spv"}, {"glass.vert.spv","glass.frag.spv"},
     {"meter.comp.spv",nullptr}, {"screen.vert.spv","resolve.frag.spv"},
-    {"tv_program.vertex.spv","tv_program.fragment.spv"}, {"depth.vert.spv","shadow.frag.spv"},
+    {"tv_program.vertex.spv","tv_program.fragment.spv"}, {"depth.vert.spv","depth.frag.spv"},
     {"actor.vert.spv","actor.frag.spv"}, {"probe_actor.vert.spv","probe_actor.frag.spv"}, {"probe_actor.vert.spv","mirror.frag.spv"},
     {"shadow.vert.spv",nullptr}, {"depth.vert.spv",nullptr}, {"room.vert.spv","room.frag.spv"},
     {"room.vert.spv","opaque_atlas.frag.spv"}, {"room.vert.spv","opaque_model.frag.spv"},

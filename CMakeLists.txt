@@ -61,7 +61,7 @@ target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX Vulk
 if(WIN32)
     set_target_properties(daylight PROPERTIES PREFIX "" WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
-foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag actor.vert actor.frag probe_actor.vert probe_actor.frag mirror.frag shadow.vert depth.vert shadow.frag shadow_cutout.vert shadow_cutout.frag
+foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag actor.vert actor.frag probe_actor.vert probe_actor.frag mirror.frag shadow.vert depth.vert shadow.frag depth.frag shadow_cutout.vert shadow_cutout.frag
                         screen.vert lighting.frag blend.frag glass.vert glass.frag dust.vert dust.frag meter.comp
                         resolve.frag bloom.frag defocus.frag gather.frag deform.comp fog.comp
                         motion.frag moving.vert moving_actor.vert moving.frag reconstructed.frag rays.comp lighting_rays.frag
@@ -89,8 +89,8 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag actor.vert act
     elseif(shader MATCHES "^probe\\.")
         string(REPLACE "probe." "room." source "${source}")
         set(defines -DPROBE)
-    elseif(shader STREQUAL "depth.vert")
-        set(source shadow.vert.slang)
+    elseif(shader MATCHES "^depth\\.(vert|frag)$")
+        set(source "shadow.${CMAKE_MATCH_1}.slang")
         set(defines -DDEPTH_PREPASS)
     elseif(shader STREQUAL "moving_actor.vert")
         set(source moving.vert.slang)
@@ -120,7 +120,7 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag actor.vert act
     if(source MATCHES "^(room|blend|lighting)\\.frag")
         list(APPEND extra shaders/valley.slang)
     endif()
-    if(source MATCHES "^((shadow|room|blend)\\.frag|room\\.vert|rays\\.comp)")
+    if(source MATCHES "^((shadow|room|blend)\\.frag|(shadow|room)\\.vert|rays\\.comp)")
         list(APPEND extra shaders/surface_families.slang)
     endif()
     if(source STREQUAL "room.frag.slang" OR source STREQUAL "blend.frag.slang")

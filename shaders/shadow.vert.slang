@@ -1,5 +1,6 @@
 #include "light.slang"
 #include "wind.slang"
+#include "surface_families.slang"
 
 [[vk::constant_id(0)]] const int solidSector = 0;
 
@@ -7,6 +8,17 @@
 // Pose de uma planta do PCG: igual à de room.vert.slang.
 struct PlantPose { float4 positionScale; float4 rotation; };
 [[vk::binding(35)]] StructuredBuffer<PlantPose> plants;
+
+// Quanto resta da planta encostada na lente ou entre ela e o corpo que a câmera acompanha. `core` é o raio de
+// madeira que a câmera não atravessa: ali só a folha se dissolve. Alcance das rampas repetido em Renderer::encode.
+float plantShown(float3 p, float2 axis, float core, bool leaf) {
+    if (core < 0.) return 1.;
+    float3 eye = frame.eyeExposure.xyz, path = frame.clearing.xyz - eye;
+    float along = saturate(dot(p - eye,path) / max(dot(path,path),1e-6));
+    float left = min(smoothstep(.6,2.,distance(p,eye)),smoothstep(.35,.9,distance(p,eye + along*path)));
+    if (!leaf) left = lerp(1.,left,saturate((distance(p.xz,axis) - core) / .1));
+    return lerp(1.,left,frame.clearing.w);
+}
 #endif
 
 struct DepthStage {
@@ -14,6 +26,9 @@ struct DepthStage {
     [[vk::location(0)]] float2 uv;
     [[vk::location(1)]] nointerpolation float layer;
     [[vk::location(2)]] nointerpolation float family;
+#ifdef DEPTH_PREPASS
+    [[vk::location(3)]] float shown; // Opacidade da folhagem junto à lente.
+#endif
 };
 
 [shader("vertex")]
@@ -25,10 +40,12 @@ DepthStage main([[vk::location(0)]] float3 position, [[vk::location(3)]] float3 
     DepthStage o;
     float3 p;
 #ifdef DEPTH_PREPASS
+    o.shown = 1.;
     if (instance >= 1024 && solidSector == 0) {
         PlantPose pose = plants[instance - 1024];
         if (pose.rotation.z > 0.) card = -1. - 8.*frac(pose.rotation.w/8.);
         p = deformAt(position,material.x,night,2,float4(0.),float3(0.),pose.positionScale,pose.rotation,float4(0.),unused);
+        if (card == 0.) o.shown = plantShown(p,pose.positionScale.xz,pose.rotation.w,round(day.w * 255.) == leafFamily);
         instance = 2;
     } else
 #endif

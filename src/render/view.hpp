@@ -87,12 +87,14 @@ struct View {
     std::vector<tv::Screen> televisions; // Uma por TV da casa; vazio não desenha tela.
     struct Torch { glm::vec3 from, to; };
     std::optional<Torch> torch; // Lanterna longe da câmera; vazio a prende ao olho.
+    glm::vec4 clearing{}; // Corpo que a câmera acompanha e quanto a folhagem até ele se dissolve, de 0 a 1.
     // Desloca os pontos da vista de `d` (espaço do pacote) sem tocar `origin`.
     void shiftPoints(glm::vec3 d, int doors) {
         eye += d;
         if (torch) { torch->from += d; torch->to += d; }
         for (auto& tv : televisions) tv.center += d;
         dustFeet += glm::vec4(d, 0.f);
+        clearing += glm::vec4(d, 0.f);
         for (size_t i = 0; i < dustBreach.size(); i += 2) dustBreach[i] += glm::vec4(d, 0.f);
         const glm::vec2 D(d.x, d.z);
         const size_t n = std::min<size_t>(static_cast<size_t>(doors), motion.size());

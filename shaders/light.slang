@@ -80,6 +80,7 @@ struct Frame {
     float4 localClimate; // Água superficial, visibilidade, índice disponível, clima simulado.
     float4 localWind; // Vento XZ, rajada, clima simulado.
     float4 previousLocalWind;
+    float4 clearing; // XYZ: corpo que a câmera acompanha; W: quanto a folhagem até ele se dissolve.
 };
 [[vk::binding(15)]] ConstantBuffer<Frame> frame;
 // Residência por ID lógico. X: >= 0, camada residente; < 0, -(miniatura + 1). Y: alta resolução (0: nenhuma;

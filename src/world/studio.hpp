@@ -35,6 +35,7 @@ struct Studio {
         bool concealed = false; // Camada oculta na cena: a vista do editor não a traz de volta.
         uint32_t card = 0;
         float cardStart = 0; // Zero mantém a malha em todos os passes.
+        float core = 0; // Raio do tronco que colide, na escala do modelo. Zero: nada colide.
         Body place(glm::vec3 position, float yaw, float scale, const Model& mesh);
     };
     static constexpr size_t tileBytes = 256*256*4;

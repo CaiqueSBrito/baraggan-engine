@@ -82,6 +82,7 @@ private:
     glm::vec2 arm{};        // direita e frente do olho, em metros
     glm::vec2 sway{};       // tronco fora do prumo: direita e frente, seguindo o desequilíbrio do passo
     float magnification = 1; // fator sobre View.zoom
+    float opening = 0;      // quanto a folhagem entre a câmera e o corpo se dissolve
     glm::vec2 reach{1};     // fração livre de parede em cada trecho do braço
     float raise = 0;        // quanto a câmera subiu por falta de espaço ao lado, em metros
     float clearTime = 0;    // segundos com o ombro direito livre de novo

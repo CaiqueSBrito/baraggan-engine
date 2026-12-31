@@ -191,6 +191,9 @@ void Avatar::advance(const Exploration& player, const View& eye, const Stance& s
     }
     if (mirrored) wanted.x = -wanted.x;
     const float factor = firstPerson ? 1.f : natural/spread;
+    const float opened = firstPerson || stance.aiming || stance.riding ? 0.f : 1.f;
+    opening = placed ? ease(opening,opened,dt) : opened;
+    if (std::abs(opening-opened) < 1e-3f) opening = opened;
     if (placed) {
         arm = ease(arm,wanted,dt);
         magnification = ease(magnification,factor,dt);
@@ -373,6 +376,7 @@ const View& Avatar::frame(const View& eye) {
     shown.eye = position;
     shown.zoom *= magnification;
     shown.torch = torch;
+    shown.clearing = {eye.eye-up*.5f,opening}; // Até o peito.
     shown.body = bane.first && bane.visible;
     // O foco vale para o olho; daqui ele fica mais longe, e o corpo e a arma à frente continuam nítidos.
     shown.focus.distance += glm::dot(eye.eye-position,glm::normalize(eye.forward));

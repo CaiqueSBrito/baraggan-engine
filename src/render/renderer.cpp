@@ -828,6 +828,7 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
         data.previousLocalWind = {earlierClimate.wind.x,earlierClimate.wind.y,earlierClimate.gust,1};
     }
     data.output = {output.width,output.height,jitter};
+    data.clearing = view.clearing;
     data.dustFeet = view.dustFeet;
     data.dustMotion = view.dustMotion;
     data.dustBreach = view.dustBreach;
@@ -1537,6 +1538,9 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         if (grid->availability(under) != HeightGrid::Availability::Ready) grid->prefetch(under);
         else if (const auto floor = grid->sample(under)) ground = floor->height;
     }
+    // Alcance das rampas de plantShown, em shadow.vert.slang.
+    scene.clearing = view.clearing.w > 0 ?
+        std::max(2.f,glm::distance(view.eye,vec3(view.clearing))+.9f) : 0.f;
     scene.select(data.viewProjection,view.eye,output,ground);
     scene.lights.choose(room,view,Frustum(data.viewProjection),scene.sectors.active() ? scene.sectors.view() : FLT_MAX,dt,jumped);
     {
@@ -2448,6 +2452,7 @@ bool Renderer::requestFeed(const View& view, std::uint32_t width, std::uint32_t 
     feedView.flashlight = false;
     feedView.debug = 0;
     feedView.overlay = nullptr;
+    feedView.clearing = {}; // Só a câmera do jogador abre a folhagem.
     feedView.reflections = false; // Evita re-renderizar a sonda do jogador a cada captura.
     feedView.exposure = view.exposure;
     feedView.zoom = std::tan(glm::radians(s.active->header.fov) * .5f) /
