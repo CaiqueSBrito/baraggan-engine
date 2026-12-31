@@ -225,6 +225,32 @@ class CastCliTests(unittest.TestCase):
         self.assertFalse(reverted['projeto_proprio'])
         self.assertEqual([c['id'] for c in reverted['personagens']], ['corpo'])
 
+    def test_edit_catalog_with_relative_player_assets(self):
+        model = self._make_humanoid('visitante.glb')
+        catalog = self.proj / 'elenco' / 'elenco.json'
+        catalog.parent.mkdir()
+        player = dict(id='jogador', name='Jogador', kind='player', file='jogador.glb',
+                      outfit='roupa.npz', view='vista.npz')
+        (catalog.parent / player['file']).write_bytes(model.read_bytes())
+        for field in ('outfit', 'view'):
+            np.savez(catalog.parent / player[field])
+        characters = cast.read(project.FREE_CAST)['characters']
+        catalog.write_text(json.dumps(dict(characters=characters, extras=[player])), encoding='utf-8')
+
+        cast.add_character(model, char_id='visitante', name='Visitante')
+        cast.set_character('visitante', name='Guia')
+        _, characters, (extra,) = actors.load_catalog(catalog)
+        self.assertEqual(characters[-1]['name'], 'Guia')
+        for field in ('file', 'outfit', 'view'):
+            self.assertEqual(extra[field], catalog.parent / player[field])
+        self.assertEqual(json.loads(catalog.read_text())['extras'], [player])
+
+        (catalog.parent / player['view']).unlink()
+        before = catalog.read_bytes()
+        with self.assertRaisesRegex(cast.Invalid, 'modelo de vista não encontrado'):
+            cast.set_character('visitante', name='Não gravar')
+        self.assertEqual(catalog.read_bytes(), before)
+
     def test_full_cycle_and_pack_clips(self):
         model = self._make_humanoid(
             'ator.glb',

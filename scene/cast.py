@@ -782,29 +782,38 @@ def _validate_catalog_data(data: dict, catalog_path: Path, staged_files: list, t
 
     stage_dir = tmp_dir / 'validate'
     stage_dir.mkdir(parents=True, exist_ok=True)
-    elenco_dir = catalog_path.parent
-    # Copia apenas o JSON e arquivos staged; arquivos já existentes são apontados por caminho absoluto temporário.
+    # Copia só o catálogo e os novos arquivos; referências existentes conservam a origem.
     val_data = copy.deepcopy(data)
-    staged_map = {rel: raw for rel, raw in staged_files}
+    staged_paths = {rel for rel, _ in staged_files}
     for rel, raw in staged_files:
         dest = stage_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(raw)
+
+    def preserve_path(entry, field, *, trim=False, local_only=False):
+        raw = entry.get(field)
+        if not isinstance(raw, str) or not raw.strip():
+            return  # Deixa a validação do catálogo diagnosticar campos inválidos.
+        if trim:
+            raw = raw.strip()
+        if raw in staged_paths or Path(raw).is_absolute():
+            return
+        candidate = catalog_path.parent / raw if local_only else locate(raw, catalog_path)
+        entry[field] = str(candidate.resolve())
+
     for item in val_data.get('characters', ()):
-        raw_file = item.get('file', '')
-        if raw_file not in staged_map and not Path(raw_file).is_absolute():
-            candidate = locate(raw_file, catalog_path)
-            if candidate.is_file():
-                item['file'] = str(candidate.resolve())
+        preserve_path(item, 'file')
         clips = item.get('clips')
         if isinstance(clips, dict):
-            for role, spec in clips.items():
-                if isinstance(spec, dict) and isinstance(spec.get('file'), str):
-                    cfile = spec['file']
-                    if cfile not in staged_map and not Path(cfile).is_absolute():
-                        candidate = locate(cfile, catalog_path)
-                        if candidate.is_file():
-                            spec['file'] = str(candidate.resolve())
+            for spec in clips.values():
+                if isinstance(spec, dict):
+                    preserve_path(spec, 'file', trim=True)
+    for item in val_data.get('extras', ()):
+        if not isinstance(item, dict) or item.get('kind') != 'player':
+            continue  # Espécies são lidas à parte, pelo id.
+        preserve_path(item, 'file')
+        preserve_path(item, 'outfit', trim=True, local_only=True)
+        preserve_path(item, 'view', trim=True)
     val_catalog = stage_dir / 'elenco.json'
     val_catalog.write_text(json.dumps(val_data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     try:
