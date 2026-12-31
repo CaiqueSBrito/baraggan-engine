@@ -19,6 +19,7 @@ inline constexpr ImVec4 amber{.95f, .74f, .47f, 1.f};
 inline ImFont* serif = nullptr;
 inline ImFont* display = nullptr;
 inline ImFont* mono = nullptr;
+inline float captionScale = 1.f; // O tamanho de legenda das opções; vale para toda fala escrita.
 inline constexpr ImU32 ivoryInk = IM_COL32(231, 223, 201, 255);
 inline constexpr ImU32 amberInk = IM_COL32(243, 189, 121, 255);
 inline constexpr ImU32 graphite = IM_COL32(8, 16, 23, 255);

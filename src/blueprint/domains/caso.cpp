@@ -132,6 +132,7 @@ public:
     bool shows(std::string_view name) const override {
         return name == "conversa" ? !state_.talking().empty() : !name.empty() && state_.page() == name;
     }
+    bool says(std::string_view npc, std::string_view speech) const override { return state_.shown(npc, speech); }
     Cover cover() const override {
         if (state_.question() || !state_.talking().empty() || !state_.page().empty()) return Cover::Panel;
         return state_.lesson() || (!state_.objective().empty() && !state_.dossier()) || clocked() ? Cover::Mark : Cover::None;
@@ -352,6 +353,7 @@ private:
             sheet.fade(sheet.left(), 650, sheet.right() - sheet.left(), sheet.bottom() - 650, IM_COL32(8, 16, 23, 240), FieldSheet::Side::Up);
             sheet.place(90, 58, sectioned ? "ENTREVISTA" : "CONVERSA");
             sheet.label(90, 99, 790, 76, systems_.targets->name(*target), 50);
+            float down = 0; // Quanto a resposta mais alta que o normal empurra as seções. Sobram duas linhas de perguntas.
             if (sectioned) {
                 const auto secs = state_.sections();
                 const std::string_view answer = state_.talkAnswer();
@@ -359,16 +361,18 @@ private:
                 else {
                     const bool fresh = answer != told_;
                     if (fresh) told_ = answer;
-                    sheet.openArea("##depoimento", 90, 197, 800, 236, sheet.measure(answer, 25, Face::Serif, 770).y + 6);
+                    const float size = 25 * theme::captionScale, tall = sheet.measure(answer, size, Face::Serif, 770).y + 6;
+                    down = std::clamp(tall - 236, 0.f, 94.f);
+                    sheet.openArea("##depoimento", 90, 197, 800, 236 + down, tall);
                     if (fresh) ImGui::SetScrollY(0);
-                    sheet.text(0, 0, answer, 25, FieldSheet::ivory, Face::Serif, 770);
+                    sheet.text(0, 0, answer, size, FieldSheet::ivory, Face::Serif, 770);
                     sheet.closeArea();
                 }
-                if (const int picked = sheet.tabs(100, 449, 817, 50, secs, state_.talkSection()); picked >= 0)
+                if (const int picked = sheet.tabs(100, 449 + down, 817, 50, secs, state_.talkSection()); picked >= 0)
                     section = secs[std::size_t(picked)];
-                sheet.rule(90, 499, 840);
+                sheet.rule(90, 499 + down, 840);
             }
-            const float from = sectioned ? 524 : 212, view = 796 - from;
+            const float from = sectioned ? 524 + down : 212, view = 796 - from;
             if (count == 0)
                 sheet.text(90, from + 14, sectioned ? state_.emptySectionHint() : "Nenhum assunto agora.", 24, FieldSheet::muted, Face::Serif, 770);
             else if (sectioned) {

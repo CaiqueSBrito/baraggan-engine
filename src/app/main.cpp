@@ -1095,6 +1095,9 @@ public:
         return false;
     }
     void render(View& view) { for (const auto& one : opened) one->render(view); }
+    bool says(std::string_view npc, std::string_view speech) const {
+        return std::ranges::any_of(opened,[&](const auto& one) { return one->says(npc,speech); });
+    }
     void draw(const View& seen) { for (const auto& one : opened) if (one->cover() != Cover::None) one->draw(seen); }
     void stance(Stance& pose) const { for (const auto& one : opened) one->stance(pose); }
     // Antes de trocar o jogador, o som ou a casa. O último a abrir sai primeiro, e nenhum alcança outro ao sair.
@@ -1142,13 +1145,14 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
     const NpcState* speaking = nullptr;
     if (player) if (const Machine* blueprint = player->blueprintMachine())
         for (const auto& npc : blueprint->npcs())
-            if (npc.speechRemaining > 0.f && npc.speech) { speaking = &npc; break; }
+            if (npc.speechRemaining > 0.f && npc.speech && !domains.says(npc.id,*npc.speech)) { speaking = &npc; break; }
     if (!show && !action && !editor && !game && !failed && !speaking && !gamepad.visible() && notice.empty() && tip.empty() &&
         domains.cover() == Cover::None && !campaign) return false;
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     gamepad.point();
     ImGui::NewFrame();
+    theme::captionScale = float(active.subtitleScale) / 100.f;
     if (editor) {
         editor->draw(camera.view);
         if (editor->statistics && editor->mode != Editor::Editing)
@@ -1165,7 +1169,6 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
 #endif
     if (campaign) campaign();
     // As janelas de ação e de fala empilham sobre as legendas do caso.
-    const float subtitleScale = float(active.subtitleScale) / 100.f;
     // No visor, ficam acima das instruções da câmera.
     float bottom = ImGui::GetIO().DisplaySize.y*(domains.cover() == Cover::Finder ? .8f : .92f);
     if (game) bottom = std::min(bottom,game->draw(reticle, active)-4.f);
@@ -1206,7 +1209,7 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
         if (atHandle) theme::atTarget(playHud,handle,size,padHint(action),k);
         else if (const auto note = player->observation(); note && *note) {
             ImGui::GetBackgroundDrawList()->AddRectFilled({0,0},size,IM_COL32(8,16,23,105));
-            theme::fieldLine(playHud,center,size.y*.62f,width,note,k,false,theme::ivoryInk,subtitleScale);
+            theme::fieldLine(playHud,center,size.y*.62f,width,note,k,false,theme::ivoryInk,theme::captionScale);
             bottom = theme::fieldLine(playHud,center,std::min(bottom,size.y*.77f),width,padHint(action),k,true);
         } else {
             bottom = theme::fieldLine(playHud,center,bottom,width,padHint(action),k,true);
@@ -1215,9 +1218,9 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
     if (!tip.empty() && !covered && !game && !(player && player->focused()))
         bottom = theme::fieldLine(playHud,center,bottom,width,padHint(std::string(tip).c_str()),k,true);
     if (active.showNotices && !notice.empty())
-        bottom = theme::fieldLine(playHud,center,bottom,width,notice,k,false,theme::amberInk,subtitleScale);
+        bottom = theme::fieldLine(playHud,center,bottom,width,notice,k,false,theme::amberInk,theme::captionScale);
     if (speaking && (!game || !game->paused()))
-        theme::fieldLine(playHud,center,std::min(bottom,size.y*.82f),width,*speaking->speech,k,false,theme::ivoryInk,subtitleScale);
+        theme::fieldLine(playHud,center,std::min(bottom,size.y*.82f),width,*speaking->speech,k,false,theme::ivoryInk,theme::captionScale);
     gamepad.draw();
     ImGui::Render();
     return true;

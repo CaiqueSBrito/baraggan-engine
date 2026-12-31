@@ -106,7 +106,6 @@ void Case::drawClock(double now) {
 }
 
 float Case::draw(glm::vec2 reticle, const Settings& settings) {
-    const float subtitleScale = settings.subtitleScale / 100.f;
     CameraSurveillance::Export exported;
     while (cameras().takeExport(exported)) {
         const Sample candidate{0, exported.origin, exported.target,
@@ -212,7 +211,7 @@ float Case::draw(glm::vec2 reticle, const Settings& settings) {
     const float captionWidth = std::min(580.f*k,size.x*.75f), middle = top.x+size.x*.5f;
     float bottom = bottomEdge;
     if (const std::string said = caption(); !said.empty())
-        bottom = theme::fieldLine(list,middle,bottom,captionWidth,said,k,false,theme::ivoryInk,subtitleScale);
+        bottom = theme::fieldLine(list,middle,bottom,captionWidth,said,k,false,theme::ivoryInk,theme::captionScale);
     if (const int casualty = aid() ? slotOf(aid()->who) : -1; person(casualty)) {
         char care[110];
         std::snprintf(care,sizeof care,"Socorrendo %s · %s",state.members[size_t(casualty)].name,
@@ -226,7 +225,7 @@ float Case::draw(glm::vec2 reticle, const Settings& settings) {
     else if (prompt_.empty() && seated() && !hints) action = padKeys("E Desembarcar · X Vigiar");
     if (settings.showPrompts && action && *action) bottom = theme::fieldLine(list,middle,bottom,captionWidth,action,k,true);
     if (settings.showNotices && feedbackHold_ > 0.f && !feedback_.empty())
-        bottom = theme::fieldLine(list,middle,bottom,captionWidth,padHint(feedback_.c_str()),k,false,theme::amberInk,subtitleScale);
+        bottom = theme::fieldLine(list,middle,bottom,captionWidth,padHint(feedback_.c_str()),k,false,theme::amberInk,theme::captionScale);
     return bottom;
 }
 

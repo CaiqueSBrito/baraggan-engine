@@ -37,6 +37,8 @@ struct Domain {
     virtual Cover cover() const { return Cover::None; }
     // A tecla apertada (SDL_Scancode), com Esc, de Cover::Finder em diante. Verdadeiro: ficou com ela.
     virtual bool key(int) { return false; }
+    // O painel aberto já mostra esta fala do NPC: a legenda não a repete.
+    virtual bool says(std::string_view /*npc*/, std::string_view /*speech*/) const { return false; }
     virtual void render(View&) {}         // Antes da interface: telas e imagens fora do quadro. Só com o jogo à vista.
     virtual void draw(const View&) {}     // ImGui com o quadro aberto e a vista desenhada; só com `cover`.
     virtual void stance(Stance&) const {} // O corpo e as mãos do jogador; cada sistema muda só o que é dele.

@@ -102,6 +102,10 @@ public:
     std::vector<Topic> topics() const; // Os liberados do NPC da conversa.
     bool heard(std::string_view topic) const;
     bool answering() const { return started_; } // O NPC da conversa ainda responde.
+    // A folha da conversa mostra esta fala, ou mostrava até o jogador mudar de seção.
+    bool shown(std::string_view npc, std::string_view speech) const {
+        return sectioned_ && npc == talking_ && (speech == answer_ || speech == speech_);
+    }
     void choose(const Topic& topic);
     const Question* question() const { return questions_.empty() ? nullptr : &questions_.front(); }
     void answer(int option); // Zero fecha sem escolher.
