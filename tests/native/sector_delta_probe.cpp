@@ -1,9 +1,13 @@
 #include "../../src/world/height_grid.hpp"
 #include "../../src/world/sectors.hpp"
 #include <cassert>
+#include <chrono>
 #include <cstring>
+#include <fstream>
 #include <iterator>
+#include <mutex>
 #include <set>
+#include <thread>
 
 using namespace venn;
 
@@ -111,7 +115,7 @@ static void houses(const std::filesystem::path& folder) {
     assert(s.states[dwelling].moving && s.states[dwelling].wind && !s.states[terrain].moving);
     const uint32_t first = s.states[dwelling].batch;
     int curtains = 0;
-    s.eachWind({0,0,0},1000,[&](const Bounds&) { ++curtains; });
+    s.eachWind([&](const Bounds&) { ++curtains; });
     assert(curtains == 1);
 
     std::array<glm::vec4,128> poses;
@@ -161,7 +165,88 @@ static void houses(const std::filesystem::path& folder) {
     assert(find(s,home,0) < 0 && s.occupied == s.chunks[find(s,ground,0)].units());
 }
 
+static void corridor(const std::filesystem::path& folder) {
+    constexpr uint32_t nx = 20 * 128, nz = 16 * 128;
+    const glm::dvec2 origin{1200000., -8000000.};
+    constexpr double spacing = .5;
+    const auto path = folder/"corridor.bin";
+    {
+        std::ofstream out(path,std::ios::binary);
+        const std::vector<float> row(nx+1,2.f);
+        for (uint32_t j = 0; j <= nz; ++j)
+            out.write(reinterpret_cast<const char*>(row.data()),std::streamsize(row.size()*sizeof(float)));
+        assert(out);
+    }
+    const auto point = [&](int i, int j) {
+        return origin + glm::dvec2((double(i)*128.+64.)*spacing,(double(j)*128.+64.)*spacing);
+    };
+    const auto wait = [](HeightGrid::FileSource& source) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (source.stats().busy && std::chrono::steady_clock::now() < deadline) {
+            assert(source.stats().blockingMisses == 0);
+            std::this_thread::yield();
+        }
+        const auto stats = source.stats();
+        assert(!stats.busy && stats.blockingMisses == 0);
+    };
+    for (int route = 0; route < 2; ++route) {
+        HeightGrid grid{origin,spacing,nx,nz,{},"terra"};
+        grid.fileSource = std::make_shared<HeightGrid::FileSource>();
+        auto& source = *grid.fileSource;
+        source.file.open(path,std::ios::binary);
+        assert(source.file);
+        const std::array outside{point(-4,7),point(-2,7)};
+        grid.prefetchCorridor(outside,4.);
+        assert(source.stats().loads == 0 && !source.stats().busy);
+        if (route == 0) {
+            const std::array curve{point(8,7),point(13,7),point(13,10)};
+            {
+                std::lock_guard guard(source.io);
+                grid.prefetch(point(18,13));
+                grid.prefetchCorridor(curve,4.);
+            }
+            wait(source);
+            {
+                std::lock_guard guard(source.lock);
+                assert(!source.pages.empty() && source.pages.front().key == HeightGrid::FileSource::keyOf(8,7));
+            }
+            assert(grid.availability(point(11,7)) == HeightGrid::Availability::Ready);
+            assert(grid.availability(point(13,9)) == HeightGrid::Availability::Ready);
+            assert(grid.availability(point(8,11)) == HeightGrid::Availability::Failed);
+            assert(grid.availability(point(5,7)) == HeightGrid::Availability::Failed);
+            assert(grid.availability(point(18,13)) == HeightGrid::Availability::Ready);
+        } else {
+            const std::array reverse{point(5,7),point(2,7),point(-2,7)};
+            grid.prefetchCorridor(reverse,4.);
+            wait(source);
+            assert(grid.availability(point(4,7)) == HeightGrid::Availability::Ready);
+            assert(grid.availability(point(0,7)) == HeightGrid::Availability::Ready);
+            assert(grid.availability(point(7,7)) == HeightGrid::Availability::Failed);
+            assert(grid.sample(point(0,7))->height == 2.f);
+        }
+        assert(source.stats().blockingMisses == 0 && source.stats().preloads > 0);
+        assert(grid.prefetchLatencySeconds() > 0.);
+    }
+
+    // Uma leitura recusada só é retomada quando o mesmo corredor volta a ser pedido.
+    HeightGrid grid{origin,spacing,nx,nz,{},"terra"};
+    grid.fileSource = std::make_shared<HeightGrid::FileSource>();
+    auto& source = *grid.fileSource;
+    const std::array route{point(8,7),point(9,7)};
+    grid.prefetchCorridor(route,4.);
+    wait(source);
+    assert(grid.availability(point(8,7)) == HeightGrid::Availability::Failed);
+    assert(source.stats().loads == 0);
+    source.file.open(path,std::ios::binary);
+    assert(source.file);
+    grid.prefetchCorridor(route,4.);
+    wait(source);
+    assert(grid.availability(point(8,7)) == HeightGrid::Availability::Ready);
+    assert(source.stats().preloads > 0 && source.stats().blockingMisses == 0);
+}
+
 static void heights(const std::filesystem::path& folder) {
+    corridor(folder);
     const std::vector<float> flat(16,0.f), hill{2,2,2,2};
     const std::vector<float> back(4,0.f);
     const auto path = folder/"heights.bin";

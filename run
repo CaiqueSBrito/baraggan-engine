@@ -12,6 +12,19 @@ fi
 if [[ -d $sdk/slang/bin ]]; then
     export PATH="$sdk/slang/bin:$PATH"
 fi
+if [[ ${1:-} == --project && ${3:-} == bar ]]; then
+    project_flag=$1
+    project_value=$2
+    shift 3
+    exec python3 "$engine/scene/bar_cli.py" "$project_flag" "$project_value" "$@"
+elif [[ ${1:-} == --project=* && ${2:-} == bar ]]; then
+    project_flag=$1
+    shift 2
+    exec python3 "$engine/scene/bar_cli.py" "$project_flag" "$@"
+elif [[ ${1:-} == --project && ${2:-} == bar ]]; then
+    shift 2
+    exec python3 "$engine/scene/bar_cli.py" "$@" --project
+fi
 if [[ ${1:-} == --project ]]; then
     if [[ $# -lt 2 || -z ${2:-} ]]; then
         echo "project · --project: pasta do projeto ausente. Informe --project PASTA antes do subcomando." >&2

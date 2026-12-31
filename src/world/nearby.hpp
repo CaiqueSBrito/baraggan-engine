@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <span>
 #include <vector>
 
 namespace venn {
@@ -39,6 +40,11 @@ public:
         first[0] = 0;
     }
     std::size_t count() const { return items; }
+    glm::vec2 gridOrigin() const { return origin; }
+    float gridSide() const { return side; }
+    glm::ivec2 gridSize() const { return size; }
+    std::span<const int> offsets() const { return first; }
+    std::span<const int> indices() const { return entries; }
 
     // Visitam até `f` devolver verdadeiro.
     template<class F> bool in(glm::vec2 a, glm::vec2 b, F&& f) const {

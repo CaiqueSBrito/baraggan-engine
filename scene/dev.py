@@ -137,7 +137,8 @@ def main():
         bench.register(commands)
     import animation_cli
     import change
-    for module in (animation_cli, cast_cli, change, diagnostics, live, play, projects, replay, render, profiling, verification,
+    import climate_prepare
+    for module in (animation_cli, cast_cli, change, climate_prepare, diagnostics, live, play, projects, replay, render, profiling, verification,
                    import_unity, species_cli, vehicle_authoring):
         module.register(commands)
     route.register(commands)

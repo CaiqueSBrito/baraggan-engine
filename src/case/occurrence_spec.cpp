@@ -285,13 +285,15 @@ OccurrenceSpec parseOccurrence(const Json& data, const fs::path& shelf) {
     const auto& contract = data.at("contrato");
     requireKeys(contract, "contrato", {
         "contratante", "cliente", "endereco", "pedido", "valor", "desconto_dano"
-    });
+    }, {"moeda"});
     spec.contractor = requireText(contract.at("contratante"), "contrato.contratante");
     spec.client = requireText(contract.at("cliente"), "contrato.cliente");
     spec.address = requireText(contract.at("endereco"), "contrato.endereco");
     spec.request = requireText(contract.at("pedido"), "contrato.pedido");
     spec.payment = requireInt(contract.at("valor"), "contrato.valor", 1);
     spec.damageDiscount = requireInt(contract.at("desconto_dano"), "contrato.desconto_dano", 0, 100);
+    if (const auto currency = contract.find("moeda"); currency != contract.end())
+        spec.currency = requireText(*currency, "contrato.moeda");
 
     spec.clock = requireInt(data.at("relogio"), "relogio", 0, 86399);
 
@@ -403,7 +405,7 @@ OccurrenceSpec parseOccurrence(const Json& data, const fs::path& shelf) {
     for (std::size_t i = 0; i < traces.size(); ++i) {
         const std::string context = "vestigios[" + std::to_string(i) + "]";
         const auto& item = traces[i];
-        requireKeys(item, context, {"id", "titulo", "nota", "posicao", "alcance"});
+        requireKeys(item, context, {"id", "titulo", "nota", "posicao", "alcance"}, {"grupo", "lavagem"});
         std::string traceId = requireText(item.at("id"), context + ".id");
         if (!validTraceId(traceId)) {
             fail(context + ".id", "use de 1 a 32 caracteres: a-z, 0-9 ou hífen");
@@ -411,13 +413,41 @@ OccurrenceSpec parseOccurrence(const Json& data, const fs::path& shelf) {
         if (!seen.insert(traceId).second) {
             fail(context + ".id", "identificador de vestígio repetido: \"" + traceId + "\"");
         }
+        std::string group;
+        if (const auto value = item.find("grupo"); value != item.end()) {
+            group = requireText(*value, context + ".grupo");
+            if (!validTraceId(group)) {
+                fail(context + ".grupo", "use de 1 a 32 caracteres: a-z, 0-9 ou hífen");
+            }
+        }
+        std::optional<double> washMinutes;
+        if (const auto value = item.find("lavagem"); value != item.end()) {
+            if (!value->is_number()) fail(context + ".lavagem", "esperado um número positivo em minutos; exige grupo");
+            const double minutes = value->get<double>();
+            if (group.empty() || !std::isfinite(minutes) || minutes <= 0.0 || minutes > 1.e12 / 60.) {
+                fail(context + ".lavagem", "valor deve ser positivo em minutos, até 1.e12/60, e exige grupo");
+            }
+            washMinutes = minutes;
+        }
         spec.traces.push_back(OccurrenceTrace{
             .id = std::move(traceId),
             .title = requireText(item.at("titulo"), context + ".titulo"),
             .note = requireText(item.at("nota"), context + ".nota"),
             .position = requireVec3(item.at("posicao"), context + ".posicao"),
             .reach = requireFloat(item.at("alcance"), context + ".alcance", true),
+            .group = std::move(group),
+            .washMinutes = washMinutes,
         });
+    }
+
+    for (std::size_t i = 0; i < spec.traces.size(); ++i) {
+        const auto& trace = spec.traces[i];
+        if (trace.washMinutes && std::ranges::none_of(spec.traces, [&](const OccurrenceTrace& alternative) {
+                return alternative.group == trace.group && !alternative.washMinutes;
+            })) {
+            fail("vestigios[" + std::to_string(i) + "].lavagem",
+                 "o grupo precisa de pelo menos uma alternativa não lavável");
+        }
     }
 
     if (const auto creatures = data.find("criaturas"); creatures != data.end()) {

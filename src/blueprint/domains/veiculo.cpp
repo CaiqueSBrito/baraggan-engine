@@ -1,5 +1,6 @@
 #include "all.hpp"
 #include "../nodes/veiculo.hpp"
+#include "../../gameplay/scene_targets.hpp"
 #include "../../render/view.hpp"
 
 #include <nlohmann/json.hpp>
@@ -22,7 +23,13 @@ public:
     explicit VehicleEvents(const SceneStage& stage)
         : systems_(stage.systems), view_(stage.view), regions_(stage.regions) {
         systems_.vehicle = stage.driving;
-        if (stage.driving) sample();
+        if (stage.driving) {
+            stage.targets.add([car = stage.driving](std::vector<Being>& out) {
+                // Índice máximo com serial zero separa o alvo fixo dos itens com serial e dos alvos da planta.
+                out.push_back({.id = "cabine", .name = "Cabine", .kind = Target::Kind::Placed, .index = UINT32_MAX, .feet = car->seatPosition(), .radius = 0.f, .visible = false, .group = "veiculo"});
+            });
+            sample();
+        }
     }
     ~VehicleEvents() override { systems_.vehicle = nullptr; }
     std::string_view key() const override { return "eventos_veiculo"; }

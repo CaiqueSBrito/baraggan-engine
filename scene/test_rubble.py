@@ -54,6 +54,10 @@ class Rubble(unittest.TestCase):
                          ('passar', 3), ('pedras', 0))[0]
         self.heights(back, ON_TOP)
 
+    def test_room_near_the_collider_limit_breaks_again_and_again(self):
+        stones = self.play(('encher', 8000), ('romper', 0), ('romper', 0), ('romper', 0), ('cair', [0]), ('passar', 3), ('pedras', 0))[-1]
+        self.heights(stones, ON_TOP)
+
     def test_cache_de_alturas_descarta_e_rele(self):
         # Um valor por página de 128 x 128: 100 páginas não cabem nas 64 do cache, e a primeira volta do disco.
         side, page = 2048, 128

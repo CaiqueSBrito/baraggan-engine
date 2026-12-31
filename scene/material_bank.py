@@ -42,6 +42,7 @@ class Bank:
 
 def build(library, output):
     import bake
+    import sky_pages
     import unity_finishes
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +96,7 @@ def build(library, output):
             tiles = bake.detail_tiles(cache, materials[name], name)
             for i in range(4):
                 include(f'2K: {name} {i}', bake.Layer(*tiles[2*i:2*i+2]))
-        bake.sky_pages(cache, library)
+        sky_pages.pages(cache, library)
         index = stream.tell()
         stream.write(bake.encode(dict(entries=entries, blocks=blocks, encoder=bake.encoder_key())))
         stream.write(FOOTER.pack(MAGIC, index))

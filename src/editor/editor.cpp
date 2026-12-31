@@ -69,6 +69,7 @@ std::string origin(std::string_view command, const nlohmann::json& operation) {
                                                 "criatura/"+operation.at("op").get_ref<const std::string&>();
     if (command == "cast") return "elenco/"+operation.at("op").get_ref<const std::string&>();
     if (command == "animation") return "animação/"+operation.at("op").get_ref<const std::string&>();
+    if (command == "intelligence") return "inteligencia/"+operation.at("op").get_ref<const std::string&>();
     if (command.starts_with("world-")) return "cena/relevo";
     return std::string(command);
 }
@@ -816,12 +817,16 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
     std::string_view action(command);
     const bool world = action.starts_with("world-");
     if (terrainStep != TerrainStep::Idle && action != "world-poll" &&
-        !(action == "world-cancel" && terrainStep == TerrainStep::Preview)) return false;
+        !(action == "world-cancel" && terrainStep == TerrainStep::Preview)) {
+        if (action == "intelligence") library.intelligence.refuse("bridge_unavailable");
+        return false;
+    }
     std::ptrdiff_t count = 0;
     bool send = action == "preview" || action == "apply" || action == "arrange" || action == "restore" ||
                 action == "construct" || action == "show" || action == "district" || action == "world-textures";
     // Com prévia ativa, só os comandos que não trocam o rascunho nem o lugar passam.
     if (terrainTool.preview && !world && action != "ready" && action != "shaders" && action != "species" && action != "cast" && action != "occurrence") {
+        if (action == "intelligence") library.intelligence.refuse("bridge_unavailable");
         notify("Salve ou cancele o relevo antes de trocar o rascunho ou o lugar.");
         return false;
     }
@@ -832,7 +837,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
     if (send) count = 1+std::ranges::count_if(std::span(objects).first(bakedCount),
         [&](const Object& o) { return o.pose != o.saved && !mesh.batches[o.range.batch].removed(); });
     else if (action == "open" || action == "occurrence" || action == "species" || action == "cast" ||
-             action == "vehicle" || action == "animation" || action == "thumbnail") count = 1;
+             action == "vehicle" || action == "animation" || action == "thumbnail" || action == "intelligence") count = 1;
     else if (action == "world-preview" || action == "world-export") count = 1;
     output.assign(action);
     const auto number = [this](auto value) {
@@ -879,6 +884,11 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
             closing = false;
         }
         auto fix = text();
+        if (action == "intelligence") {
+            library.intelligence.refuse("bridge_unavailable");
+            fail(from,withNames(std::move(status)),{},withNames(std::move(fix)));
+            return false;
+        }
         std::string target;
         size_t length = 0;
         int object = -1;
@@ -894,7 +904,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
             library.vehicleNote = status+' '+fix;
         } else if (action == "animation") {
             if (operation.contains("graph")) animationGraph.refuse(operation,status+' '+fix);
-            else library.animations.refuse(status+' '+fix);
+            else library.animations.refuse(operation,status+' '+fix);
         } else if (action == "cast") {
             castPanel.refuse(operation, status+' '+fix);
         } else if (action == "species") {
@@ -945,6 +955,10 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
         return true;
     }
     problems.report(from,{});
+    if (action == "intelligence") {
+        library.intelligence.reply(operation,Json::parse(text()));
+        return true;
+    }
     if (action == "open") {
         opened = integer() != 0;
         if (!opened) {
@@ -959,6 +973,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
     if (action == "animation") {
         auto reply = Json::parse(text());
         const auto& op = operation.at("op").get_ref<const std::string&>();
+        if (op == "controller-prepare" || op == "controller-verify") return true;
         const auto among = [&](std::initializer_list<std::string_view> names) { return std::ranges::find(names,op) != names.end(); };
         if (operation.contains("graph")) {
             // O que o validador aceitou agora responde pelas recusas anteriores.

@@ -167,6 +167,8 @@ def _current(resolved, expected, revision):
 
 
 def prepare_play(resolved, expected=None, preparing=lambda: None):
+    from animation_controller_prepare import ensure
+
     manifest = resolved['manifest']
     authored = token(manifest)
     if expected is not None and expected != authored:
@@ -178,7 +180,6 @@ def prepare_play(resolved, expected=None, preparing=lambda: None):
     if legacy or world or not all(path.is_file() for path in shared) or (
             (project.BUILD / pack.STATE_FILE).is_file() and pack.cast_pending()):
         pack.ensure(progress=lambda _stage, _share: preparing())
-    prerequisites = _prerequisites(resolved, species)
 
     layout = _layout(resolved, doc)
     if not legacy and not world and (manifest['local']['revisao'] != revision or _package_problem(resolved, layout)):
@@ -189,6 +190,8 @@ def prepare_play(resolved, expected=None, preparing=lambda: None):
         if not library.is_file():
             raise ValueError(f'Biblioteca ausente: {library}. Compile a engine antes de preparar ocorrências.')
 
+        animation = ensure()
+        prerequisites = _prerequisites(resolved, species, animation=animation)
         preparing()
         parent = resolved['package_dir'].parent
         parent.mkdir(parents=True, exist_ok=True)
@@ -208,12 +211,32 @@ def prepare_play(resolved, expected=None, preparing=lambda: None):
     with manifest_lock(resolved['manifest_path']):
         current, _ = _current(resolved, authored, revision)
         _check_package(current, revision, layout)
+        animation = ensure()
+        prerequisites = _prerequisites(current, species, animation=animation)
         return _identity(current, revision, prerequisites)
 
 
-def _prerequisites(resolved, species):
+def _prerequisites(resolved, species, *, animation=None):
+    import json
+    import animation_controller_prepare
+    import animation_library
+    from structure import Invalid
+
     names = (*SHARED_PACKAGES, 'campanha.json') if resolved['world'] else SHARED_PACKAGES
-    return [project.BUILD / name for name in names] + species
+    paths = [project.BUILD / name for name in names] + species
+    if animation is not None:
+        if animation['manifest'] is not None and animation['frames'] is not None:
+            paths.extend((animation_library.catalog_path(), Path(animation['manifest']), Path(animation['frames'])))
+    elif animation_controller_prepare._by_model(animation_library.load()[0])[0]:
+        manifest = project.BUILD / 'animacao.json'
+        try:
+            document = json.loads(manifest.read_bytes())
+        except (OSError, ValueError, UnicodeDecodeError) as error:
+            raise Invalid('animation', 'manifest', 'manifesto de animação ausente ou inválido',
+                          'Prepare ou jogue novamente para atualizar o banco de animação.') from error
+        frames = animation_controller_prepare.runtime_payload(project.BUILD, document)
+        paths.extend((animation_library.catalog_path(), manifest, frames))
+    return paths
 
 
 def validate_play(resolved, prepared):

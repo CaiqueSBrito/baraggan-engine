@@ -6,6 +6,7 @@
 #include "nodes/node.hpp"
 #include "systems.hpp"
 #include <nlohmann/json.hpp>
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 
 #include <cmath>
@@ -20,12 +21,26 @@
 #include <vector>
 
 namespace venn {
+namespace intelligence {
+class Package;
+struct Observation;
+struct Monitor;
+enum class Reason;
+enum class Phase;
+}
 // Tipos de valor e de pino do catálogo; `variavel` assume o tipo da variável escolhida no nó.
 enum class PinType : std::uint8_t { Exec, Number, Bool, Text, Variable, Light, Asset, Npc, Lugar, Target };
 
 enum class LightAction : std::uint8_t { Off, On, Toggle };
 
 class Navigator;
+// Deslocamento transitório da raiz neste passo.
+struct RootAdvance {
+    glm::vec2 local{};
+    glm::vec3 requested{}, realized{};
+    float used{};
+    bool routed{};
+};
 // Leitura do estado de um NPC controlado, para desenho e fala.
 struct NpcState {
     std::string id, pose, mood; // `mood` vazio: a expressão configurada no NPC.
@@ -42,6 +57,7 @@ struct NpcState {
     std::optional<int> voice;
     MarkList marks; // Começam com as da planta; `npc.marcar` e `npc.limpar_marcas` mudam.
     glm::vec3 push{}; // Golpe que derrubou o NPC, em N·s no mundo; zera quando a pose muda.
+    std::optional<RootAdvance> root;
 };
 
 // Golpe no mundo para um NPC virado `yaw` radianos. `angle` é o giro a partir da frente dele: 0 empurra para a frente.
@@ -49,6 +65,17 @@ inline glm::vec3 kick(float yaw, float angle, float force) {
     const float a = yaw + angle;
     return {std::sin(a) * force, 0.f, std::cos(a) * force};
 }
+
+// Comandos do Blueprint comum para o estado lógico do NPC; o anfitrião pode não fornecer animação.
+enum class AnimationOutcome : std::uint8_t { Unknown, Running, Ended, Interrupted };
+struct AnimationOrder {
+    enum class Kind : std::uint8_t { Play, Stop, Number, Flag, Trigger, State, Weight, AuthoredWeight, Controller };
+    Kind kind{};
+    std::string_view npc, name;
+    double value{}; // Peso, parâmetro ou segundos de mistura, conforme o comando.
+    std::uint32_t execution{};
+};
+struct AnimationReply { std::uint32_t execution{}; std::string_view reason; };
 
 // Ações do jogo chamadas pela máquina; o chamador decide como aplicar luz e ligação.
 struct Host {
@@ -58,8 +85,14 @@ struct Host {
     virtual std::optional<glm::vec3> player() { return std::nullopt; }
     virtual Navigator* navigator() { return nullptr; }
     virtual Systems* systems() { return nullptr; } // Sistemas da cena para os nós de nodes/; nulo: nenhum.
+    virtual AnimationReply animation(const AnimationOrder&) { return {0, "a cena não tem animação vinculada"}; }
+    virtual AnimationOutcome animationOutcome(std::string_view, std::uint32_t) { return AnimationOutcome::Unknown; }
+    virtual std::optional<glm::vec2> npcRoot(std::string_view, float) { return std::nullopt; }
     virtual void door(int) {} // Porta que um NPC empurra neste passo.
     virtual bool npcBusy(std::string_view) { return false; }
+    virtual bool npcCognitionReady(glm::vec3) { return false; }
+    virtual glm::vec3 npcCognitionLocal(GlobalPoint point) const { return OriginFrame{}.toLocal(point).value; }
+    virtual void cutNpcSpeech(std::string_view) {}
     // Duração real da gravação de uma fala, ou a estimativa sem ela.
     virtual float speechSeconds(int, std::string_view, float estimate) { return estimate; }
     virtual ~Host() = default;
@@ -93,6 +126,30 @@ public:
     // Luzes que só um alvo escolhido na partida alcança: começam acesas, como as que ninguém controla.
     LightMask wired() const;
     std::span<const NpcState> npcs() const;
+    void bindIntelligence(std::shared_ptr<const intelligence::Package>);
+    bool hasIntelligence() const;
+    bool hasIntelligence(std::string_view npc) const;
+    // Bytes de campos e arrays cognitivos vivos, sem pacote, heap interno de contêineres ou outros domínios.
+    std::size_t intelligenceResidentLowerBound() const;
+    void monitorIntelligence(const intelligence::Monitor&) const;
+    bool observeNpc(std::string_view npc, intelligence::Observation observed);
+    bool hasListeners(EventId event) const;
+    const intelligence::Observation* lastObservation(std::string_view npc) const;
+    // O índice é o de npcs(); projeta dados da simulação sem tocar estado ou persistência.
+    struct NpcActing {
+        std::optional<glm::vec2> wishVelocity;
+        std::optional<GlobalPoint> attention;
+        bool routed{};
+    };
+    [[nodiscard]] std::optional<NpcActing> npcActing(std::size_t index) const;
+    struct IntelligenceStatus {
+        std::string_view profile, revision, rule;
+        std::uint64_t serial{};
+        intelligence::Phase phase;
+        intelligence::Reason reason;
+    };
+    std::optional<IntelligenceStatus> intelligenceStatus(std::string_view npc) const;
+    bool interruptIntelligence(std::string_view npc, Host&);
     // Translada a máquina para uma base nova: alvos, NPCs, rotas e valores guardados somam `d`.
     void translate(glm::vec3 d);
 
@@ -141,6 +198,8 @@ public:
     void save(nlohmann::json& out, const Targets* targets, const OriginFrame& origin) const;
     // Valida tudo antes de trocar. Nulo é a partida anterior aos blueprints: tudo começa do zero e as regras já iniciadas.
     void restore(const nlohmann::json& in, const OriginFrame& origin);
+    // Uma espera restaurada deve apontar para uma execução ativa ou com resultado no controlador da candidata.
+    void checkAnimationWaits(Host&) const;
 
 private:
     struct Impl;

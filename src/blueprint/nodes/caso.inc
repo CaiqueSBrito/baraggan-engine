@@ -18,6 +18,12 @@ VENN_BLUEPRINT_PIN("relogio.pular", "segundos", "0..31536000")
 VENN_BLUEPRINT_NODE("clima.mudar", "Mudar clima", "Relógio", action, "cena", "entrada:exec,tempo:text!|saida:exec",
     "Passa aos poucos para tempo seco, chuva ou tempestade.")
 VENN_BLUEPRINT_PIN("clima.mudar", "tempo", "opções: seco, chuva, tempestade")
+VENN_BLUEPRINT_NODE("clima.programar", "Programar clima diário", "Relógio", action, "cena", "entrada:exec,de:number!,ate:number!,dentro:text!,fora:text!|saida:exec",
+    "Programa o clima de cada dia em segundos desde a meia-noite. Dentro vale de de até ate, sem incluir ate; o intervalo pode atravessar a meia-noite.")
+VENN_BLUEPRINT_PIN("clima.programar", "de", "0..86399")
+VENN_BLUEPRINT_PIN("clima.programar", "ate", "0..86399")
+VENN_BLUEPRINT_PIN("clima.programar", "dentro", "opções: seco, chuva, tempestade, natural")
+VENN_BLUEPRINT_PIN("clima.programar", "fora", "opções: seco, chuva, tempestade, natural")
 VENN_BLUEPRINT_NODE("caderno.registrar", "Registrar no caderno", "Caderno", action, "cena", "entrada:exec,tipo:text!,id:text,texto:text!|novo:exec,repetido:exec",
     "Registra uma prova, um relato, uma amostra ou uma nota. O mesmo ID não entra duas vezes. Sem ID, o mesmo texto deste objeto é que não entra.")
 VENN_BLUEPRINT_PIN("caderno.registrar", "tipo", "opções: prova, relato, amostra, nota")
@@ -65,8 +71,8 @@ VENN_BLUEPRINT_NODE("partida.mudar_dificuldade", "Mudar dificuldade", "Partida",
     "Troca a dificuldade da partida. A partir daí, o jogador também a troca no guia.")
 VENN_BLUEPRINT_PIN("partida.mudar_dificuldade", "nivel", "0..3")
 VENN_BLUEPRINT_NODE("partida.dado", "Dado da ocorrência", "Partida", value, "", "nome:text!|numero:number",
-    "Informa quantos vestígios a ocorrência tem ou quanto ela ainda deve ao jogador, já com o desconto. Sem ocorrência, zero.")
-VENN_BLUEPRINT_PIN("partida.dado", "nome", "opções: vestigios, a_receber")
+    "Informa o total de vestígios exigidos, quantos grupos de vestígios ainda faltam ou o valor a receber após o desconto. Sem ocorrência, zero.")
+VENN_BLUEPRINT_PIN("partida.dado", "nome", "opções: vestigios, vestigios_pendentes, a_receber")
 VENN_BLUEPRINT_NODE("partida.encerrar", "Encerrar com resultado", "Partida", action, "cena", "entrada:exec,resultado:text!,motivo:text|saida:exec",
     "Marca o resultado como sucesso, parcial ou fracasso. O jogo continua.")
 VENN_BLUEPRINT_PIN("partida.encerrar", "resultado", "opções: sucesso, parcial, fracasso")

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -16,6 +17,7 @@ import occurrence
 import occurrence_check
 import project
 import studio
+import terrain_ops
 import test_creature
 import test_demolition
 import works
@@ -92,6 +94,22 @@ class AreaTests(unittest.TestCase):
         self.create(vestigios=[trace([0, 1, 6])])
         report = occurrence_check.check('area')
         self.assertEqual([(e['entity'], e['field']) for e in report['erros']], [('vestigio/marca', 'posicao')])
+
+    def test_walk_follows_the_terrain(self):
+        world = dict(grid=dict(origin=[0, 0], size=[64, 64], spacing=2, region=32), material='grounds_earth',
+                     base=dict(kind='noise', version=1, height=5, seed=7, frequency=.02, amplitude=6), layers=[])
+        limit = (4, 4, 60, 12)
+        ground = lambda x, z: terrain_ops.sample(world, x, z).height
+        relief = occurrence_check._relief(world, limit)
+        for x, z in ((4.05, 4.05), (20.95, 7.35), (41.25, 9.75), (59.95, 11.95)):
+            i, j = occurrence_check._cell(x, z)
+            self.assertAlmostEqual(relief[i - 40][j - 40], ground(x, z), places=4)
+        far = (55.05, ground(55.05, 8.05) + 1, 8.05)
+        plan = SimpleNamespace(building=SimpleNamespace(entities={}), boxes=[])
+        for given, found in ((world, True), (None, False)):
+            walk = occurrence_check.Walkspace(plan, [], limit=limit, world=given)
+            walk.explore(occurrence_check._cell(6.05, 8.05), ground(6.05, 8.05), 1.6)
+            self.assertEqual(walk.reaches(far, 1.5), found)
 
     def test_start_inside_a_parked_car_is_an_error(self):
         doc = editing.Document(self.district, neighborhood=True)

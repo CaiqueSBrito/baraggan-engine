@@ -81,7 +81,9 @@ float4 trace(float3 origin, float3 ray, float noise) {
             float2 edge = min(uv,1.-uv);
             float fade = smoothstep(0.,.09,min(edge.x,edge.y)) * smoothstep(.03,.13,dist);
             float3 hitN = decodeNormal(surfaces.SampleLevel(uv,0.).xy);
-            return float4(radiance.SampleLevel(uv,0.).rgb,fade * smoothstep(0.,.32,-dot(ray,hitN)));
+            float3 light = radiance.SampleLevel(uv,0.).rgb;
+            if (frame.debug.x == 0) light = weatherFogAlong(light,origin,origin + dist * ray);
+            return float4(light,fade * smoothstep(0.,.32,-dot(ray,hitN)));
         }
         last = dist;
     }
@@ -101,7 +103,9 @@ float3 reflection(float3 p, float3 n, float3 V, float3 f0, float rough, float me
 #endif
                   ) {
     float3 r = reflect(-V,n);
-    float3 reflected = roomReflection(p,r,rough) * skyReflectionScale(n,rough,metal);
+    float3 reflected = roomReflection(p,r,rough);
+    if (frame.probeExtent.x == 0.) reflected = climateReflection(reflected,r,rough);
+    reflected *= skyReflectionScale(n,rough,metal);
 #ifdef RAYS
     reflected = lerp(reflected,hit.rgb,hit.a);
 #else
@@ -116,6 +120,81 @@ float3 reflection(float3 p, float3 n, float3 V, float3 f0, float rough, float me
     return reflected * lerp(f0,max(f0,float3(1.-rough)),grazing) * (1. - .94*rough*rough);
 }
 
+float3 weatherBeyond(float3 light, float2 uv, float z) {
+    if (frame.debug.x != 0 || weatherFogRate() <= 0.) return light;
+    if (z > 0. && linearDepth(z) <= fogFar) return light;
+    if (z <= 0. && frame.exterior.x <= 0.) return light;
+    float3 start = positionAt(uv,frame.projection.x + frame.projection.y / fogFar);
+    if (z > 0.) return weatherFogAlong(light,start,positionAt(uv,z));
+    float3 offset = start - frame.eyeExposure.xyz;
+    float depth = length(offset);
+    float3 dir = offset / depth;
+    float tail = min(300.,max(0.,frame.exterior.x - depth)) * (1. - smoothstep(.05,.35,dir.y));
+    return weatherFogAlong(light,start,start + tail * dir);
+}
+
+float3 glassAir(float3 light, float2 uv, float back, float4 front) {
+    if (frame.effects.w <= 0.) return light;
+    light = weatherBeyond(light,uv,back);
+    float4 behind = airAt(uv,back <= 0. ? fogFar : linearDepth(back));
+    return (light * min(behind.a,front.a) + max(behind.rgb - front.rgb,0.)) / max(front.a,1e-5);
+}
+
+float3 glassSky(float2 uv, float film) {
+    float3 eye = frame.eyeExposure.xyz;
+    float2 projected = valleyUV(normalize(positionAt(uv,0.) - eye),eye);
+    float2 dx = valleyUV(normalize(positionAt(uv + float2(1. / frame.screen.x,0.),0.) - eye),eye) - projected;
+    float2 dy = valleyUV(normalize(positionAt(uv + float2(0.,1. / frame.screen.y),0.) - eye),eye) - projected;
+    dx.x -= round(dx.x);
+    dy.x -= round(dy.x);
+    return landscape(projected,dx,dy,film);
+}
+
+// Para onde o vidro aponta sem as gotas: a inclinação da própria profundidade, já que a porta do veículo e o para-brisa
+// não seguem os eixos do mundo. De cada lado vale o vizinho mais próximo, que ainda é vidro junto da moldura.
+float3 paneNormal(int2 pixel, float z, float3 p, float3 n) {
+    int2 limit = int2(frame.screen.xy) - 1;
+    float3 along[2];
+    for (int i = 0; i < 2; ++i) {
+        int2 side = i == 0 ? int2(1,0) : int2(0,1);
+        float before = depthMap.Load(int3(max(pixel - side,int2(0)),0)).r;
+        float after = depthMap.Load(int3(min(pixel + side,limit),0)).r;
+        bool back = pixel[i] == limit[i] || (pixel[i] > 0 && abs(before - z) < abs(after - z));
+        float2 uv = (float2(back ? pixel - side : pixel + side) + .5) / frame.screen.xy;
+        along[i] = back ? p - positionAt(uv,before) : positionAt(uv,after) - p;
+    }
+    float3 pane = normalize(cross(along[0],along[1]));
+    return dot(pane,n) < 0. ? -pane : pane;
+}
+
+float3 glassBackground(float2 q, float z, float film) {
+    float4 depths = opaqueMap.GatherRed(q);
+    float4 front = frame.effects.w > 0. ? airAt(q,linearDepth(z)) : float4(0.,0.,0.,1.);
+    if (all(depths > 0.))
+        return glassAir(radiance.SampleLevel(q,0.).rgb,q,opaqueMap.SampleLevel(q,0.).r,front);
+    float3 sky = glassAir(glassSky(q,film),q,0.,front);
+    if (all(depths <= 0.)) return sky;
+
+    float2 pixel = q * frame.screen.xy - .5;
+    float2 f = frac(pixel);
+    float4 weights = float4((1. - f.x) * f.y,f.x * f.y,f.x * (1. - f.y),(1. - f.x) * (1. - f.y));
+    int2 offsets[4] = {int2(0,1),int2(1,1),int2(1,0),int2(0,0)};
+    int2 base = int2(floor(pixel));
+    int2 limit = int2(frame.screen.xy) - 1;
+    float3 result = float3(0.);
+    for (int i = 0; i < 4; ++i) {
+        if (weights[i] <= 0.) continue;
+        float3 sample = sky;
+        if (depths[i] > 0.) {
+            int2 texel = clamp(base + offsets[i],int2(0),limit);
+            float2 center = (float2(texel) + .5) / frame.screen.xy;
+            sample = glassAir(radiance.Load(int3(texel,0)).rgb,center,depths[i],front);
+        }
+        result += weights[i] * sample;
+    }
+    return result;
+}
+
 [shader("fragment")]
 float4 main(float4 position : SV_Position) : SV_Target0 {
     float2 uv = position.xy / frame.screen.xy;
@@ -127,6 +206,7 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
         }
         float3 eye = frame.eyeExposure.xyz;
         float3 sky = outside(valleyUV(normalize(positionAt(uv,z)-eye),eye),0.);
+        sky = weatherBeyond(sky,uv,0.);
         // O halo das luzes da rua também aparece contra o céu.
         if (frame.effects.w > 0.) {
             float4 air = airAt(uv,fogFar);
@@ -168,29 +248,20 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
         // A radiância opaca permanece atrás do vidro. Distorcer a vista
         // renderizada do terreno; o panorama só preenche o fundo sem geometria.
         float film = clamp((surface.a - .055) / .46,0.,1.);
-        float3 axis = abs(n.x) > abs(n.z) ? float3(sign(n.x),0,0) : float3(0,0,sign(n.z));
-        float4 clip = projectWorld(p + .06 * (n-axis));
-        float2 q = clamp(.5 + .5 * clip.xy / clip.w,float2(0.),float2(1.));
+        float4 clip = projectWorld(p + .06 * (n - paneNormal(int2(position.xy),z,p,n)));
+        // Junto da borda, a gota espelha a imagem em vez de repetir a última linha.
+        float2 q = saturate(1. - abs(1. - abs(.5 + .5 * clip.xy / clip.w)));
         if (depthMap.SampleLevel(q,0.).r > z + min(.0002,.02*z)) q = uv;
-        light = radiance.SampleLevel(q,0.).rgb;
-        if (all(light == 0.)) {
-            float3 eye = frame.eyeExposure.xyz;
-            light = outside(valleyUV(normalize(positionAt(q,0.)-eye),eye),film);
-        }
-        float4 air = float4(0.,0.,0.,1.);
-        if (frame.effects.w > 0.) {
-            // O que está atrás recebe só o ar entre o vidro e o fundo.
-            float back = opaqueMap.SampleLevel(q,0.).r;
-            float4 behind = airAt(q,back <= 0. ? fogFar : linearDepth(back)), front = airAt(q,linearDepth(z));
-            light = (light * behind.a + max(behind.rgb - front.rgb,0.)) / front.a;
-            air = airAt(uv,linearDepth(z));
-        }
+        light = glassBackground(q,z,film);
         float3 sky = skyLight();
         light = lerp(light,sky*.35,.33*film) + pigment.a * (.38 * sky + float3(.045,.066,.095));
         float fresnel = .04 + .96 * pow(1. - clamp(dot(n,V),0.,1.),5.);
         light *= (1. - fresnel) * float3(.95,1.,.98);
         if (frame.effects.z > 0.) light += reflection(p,n,V,float3(.04),surface.a,0.,float2(0.) RAY_HIT);
-        if (frame.effects.w > 0.) light = light * air.a + air.rgb;
+        if (frame.effects.w > 0.) {
+            float4 air = airAt(uv,linearDepth(z));
+            light = light * air.a + air.rgb;
+        }
         return float4(light,1.);
     }
     float4 gather = float4(0.);
@@ -211,6 +282,7 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
     if (mode == 7) light = reflected;
     if (frame.effects.y > 0.) light *= max(.46,1. - 1.42 * gather.a);
     if (mode == 0 && frame.effects.w > 0.) {
+        light = weatherBeyond(light,uv,z);
         float4 air = airAt(uv,linearDepth(z));
         light = light * air.a + air.rgb;
     }

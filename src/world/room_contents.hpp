@@ -26,8 +26,6 @@ struct VehiclePart {
     glm::vec3 pivot, axis;
     float angle; // Radianos do aberto, do esterço máximo ou do curso do ponteiro e da palheta.
 };
-// Espelho preso a uma fatia do rig (a peça, ou o chassi em parts.size() em diante), em repouso no pacote.
-struct VehicleMirror { Mirror glass; uint32_t slot; };
 struct RigPose { glm::vec4 turn{0,0,0,1}, at{}; }; // Quaternion xyzw e deslocamento, como em wind.slang.
 inline constexpr float dialSpeed = 50.f, dialRevs = 6000.f; // Fundo de escala do painel: m/s (180 km/h) e rpm.
 inline constexpr float lampRecess = .03f; // Metros que a lente apagada recua para trás da carroceria.
@@ -81,7 +79,7 @@ inline RigPose vehiclePose(std::span<const VehiclePart> parts, const VehicleProf
             lift.y = v.travel[wheel];
         }
         at = part.pivot-turn*part.pivot+lift;
-        const bool lit = part.kind == VehiclePart::HeadLamp ? v.headlights :
+        const bool lit = part.kind == VehiclePart::HeadLamp ? (v.headlights || v.hazardFlash) :
                          part.kind == VehiclePart::BrakeLamp ? v.brake :
                          part.kind == VehiclePart::ReverseLamp ? v.reverse : true;
         if (!lit) at -= part.axis*lampRecess;
@@ -111,7 +109,6 @@ struct RoomContents {
     std::vector<DevicePlacement> devices;
     std::vector<VehiclePart> vehicle; // Não acompanha translate(): fica nas coordenadas da malha.
     std::optional<VehicleProfile> drive; // Veículo que anda; vazio, fica onde o pacote o pôs.
-    std::vector<VehicleMirror> vehicleMirrors;
     int vehicleLights = -1; // Primeiro dos dois faróis dele entre as luzes; -1 sem veículo que ande.
 };
 } // namespace venn

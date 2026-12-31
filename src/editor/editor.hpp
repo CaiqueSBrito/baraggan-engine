@@ -74,6 +74,9 @@ public:
     void draw(View& view);
     // Uma cena está sendo gerada: a edição desenha menos para ceder a placa ao cálculo da luz.
     bool yielding() const { return mode == Editing && (tasks.working() || terrainStep != TerrainStep::Idle); }
+    // Nada em curso depende dos próximos quadros: sem o foco, a janela só se redesenha quando mexem nela.
+    // Desenhada à toda, ela toma do jogo aberto ao lado mais da metade da placa.
+    bool resting() const { return mode == Editing && !closing && (occurrences.playing() || !yielding()); }
     bool playHere = false; // O próximo teste começa na câmera do editor.
     bool statistics = false; // Painel de desempenho aberto no Teste.
     bool over(ImVec2 mouse) const; // Dentro da cena visível.

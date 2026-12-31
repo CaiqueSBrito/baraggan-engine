@@ -13,6 +13,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
+#include <condition_variable>
+#include <limits>
+#include <mutex>
+#include <thread>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -154,6 +159,116 @@ JPH::ShapeRefC terrainShape(const HeightGrid& grid, const OriginFrame& frame, ui
     const uint32_t x1 = std::min(uint64_t(x0)+block,uint64_t(grid.nx));
     const uint32_t z1 = std::min(uint64_t(z0)+block,uint64_t(grid.nz));
     return terrainBlock(grid,frame,x0,x1,z0,z1,fromFile);
+}
+
+struct TerrainCooker::Geometry {
+    std::weak_ptr<const HeightGrid> owner;
+    uint64_t revision;
+    // Só dimensão, vias e descritor compartilhado. A altura continua no arquivo; a paleta não participa da malha.
+    HeightGrid source;
+};
+
+struct TerrainCooker::Work {
+    Input input;
+    uint64_t cell;
+    std::chrono::steady_clock::time_point submitted;
+    std::optional<Prepared> ready;
+};
+
+struct TerrainCooker::State {
+    // Mantém Jolt vivo até o worker terminar e os resultados serem destruídos.
+    std::shared_ptr<const JoltRuntime> runtime = joltRuntime();
+    mutable std::mutex mutex;
+    std::condition_variable_any wake;
+    std::vector<std::weak_ptr<const Geometry>> sources;
+    std::vector<std::weak_ptr<Work>> jobs;
+    std::vector<std::weak_ptr<Work>> queue;
+    double latency = 0.;
+    std::jthread worker;
+
+    void run(std::stop_token stop) {
+        while (!stop.stop_requested()) {
+            std::unique_lock lock(mutex);
+            if (!wake.wait(lock,stop,[&] { return !queue.empty(); }) || stop.stop_requested()) return;
+            auto work = queue.front().lock();
+            queue.erase(queue.begin());
+            if (!work) continue;
+            lock.unlock();
+
+            const HeightGrid& grid = work->input->source;
+            constexpr uint32_t block = 128;
+            const glm::dvec3 point{grid.origin.x + double(uint32_t(work->cell))*block*grid.spacing, 0.,
+                                   grid.origin.y + double(uint32_t(work->cell >> 32))*block*grid.spacing};
+            Prepared result{{},point,{},{},0.};
+            try {
+                const auto origin = OriginFrame{}.candidate(GlobalPoint{point},std::numeric_limits<double>::min());
+                result.anchor = origin.global();
+                result.shape = terrainShape(grid,origin,work->cell,true);
+            } catch (...) {
+                result.error = std::current_exception();
+            }
+            result.finished = std::chrono::steady_clock::now();
+            const double elapsed = std::chrono::duration<double>(result.finished-work->submitted).count();
+            result.prepareMs = elapsed*1000.;
+            lock.lock();
+            latency = std::max(elapsed,latency*.95);
+            work->ready = std::move(result);
+        }
+    }
+};
+
+TerrainCooker::TerrainCooker() : state_(std::make_unique<State>()) {}
+TerrainCooker::~TerrainCooker() = default;
+
+TerrainCooker& TerrainCooker::shared() {
+    static TerrainCooker instance;
+    return instance;
+}
+
+TerrainCooker::Input TerrainCooker::geometry(const std::shared_ptr<const HeightGrid>& grid) {
+    if (!grid || !grid->fileSource) return {};
+    auto& s = *state_;
+    const auto revision = grid->geometryRevision();
+    std::lock_guard lock(s.mutex);
+    std::erase_if(s.sources,[](const auto& weak) { return weak.expired(); });
+    for (const auto& weak : s.sources)
+        if (const auto input = weak.lock(); input && input->owner.lock() == grid && input->revision == revision) return input;
+    Geometry next{grid,revision,HeightGrid{grid->origin,grid->spacing,grid->nx,grid->nz,{}, {}}};
+    next.source.fileSource = grid->fileSource;
+    next.source.roads = grid->roads;
+    auto input = std::make_shared<const Geometry>(std::move(next));
+    s.sources.emplace_back(input);
+    return input;
+}
+
+TerrainCooker::Ticket TerrainCooker::request(const Input& source, uint64_t cell, bool* shared) {
+    auto& s = *state_;
+    std::lock_guard lock(s.mutex);
+    std::erase_if(s.jobs,[](const auto& weak) { return weak.expired(); });
+    for (const auto& weak : s.jobs)
+        if (auto job = weak.lock(); job && job->input == source && job->cell == cell) {
+            if (shared) *shared = true;
+            return job;
+        }
+    std::erase_if(s.queue,[](const auto& weak) { return weak.expired(); });
+    if (s.queue.size() == 12) return {};
+    auto made = std::make_shared<Work>(Work{source,cell,std::chrono::steady_clock::now(),{}});
+    s.jobs.emplace_back(made);
+    s.queue.emplace_back(made);
+    if (!s.worker.joinable()) s.worker = std::jthread([&s](std::stop_token stop) { s.run(stop); });
+    s.wake.notify_one();
+    return made;
+}
+
+std::optional<TerrainCooker::Prepared> TerrainCooker::poll(const Ticket& ticket) const {
+    if (!ticket) return {};
+    std::lock_guard lock(state_->mutex);
+    return ticket->ready;
+}
+
+double TerrainCooker::latencySeconds() const {
+    std::lock_guard lock(state_->mutex);
+    return state_->latency;
 }
 
 std::vector<JPH::ShapeRefC> terrainShapes(const Room& room, const Area* area) {

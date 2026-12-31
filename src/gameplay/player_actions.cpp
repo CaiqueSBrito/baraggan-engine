@@ -15,7 +15,8 @@ std::set<std::string, std::less<>> askedIn(const Json& blueprints) {
     const auto& graphs = blueprints.at("graphs");
     const auto rules = blueprints.find("rules");
     for (const auto& [owner, binding] : blueprints.at("bindings").items()) {
-        if (rules != blueprints.end() && rules->contains(owner) && !rules->at(owner).at("auto")) continue;
+        if (rules != blueprints.end() && rules->contains(owner) &&
+            !rules->at(owner).at("auto") && !rules->at(owner).value("free", false)) continue;
         for (const auto& node : graphs.at(binding.at("graph").get_ref<const std::string&>()).at("nodes")) {
             const auto values = node.find("values");
             if (values == node.end() || !node.at("type").get_ref<const std::string&>().starts_with("acao.")) continue;

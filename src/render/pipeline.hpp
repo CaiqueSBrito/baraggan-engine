@@ -15,6 +15,9 @@ constexpr Sources sources[] = {
     {"tv_program.vertex.spv","tv_program.fragment.spv"}, {"depth.vert.spv","shadow.frag.spv"},
     {"actor.vert.spv","actor.frag.spv"}, {"probe_actor.vert.spv","probe_actor.frag.spv"}, {"probe_actor.vert.spv","mirror.frag.spv"},
     {"shadow.vert.spv",nullptr}, {"depth.vert.spv",nullptr}, {"room.vert.spv","room.frag.spv"},
+    {"room.vert.spv","opaque_atlas.frag.spv"}, {"room.vert.spv","opaque_model.frag.spv"},
+    {"probe.vert.spv","probe.frag.spv"}, {"depth.vert.spv",nullptr}, {"room.vert.spv","room.frag.spv"},
+    {"room.vert.spv","opaque_sector.frag.spv"}, {"room.vert.spv","opaque_atlas.frag.spv"},
     {"glass.vert.spv","dust.frag.spv"}, {"glass.vert.spv","dust.frag.spv"},
     {"shadow_cutout.vert.spv","shadow_cutout.frag.spv"},
     {"screen.vert.spv","motion.frag.spv"}, {"moving.vert.spv","moving.frag.spv"},
@@ -62,10 +65,17 @@ inline void Scene::compile(const GPU& gpu, Format output, const std::function<vo
 
 inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Format output, vk::PipelineLayout with) const {
     const auto& source = sources[size_t(pass)];
-    const bool solid = pass == Pass::SolidShadows || pass == Pass::SolidDepth || pass == Pass::SolidSurfaces;
+    const bool solid = pass == Pass::SolidShadows || pass == Pass::SolidDepth || pass == Pass::SolidSurfaces ||
+                       pass == Pass::SolidProbe || pass == Pass::PlainSector || pass == Pass::Dwelling;
+    // Recorte com a profundidade exata já gravada por Pass::Depth; ver Scene::drawDepth.
+    const bool settled = pass == Pass::Settled;
+    const bool behind = pass == Pass::SolidDepth || pass == Pass::OpaqueDepth;
     if (pass == Pass::SolidShadows) pass = Pass::Shadows;
-    if (pass == Pass::SolidDepth) pass = Pass::Depth;
-    if (pass == Pass::SolidSurfaces) pass = Pass::Surfaces;
+    if (behind) pass = Pass::Depth;
+    if (settled || pass == Pass::SolidSurfaces || pass == Pass::OpaqueAtlas || pass == Pass::OpaqueModel ||
+        pass == Pass::PlainSector || pass == Pass::Dwelling)
+        pass = Pass::Surfaces;
+    if (pass == Pass::SolidProbe) pass = Pass::Probe;
     const vk::PipelineLayout used = with != vk::PipelineLayout{} ? with : *layout;
     auto shader = [&](const char* path) { return loadShader(gpu,path); };
     if (pass == Pass::Meter) {
@@ -139,13 +149,14 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         .topology = lines ? vk::PrimitiveTopology::eLineList : vk::PrimitiveTopology::eTriangleList};
     vk::PipelineViewportStateCreateInfo window{.viewportCount = 1, .scissorCount = 1};
     vk::PipelineRasterizationStateCreateInfo raster{.polygonMode = vk::PolygonMode::eFill,
-        .cullMode = vk::CullModeFlagBits::eNone, .depthBiasEnable = shadow || shadowCutout || prepass,
-        .depthBiasConstantFactor = prepass ? -1.5f : 1.5f, .depthBiasSlopeFactor = prepass ? -1.5f : 1.5f, .lineWidth = 1};
+        .cullMode = vk::CullModeFlagBits::eNone, .depthBiasEnable = shadow || shadowCutout || behind,
+        .depthBiasConstantFactor = behind ? -32.f : 1.5f, .depthBiasSlopeFactor = behind ? -1.5f : 1.5f, .lineWidth = 1};
     vk::PipelineMultisampleStateCreateInfo samples{.rasterizationSamples = vk::SampleCountFlagBits::e1};
     vk::PipelineDepthStencilStateCreateInfo depth{.depthTestEnable = depthTest,
-                                                   .depthWriteEnable = (geometryPass && !blendPass) || program,
+                                                   .depthWriteEnable = (geometryPass && !blendPass && !settled) || program,
                                                    // A câmera usa z invertido; sombras e sonda, não.
-                                                   .depthCompareOp = shadow || shadowCutout || cube ?
+                                                   .depthCompareOp = settled ? vk::CompareOp::eEqual :
+                                                       shadow || shadowCutout || cube ?
                                                        vk::CompareOp::eLess : vk::CompareOp::eGreater};
     using C = vk::ColorComponentFlagBits;
     vk::PipelineColorBlendAttachmentState rgba{.colorWriteMask = C::eR | C::eG | C::eB | C::eA};

@@ -8,6 +8,7 @@
 #include "../app/packages.hpp"
 #include "../render/renderer.hpp"
 #include "../gameplay/snapshot.hpp"
+#include "../world/weather_exposure.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -554,6 +555,14 @@ Json Case::document(const Exploration& player, const View& view, const Rubble* r
                   {"ocorrencia_id", occurrenceId_}, {"valor_recebido", received()}};
     Archive<false> occurrence{document["caso"], view.origin};
     CaseSnapshot::fields(std::as_const(*this), occurrence);
+    if (lastRain_) {
+        Json sources = Json::object();
+        for (const auto& row : traceRain_) {
+            const auto& trace = spec_.traces[row.index];
+            sources[trace.id] = {{"dose",row.dose},{"exposto",weatherExposed(room_,trace.position)}};
+        }
+        document["caso"]["lavagem"] = {{"amostra",*lastRain_},{"fontes",std::move(sources)}};
+    }
     document["caso"]["inventario"] = inventory();
     document["caso"]["municao_carregada"] = loaded();
     document["caso"]["municao_reserva"] = reserve();
@@ -646,6 +655,29 @@ std::string Case::adopt(Json document, Exploration& player, View& view, Incident
         Case& next = *opened;
         Archive<true> occurrence{document.at("caso")};
         CaseSnapshot::fields(next, occurrence);
+        const auto& caso = document.at("caso");
+        if (const auto washing = caso.find("lavagem"); washing != caso.end()) {
+            expect(washing->is_object() && !next.traceRain_.empty());
+            const auto& sample = washing->at("amostra");
+            expect(sample.is_number());
+            const double total = sample.get<double>();
+            expect(total >= 0. && total <= 1.e12/60.);
+            const auto& sources = washing->at("fontes");
+            expect(sources.is_object() && sources.size() == next.traceRain_.size());
+            for (auto& row : next.traceRain_) {
+                const auto& trace = next.spec_.traces[row.index];
+                const auto& source = sources.at(trace.id);
+                expect(source.is_object());
+                const auto& dose = source.at("dose");
+                const auto& exposed = source.at("exposto");
+                expect(dose.is_number() && exposed.is_boolean());
+                const double value = dose.get<double>();
+                expect(value >= 0. && value <= *trace.washMinutes);
+                row.dose = value;
+                row.exposedWhenSaved = exposed.get<bool>();
+            }
+            next.lastRain_ = total;
+        }
         const View camera = Snapshot::view(document, view, pose);
         Exploration restored = Snapshot::player(document, player, camera.origin);
         try {
@@ -689,6 +721,9 @@ std::string Case::adopt(Json document, Exploration& player, View& view, Incident
         occurrenceId_.swap(id);
         Commit occurrenceCommit{next};
         CaseSnapshot::fields(*this, occurrenceCommit);
+        traceRain_ = std::move(next.traceRain_);
+        lastRain_ = next.lastRain_;
+        rainAligned_ = false;
         who_ = next.who_;
         clockJumps_ = 0.;
         alarmAt_ = alarmAt;

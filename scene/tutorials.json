@@ -298,7 +298,7 @@
     "group": "Ocorrências, Teste e gaveta",
     "title": "Criar uma ocorrência, posicionar seus pontos e configurar regras e indivíduos",
     "steps": [
-      "Abra uma planta, casa jogável ou Bairro inteiro e entre em Ocorrências (Ctrl+6). Abra uma ocorrência pelo seletor ou clique Nova ocorrência aqui. Complete Contrato com ID novo, título, contratante, cliente, endereço, pedido, pagamento e desconto por dano.",
+      "Abra uma planta, casa jogável ou Bairro inteiro e entre em Ocorrências (Ctrl+6). Abra uma ocorrência pelo seletor ou clique Nova ocorrência aqui. Complete Contrato com ID novo, título, contratante, cliente, endereço, pedido, valor, moeda e desconto por dano. A moeda é opcional.",
       "Em Local e elenco, confirme o arquivo e a casa, ou escolha Sem casa para usar o bairro inteiro. Selecione elenco e personagem quando disponíveis. Em Abertura, ajuste hora e aviso, posicione a vista na altura dos olhos e clique Usar a câmera atual; confira com Ver como o jogador. Para começar numa picape, é necessário elenco com picape e Degrau para descer.",
       "Use + na Lista para adicionar Depósito, Quadro de luz (só com casa), Vestígio e Ponto de vigília. Aponte a câmera para a superfície antes de usar Colocar na mira; o ponto de vigília nasce na posição da câmera. Confira o estoque do depósito, o ID, nota e alcance de cada vestígio e se há espaço para chegar aos pontos.",
       "Salve para carregar as regras do lugar. Marque as desejadas em Regras desta ocorrência; regras Sempre ligadas não dependem da marca. Arraste uma espécie publicada e edite o indivíduo: posição, ferimentos, memória, traumas, adaptações, território e ID do NPC hospedeiro quando houver. Esses dados não alteram a ficha da espécie. Salve com Ctrl+S e valide."

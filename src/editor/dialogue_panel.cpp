@@ -5,9 +5,12 @@
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <array>
 #include <cfloat>
+#include <cmath>
 #include <cstddef>
 #include <string_view>
+#include <utility>
 
 namespace venn {
 namespace {
@@ -24,6 +27,31 @@ std::string trim(std::string_view text) {
            text[last - 1] == '\r' || text[last - 1] == '\n' || text[last - 1] == '\f' || text[last - 1] == '\v'))
         --last;
     return std::string(text.substr(first, last - first));
+}
+
+void interviewLabel(const char* text) {
+    ImGui::PushTextWrapPos();
+    ImGui::TextColored(skin::soft, "%s", text);
+    ImGui::PopTextWrapPos();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+}
+
+// Só transfere o texto ao rascunho ao concluir a edição.
+bool interviewText(Json& item, const char* key, const char* label, bool optional = false) {
+    const auto previous = item.find(key);
+    auto value = previous == item.end() ? std::string{} : previous->get<std::string>();
+    ImGui::PushID(key);
+    interviewLabel(label);
+    inputText("##valor", "", value);
+    const bool done = ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::PopID();
+    if (!done) return false;
+
+    value = trim(value);
+    if (optional && value.empty()) return item.erase(key) != 0;
+    if (previous != item.end() && *previous == value) return false;
+    item[key] = std::move(value);
+    return true;
 }
 
 bool categoryExists(const Json& categories, const std::string& name, int ignoreIndex = -1) {
@@ -336,6 +364,10 @@ bool DialoguePanel::drawLines(Json& categories) {
         if (ImGui::IsItemDeactivatedAfterEdit()) changed = true;
 
         changed |= speech(line, preview.text);
+        if (ImGui::CollapsingHeader("Identidade e entrevista")) {
+            changed |= interviewText(line, "id", "ID da fala", true);
+            changed |= interview(line);
+        }
         ImGui::PopID();
     }
 
@@ -350,6 +382,119 @@ bool DialoguePanel::drawLines(Json& categories) {
         changed = true;
     }
 
+    return changed;
+}
+
+bool DialoguePanel::interview(Json& line) {
+    auto when = line.find("when");
+    if (when == line.end() || !when->contains("entrevista")) {
+        const auto title = line.find("title");
+        if (title == line.end() || !title->is_string() || title->get_ref<const std::string&>().empty() ||
+            !ImGui::Button("+ Respostas condicionais"))
+            return false;
+        line["when"]["entrevista"] = {{"fato", ""}, {"variantes", Json::array()}};
+        return true;
+    }
+
+    if (ImGui::Button("Remover respostas condicionais")) {
+        when->erase("entrevista");
+        if (when->empty()) line.erase(when);
+        return true;
+    }
+
+    ImGui::TextWrapped("A primeira variante elegível reutiliza o texto e a voz da fala de resposta. "
+                       "Ao salvar, vale a mesma validação do terminal.");
+
+    auto& policy = when->at("entrevista");
+    bool changed = interviewText(policy, "fato", "ID do fato lembrado");
+    auto& variants = policy.at("variantes");
+    if (ImGui::Button("+ Variante")) {
+        variants.push_back({{"fala", ""}, {"modo", "desconhece"}, {"procedencia", ""}});
+        changed = true;
+    }
+
+    static constexpr std::array modes{"direta", "relato", "desconhece", "omite", "engano"};
+    int moveFrom = -1, moveTo = -1, remove = -1;
+    for (std::size_t i = 0; i < variants.size(); ++i) {
+        auto& variant = variants[i];
+        const int index = static_cast<int>(i);
+        ImGui::PushID(index);
+        ImGui::Separator();
+        ImGui::TextDisabled("Variante %zu", i + 1);
+
+        changed |= interviewText(variant, "fala", "ID da fala de resposta");
+        ImGui::TextWrapped("Use uma fala sem título da mesma pessoa.");
+
+        auto& modeValue = variant.at("modo");
+        const std::string_view storedMode = modeValue.get_ref<const std::string&>();
+        int mode = static_cast<int>(std::find(modes.begin(), modes.end(), storedMode) - modes.begin());
+        interviewLabel("Modo");
+        const bool modeChanged = ui::combo("##modo", &mode, modes);
+        if (modeChanged) modeValue = modes[mode];
+        const bool reported = modeValue == "relato";
+        if (modeChanged) {
+            if (!reported) variant.erase("fonte");
+            changed = true;
+        }
+
+        changed |= interviewText(variant, "procedencia", "Fonte declarada no caderno");
+        changed |= interviewText(variant, "perfil", "ID do perfil", true);
+        changed |= interviewText(variant, "disposicao", "Expressão exigida", true);
+        changed |= interviewText(variant, "prova", "ID de prova apresentada", true);
+        if (reported)
+            changed |= interviewText(variant, "fonte", "ID do informante imediato", true);
+
+        bool minimum = variant.contains("confianca_min");
+        if (ImGui::Checkbox("Exigir confiança mínima", &minimum)) {
+            if (minimum) variant["confianca_min"] = .5;
+            else variant.erase("confianca_min");
+            changed = true;
+        }
+        if (minimum) {
+            const double previous = variant.at("confianca_min").get<double>();
+            double confidence = previous;
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::InputDouble("##confianca_min", &confidence, 0., 0., "%.6g");
+            const bool done = ImGui::IsItemDeactivatedAfterEdit();
+            ImGui::SetItemTooltip("De 0 a 1.");
+            if (done && std::isfinite(confidence)) {
+                confidence = std::clamp(confidence, 0., 1.);
+                if (confidence != previous) {
+                    variant["confianca_min"] = confidence;
+                    changed = true;
+                }
+            }
+        }
+
+        const bool actionsFit = ImGui::GetContentRegionAvail().x >= buttonWidth("Remover variante") +
+            2 * (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x);
+        ImGui::BeginDisabled(i == 0);
+        if (ImGui::ArrowButton("##subir", ImGuiDir_Up)) {
+            moveFrom = index;
+            moveTo = index - 1;
+        }
+        ImGui::SetItemTooltip("Subir");
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(i + 1 == variants.size());
+        if (ImGui::ArrowButton("##descer", ImGuiDir_Down)) {
+            moveFrom = index;
+            moveTo = index + 1;
+        }
+        ImGui::SetItemTooltip("Descer");
+        ImGui::EndDisabled();
+        if (actionsFit) ImGui::SameLine();
+        if (ImGui::Button("Remover variante")) remove = index;
+        ImGui::PopID();
+    }
+
+    if (moveFrom >= 0) {
+        std::swap(variants[static_cast<std::size_t>(moveFrom)], variants[static_cast<std::size_t>(moveTo)]);
+        changed = true;
+    } else if (remove >= 0) {
+        variants.erase(variants.begin() + remove);
+        changed = true;
+    }
     return changed;
 }
 

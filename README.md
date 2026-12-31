@@ -16,6 +16,14 @@ Engine 3D em C++23 e Vulkan para jogos de casas, bairros e investigação, com e
 - **Terminal:** o que o editor grava também se faz por comando, com a mesma validação e o mesmo desfazer.
 - **Exportação:** gera uma pasta com o jogo, que abre sem a engine e sem Python.
 
+## Trama — um diferencial gráfico da Baraggan
+
+A **Trama** reduz o trabalho da GPU sem baixar a resolução, simplificar a geometria ou diminuir o número de amostras de sombra. A engine faz isso automaticamente, sem exigir que o criador prepare uma segunda versão dos materiais.
+
+Nas sombras, a Trama agrupa leituras do mapa de profundidade. Nas superfícies, a **Trama Fio** escolhe o shader antes de desenhar cada lote. Assim, uma parede opaca pode dispensar os testes por pixel necessários para recortar as folhas de uma planta.
+
+No giro de câmera pela sala em **1080p nativo**, a Trama Fio reduziu o tempo mediano de GPU por quadro de **9,601 para 6,935 ms (−27,77%)** numa RTX 4050 Laptop, sem janela nem DLSS. O resultado vale para esse percurso. Veja [como a Trama funciona, as comparações de imagem e como repetir os ensaios](TRAMA.md).
+
 ## Instalar
 
 **Linux:** extraia `Baraggan-<versão>-linux-x86_64.tar.gz` e execute `./baraggan`.
@@ -65,9 +73,11 @@ O [guia de primeiros passos](GUIA.md) joga, muda e exporta a Casa de exemplo.
 
 ## Desenvolver a engine
 
-O [padrão de projeto da Baraggan](PADRAO.md) mostra onde implementar uma funcionalidade, quais dependências são permitidas e como validá-la. O código nativo fica em `src/`, os shaders do jogo em `shaders/` e as ferramentas de autoria em `scene/`. A estrutura abaixo é a do **jogo**, não a do motor.
+O [padrão de projeto da Baraggan](PADRAO.md) mostra onde implementar uma funcionalidade, quais dependências são permitidas e como validá-la. O código nativo fica em `src/`, os shaders do jogo em `shaders/` e as ferramentas de autoria em `scene/`.
 
 ## Como um projeto é organizado
+
+A estrutura abaixo é a do **jogo**, não a do motor.
 
 ```text
 MeuJogo/

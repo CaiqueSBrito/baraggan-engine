@@ -159,6 +159,10 @@ void Fallen::advance(std::span<const Downed> downed, const Room& room, const Vie
     for (const Downed& d : downed) {
         auto [it, fresh] = p.entries.try_emplace(std::string(d.id));
         Impl::Entry& e = it->second;
+        if (d.placement && p.falls.adopt(*d.placement, view.origin)) {
+            e = {.start = d.feet, .laid = d.feet};
+            continue;
+        }
         bool start = fresh;
         if (fresh) {
             e.start = e.laid = d.feet;
@@ -184,7 +188,6 @@ void Fallen::advance(std::span<const Downed> downed, const Room& room, const Vie
         if (d.bedded) {
             fig = supine(p.actors, d);
         } else if (e.replayed) {
-            // De pé, parado no ponto do piso: o tombo é visto do começo.
             fig = p.actors.figure(d.model, d.feet, d.orientation);
         } else {
             std::optional<ragdoll::Figure> seen;

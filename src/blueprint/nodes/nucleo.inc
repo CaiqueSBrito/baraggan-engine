@@ -64,6 +64,10 @@ VENN_BLUEPRINT_NODE("alvo.venceu", "Prazo venceu", "Alvos", event, "", "nome:tex
     "Começa quando o prazo com este nome termina.")
 VENN_BLUEPRINT_NODE("alvo.mostrar", "Mostrar ou esconder", "Alvos", action, "cena", "entrada:exec,alvo:alvo!,visivel:bool!|saida:exec",
     "Mostra ou esconde o alvo. Escondido, ele também não bloqueia nem responde.")
+VENN_BLUEPRINT_NODE("alvo.pulsar", "Pulsar", "Alvos", action, "cena", "entrada:exec,alvo:alvo!,amplitude:number!,segundos:number!|saida:exec",
+    "Faz uma peça da Biblioteca crescer e voltar sem parar, como quem respira. A amplitude é a parte do tamanho que ela ganha; zero para.")
+VENN_BLUEPRINT_PIN("alvo.pulsar", "amplitude", "0..0.5")
+VENN_BLUEPRINT_PIN("alvo.pulsar", "segundos", "0.2..60")
 VENN_BLUEPRINT_NODE("alvo.mover", "Mover para", "Alvos", action, "cena", "entrada:exec,alvo:alvo!,para:alvo!|saida:exec",
     "Põe o alvo no lugar escolhido de uma vez, no piso mais próximo.")
 VENN_BLUEPRINT_NODE("alvo.dono", "Dono do blueprint", "Alvos", value, "", "|dono:alvo",

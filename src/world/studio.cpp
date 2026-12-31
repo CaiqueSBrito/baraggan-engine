@@ -94,10 +94,17 @@ Json blueprints(const Json& studio, const Json& entities, const Json* movements 
     }
     Json rules = Json::object(), properties = Json::object();
     if (const auto table = studio.find("rules"); table != studio.end())
-        for (const auto& [id,rule] : table->items()) if (bindings.contains(id)) rules[id] = {{"auto",rule.at("auto")}};
-    // Uma regra escolhe a pessoa durante a partida: qualquer uma pode ter de andar, falar ou cair.
-    if (const auto table = studio.find("npcs"); !rules.empty() && table != studio.end())
-        for (const auto& [id,npc] : table->items()) if (entities.contains(id)) npcIds.insert(id);
+        for (const auto& [id,rule] : table->items()) if (bindings.contains(id)) {
+            rules[id] = {{"auto",rule.at("auto")}};
+            if (rule.contains("free")) rules[id]["free"] = rule.at("free");
+        }
+    // O banco de corpos inclui os modelos da sala, com ou sem regra, para raiz no circuito de jogo.
+    if (const auto table = studio.find("npcs"); table != studio.end())
+        for (const auto& [id,npc] : table->items())
+            if (entities.contains(id) && (!rules.empty() ||
+                (npc.contains("model") && npc.at("model").is_string() &&
+                 !npc.at("model").get_ref<const std::string&>().empty())))
+                npcIds.insert(id);
     if (const auto table = studio.find("properties"); table != studio.end())
         for (const auto& [id,values] : table->items()) if (entities.contains(id)) properties[id] = values;
     Json out = {{"graphs",std::move(graphs)},{"bindings",std::move(bindings)}};
@@ -289,16 +296,20 @@ std::vector<TerrainMaterial> RegionPacket::decodePalette(const Json& list) {
         if (!idField.is_string() || idField.get_ref<const std::string&>().empty()) throw fail("id de material vazio");
         const auto& stepField = member("step");
         if (!stepField.is_string() || stepField.get_ref<const std::string&>().empty()) throw fail("step de material vazio");
-        const auto unit = [&](const char* key) -> float {
+        const auto coefficient = [&](const char* key, double limit) -> float {
             const auto& v = member(key);
             if (!v.is_number()) throw fail(std::string(key) + " precisa ser número");
             const double x = v.get<double>();
-            if (!std::isfinite(x) || x < 0.0 || x > 2.0) throw fail(std::string(key) + " fora de 0..2");
+            if (!std::isfinite(x) || x < 0.0 || x > limit)
+                throw fail(std::string(key) + (limit == 1.0 ? " fora de 0..1" : " fora de 0..2"));
             return static_cast<float>(x);
         };
         const std::string id = idField.get<std::string>();
         if (!ids.insert(id).second) throw fail("id de material repetido");
-        palette.push_back({id, stepField.get<std::string>(), unit("dry"), unit("wet")});
+        const bool rolling = entry.contains("rolling_dry") || entry.contains("rolling_wet");
+        TerrainMaterial material{id, stepField.get<std::string>(), coefficient("dry", 2.), coefficient("wet", 2.)};
+        if (rolling) material.rolling = glm::vec2(coefficient("rolling_dry", 1.), coefficient("rolling_wet", 1.));
+        palette.push_back(std::move(material));
     }
     return palette;
 }
@@ -480,9 +491,10 @@ static void generate(Json& data, const HeightGrid& grid) {
             const auto ground = grid.sample(glm::dvec2(xz[0],xz[1]));
             if (!ground) throw std::runtime_error("Objeto de runtime fora da grade de terreno: " + id);
             const float y = ground->height + offset;
-            const Json entry{{"resource",resource},{"position",Json::array({xz[0],y,xz[1]})},{"yaw",yaw},{"scale",scale},
+            Json entry{{"resource",resource},{"position",Json::array({xz[0],y,xz[1]})},{"yaw",yaw},{"scale",scale},
                 {"solid",slot.at("solid").get<bool>()},{"normal",Json::array({normal[0],normal[1],normal[2]})},
                 {"kind","asset"},{"name",id},{"sound",0}};
+            if (const auto trunk = slot.find("trunk"); trunk != slot.end()) entry["trunk"] = *trunk;
             entities[id] = entry;
             instances[id] = entry;
         }
@@ -569,7 +581,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         vertexBytes = vertices*sizeof(Vertex);
         meshBytes = vertexBytes+indices*sizeof(uint32_t);
         materials = layers;
-        if (layers > 128 || payload.size() != offset+meshBytes+2*layers*tileBytes ||
+        if (layers > materialLimit || payload.size() != offset+meshBytes+2*layers*tileBytes ||
             (count && (!vertices || !indices || !layers))) throw std::runtime_error("Pacote de modelos incompatível");
         models.resize(count);
         if (count) std::memcpy(models.data(),payload.data()+sizeof(header),count*sizeof(Model));
@@ -719,7 +731,8 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         auto scoped = blueprints(d,entities,movements);
         machine = Machine(scoped,room.lightIds);
         room.controlled = machine.controlled();
-        if (!scoped.at("bindings").empty()) room.blueprints = std::make_shared<const Json>(std::move(scoped));
+        if (!scoped.at("bindings").empty() || scoped.contains("npcs"))
+            room.blueprints = std::make_shared<const Json>(std::move(scoped));
     } else for (const auto& [id,binding] : d.at("bindings").items()) {
         // Rascunho em edição pode ter grafo incompleto: basta saber quais luzes algum objeto comanda.
         const auto refs = binding.find("refs");
@@ -835,7 +848,15 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
             if (item.at("solid")) {
                 thing.body = int(room.bodies.size());
                 thing.bodies = 1;
-                room.bodies.push_back(*thing.box);
+                Body body = *thing.box;
+                // A copa fica acima de quem passa: só o tronco barra.
+                if (const auto trunk = item.find("trunk"); trunk != item.end()) {
+                    const float radius = trunk->get<float>()*thing.scale;
+                    if (!(std::isfinite(radius) && radius > 0)) throw std::runtime_error("Raio de tronco inválido: " + id);
+                    body.center = {p.x,p.z};
+                    body.half = {radius,radius};
+                }
+                room.bodies.push_back(body);
                 room.soundMaterials.push_back(item.at("sound").get<uint8_t>());
             }
         } else if (kind == "switch") {
@@ -932,11 +953,6 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
                                     xyz(item.at("pivo")),glm::normalize(xyz(item.at("eixo"))),item.at("angulo").get<float>()});
         }
     }
-    room.vehicleMirrors.clear();
-    if (const auto mirrors = data.find("vehicle_mirrors"); mirrors != data.end())
-        for (const auto& m : *mirrors)
-            room.vehicleMirrors.push_back({{xyz(m.at("center")),xyz(m.at("normal")),xyz(m.at("side")),xyz(m.at("up"))},
-                                           m.at("slot").get<uint32_t>()});
     // As criaturas já vêm nas coordenadas deste pacote; sem nenhuma, o pacote não traz a chave.
     room.creatures.reset();
     if (data.contains("creatures"))

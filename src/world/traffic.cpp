@@ -693,6 +693,17 @@ bool Traffic::clear(glm::vec2 a, glm::vec2 b, float seconds) const {
     return true;
 }
 
+bool Traffic::vehicleClear(vec2 a, vec2 b, float seconds, std::span<const Mover> vehicle) {
+    const float horizon = std::min(seconds, 3.f);
+    for (const Mover& m : vehicle) {
+        const vec2 end = m.p + m.velocity * horizon;
+        if (crossing(m.p, end, a, b) != inf ||
+            std::min({segDistance(m.p, a, b), segDistance(end, a, b), segDistance(a, m.p, end),
+                      segDistance(b, m.p, end)}) < m.radius + .45f) return false;
+    }
+    return true;
+}
+
 void Traffic::solids(std::vector<Body>& out) const {
     for (size_t i = 0; i < impl->cars.size(); ++i) if (const auto& car = impl->cars[i]; car.active) {
         const vec3 half = impl->city.vehicles[i].half;

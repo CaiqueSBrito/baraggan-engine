@@ -1,0 +1,25 @@
+{
+  "perfis": {
+    "formato": 3,
+    "perfis": {
+      "morador": {
+        "tracos": {}, "conhecimento": [], "objetivos": {"rotina": 1, "socorro": 2},
+        "regras": {
+          "rotina": {"acao": "npc.andar", "objetivo": "rotina", "prioridade": 1, "condicoes": [], "efeitos": [], "fatores": {},
+                     "execucao": {"alvo": "A/object/refugio", "ritmo": 1, "expressao": null}},
+          "socorro": {"acao": "npc.andar", "objetivo": "socorro", "prioridade": 1, "condicoes": [], "efeitos": ["npc.expressao"], "fatores": {},
+                      "execucao": {"alvo": {"percepcao": "pedido_ajuda", "validade": 5.0}, "ritmo": 1, "expressao": "Alegria"}}
+        }
+      }
+    },
+    "individuos": {"A/npc/acolhe": {"perfil": "morador", "ajuste": {}},
+                   "A/npc/vizinho": {"perfil": "morador", "ajuste": {}}}
+  },
+  "autorizacoes": {"formato": 2, "fatos": {}, "vozes": {"A/npc/acolhe": ["jogador"]}},
+  "cena": {
+    "reconhece": [-1.65, 0, 1.45], "vizinho": [-1.65, 0, 2.15], "pedido": [1.45, 0, 1.45],
+    "oculto": [2.20, 0, -1.45], "ruido": [-1.2, 0, 0.45], "rotina": [-2.1, 0, 1.6],
+    "explicito": [-1.15, 0, -1.4], "baffle": [0.11, -0.5, 4.9, -0.35, 0, 2.84], "volume": 0.9
+  },
+  "quadros": {"armar": 80, "aceitar": 2, "bloquear": 105, "concluir": 250, "expirar": 320}
+}

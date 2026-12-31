@@ -4,6 +4,7 @@ A mecânica segue o jogo: caminhada em grade de 0,10 m, degraus de 0,17 m, queda
 disco de colisão de 0,25 m, linha de visão contra caixas sólidas e alcance de interação.
 O que é próprio de cada elenco (hospedeiro e catálogo de provas) vem de elencos.json do projeto.
 """
+from array import array
 from collections import deque
 from copy import deepcopy
 import math
@@ -21,6 +22,8 @@ import neighborhood
 import occurrence
 import occurrence_rules
 import studio
+import terrain
+import terrain_grid
 from structure import Invalid
 
 
@@ -131,11 +134,35 @@ def _bounds(slabs, flights, lo, hi, points):
             math.ceil((max(xs) + MARGIN) / CELL), math.ceil((max(zs) + MARGIN) / CELL))
 
 
+def _relief(world, limit):
+    """Altura do terreno no centro de cada célula da janela, uma linha por célula em x; 0 m fora da grade."""
+    (i0, j0), (i1, j1) = _cell(*limit[:2]), _cell(*limit[2:])
+    grid = world['grid']
+    nx, nz = terrain_grid.validate_grid(grid)
+    spacing = float(grid['spacing'])
+    x = ((np.arange(i0, i1 + 1) + .5) * CELL - grid['origin'][0]) / spacing
+    z = ((np.arange(j0, j1 + 1) + .5) * CELL - grid['origin'][1]) / spacing
+    inside = ((x >= 0) & (x <= nx - 1))[:, None] & ((z >= 0) & (z <= nz - 1))[None, :]
+    if not inside.any():
+        return [array('d', bytes(8 * len(z))) for _ in x]
+    ci = np.clip(np.floor(x), 0, nx - 2).astype(int)
+    cj = np.clip(np.floor(z), 0, nz - 2).astype(int)
+    window = (int(ci[0]), int(cj[0]), int(ci[-1]) + 1, int(cj[-1]) + 1)
+    heights = terrain.compose(world, bounds=window).astype(np.float64)
+    u, v = (x - ci)[:, None], (z - cj)[None, :]
+    i, j = (ci - window[0])[:, None], (cj - window[1])[None, :]
+    a, b, c, d = heights[j, i], heights[j, i + 1], heights[j + 1, i], heights[j + 1, i + 1]
+    # Os mesmos dois triângulos de terrain_grid.interpolate.
+    level = np.where(u + v <= 1, a + u * (b - a) + v * (c - a), d + (1 - u) * (c - d) + (1 - v) * (b - d))
+    return [array('d', row.tobytes()) for row in np.where(inside, level, 0.)]
+
+
 class Walkspace:
     """Estados (célula, altura do pé) alcançáveis a partir do início, com visão até os alvos."""
 
-    def __init__(self, plan, points, *, limit=None):
-        """`limit` (x0, z0, x1, z1) confina a busca: num mundo inteiro, só a área do caso interessa."""
+    def __init__(self, plan, points, *, limit=None, world=None):
+        """`limit` (x0, z0, x1, z1) confina a busca: num mundo inteiro, só a área do caso interessa.
+        Com `limit`, `world` dá o relevo do terreno; sem ele, o chão fica em 0 m."""
         slabs, flights = _navigation(plan)
         self.lo, self.hi = _boxes(plan)
         if limit is not None:
@@ -147,12 +174,15 @@ class Walkspace:
         self.supports = _supports(slabs, flights)
         self.bounds = (_bounds(slabs, flights, self.lo, self.hi, points) if limit is None else
                        (*_cell(x0, z0), *_cell(x1, z1)))
+        self.relief = _relief(world, limit) if world is not None and limit is not None else None
         self.eye = 0.0
         self.states = []
 
     def surface(self, cell, y):
-        """Maior apoio até y + STEP_UP; o terreno (0 m) vale em toda célula. None se nenhum apoio serve."""
-        reachable = [level for level in (*self.supports.get(cell, ()), 0.0) if level <= y + STEP_UP + EPS]
+        """Maior apoio até y + STEP_UP; o terreno vale em toda célula. None se nenhum apoio serve."""
+        ground = (self.relief[cell[0] - self.bounds[0]][cell[1] - self.bounds[1]]
+                  if self.relief is not None and self._inside(cell) else 0.0)
+        reachable = [level for level in (*self.supports.get(cell, ()), ground) if level <= y + STEP_UP + EPS]
         return max(reachable) if reachable else None
 
     def explore(self, cell, y, eye):
@@ -418,7 +448,8 @@ def check(identifier, manifest=None):
                      max(area[2], *xs) + AREA_MARGIN, max(area[3], *zs) + AREA_MARGIN)
     else:
         reach = [start, olho] + targets
-    walk = Walkspace(plan, reach, limit=limit)
+    world = doc.data.get('world')
+    walk = Walkspace(plan, reach, limit=limit, world=world if world and world['enabled'] else None)
     cell = _cell(start[0], start[2])
     floor = walk.surface(cell, start[1])
     if floor is None:

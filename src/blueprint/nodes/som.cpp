@@ -40,6 +40,13 @@ void ruido(NodeCall& call) {
         call.go();
     }
 }
+void pedirAjuda(NodeCall& call) {
+    if (Sounds* sounds = sons(call, "som.pedir_ajuda")) {
+        if (!sounds->help(call.target(0), float(call.number(1))))
+            return call.stop("som.pedir_ajuda: escolha o jogador ou um NPC presente.");
+        call.go();
+    }
+}
 void recebido(NodeCall& call) {
     if (const Sounds* sounds = sons(call, "som.recebido"))
         call.out(0, double(sounds->received(call.target(0), call.target(1), float(call.number(2)))));
@@ -49,6 +56,7 @@ constexpr auto kEntries = std::to_array<NodeEntry>({
     {"som.tocar", tocar},
     {"som.continuo", continuo},
     {"som.ruido", ruido},
+    {"som.pedir_ajuda", pedirAjuda},
     {"som.recebido", recebido},
 });
 

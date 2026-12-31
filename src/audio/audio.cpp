@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include "../platform/mapped_file.hpp"
 #include <atomic>
@@ -56,6 +57,7 @@ constexpr float roomLoudest = .7f;
 constexpr float nearRoom = .6f, farRoom = .8f; // O som de outro cômodo se divide entre os dois, em energia.
 constexpr float overhead = 1.6f;        // Reforço de agudos de quem está em cima.
 constexpr float overheadCutoff = 4500.f;
+constexpr float acousticCutoffHz = 22000.f;
 // Vão fechado em volta da cabeça: cabine ou escombros.
 constexpr Acoustics::Reverb enclosure{{.14f, .10f, .06f}, 1.2f};
 
@@ -963,6 +965,9 @@ struct Exterior {
 } // namespace
 
 struct Audio::State {
+#ifdef VIGILIA_DEVELOPMENT
+    const bool traceThunder = Audio::thunderTraceEnabled();
+#endif
     // O pack é carregado uma única vez antes de registrar o callback; depois é somente leitura.
     std::shared_ptr<const Pack> pack;
     const PackClip* rainClip = nullptr;
@@ -999,6 +1004,9 @@ struct Audio::State {
         std::uint32_t feedbackSerial = 0;
         std::uint32_t rainSerial = 0;
         std::uint32_t envSerial = 0;
+#ifdef VIGILIA_DEVELOPMENT
+        ThunderStart thunderStart{};
+#endif
     } inbox;
 
     // Estado exclusivo da thread de áudio (callback postmix).
@@ -1009,6 +1017,9 @@ struct Audio::State {
         std::array<LoopMixer, loopPool> loops{};
         std::array<ShotMixer, shotPool> shots{};
         ShotMixer thunderShot{};
+#ifdef VIGILIA_DEVELOPMENT
+        int thunderOffset = -1;
+#endif
         std::array<UiMixer, uiPool> uiShots{};
         std::array<EffectMixer, effectPool> effects{};
         LoopMixer feedbackLoop{};
@@ -1048,9 +1059,15 @@ struct Audio::State {
         std::filesystem::path path;
         try { path = packagesDir() / "audio.pack"; }
         catch (const std::exception&) { return; }
+        load(path);
+    }
+
+    bool load(const std::filesystem::path& path)
+    {
         auto loaded = std::make_shared<Pack>(path);
-        if (!loaded->parse()) return;
+        if (!loaded->parse()) return false;
         bind(std::move(loaded));
+        return true;
     }
 
     void bind(std::shared_ptr<const Pack> clips)
@@ -1159,8 +1176,12 @@ struct Audio::State {
     {
         const float level = rainVolume * inbox.data.listener.rain / rainBase;
         auto& rain = inbox.data.rain;
-        rain[0].path = {{level * exterior.result.gain.left, 0.f}, exterior.result.cutoff};
-        rain[1].path = {{0.f, level * exterior.result.gain.right}, exterior.result.cutoff};
+        const auto& vehicle = inbox.data.vehicle;
+        const float seal = vehicle.cabin ? 1.f-vehicle.opening : 0.f;
+        const float shell = .68f*seal;
+        const float cutoff = std::lerp(exterior.result.cutoff,std::min(1200.f/acousticCutoffHz,exterior.result.cutoff),seal);
+        rain[0].path = {{level * exterior.result.gain.left*(1.f-shell), 0.f}, cutoff};
+        rain[1].path = {{0.f, level * exterior.result.gain.right*(1.f-shell)}, cutoff};
     }
 
     void placeSoundsLocked()
@@ -1496,7 +1517,7 @@ struct Audio::State {
             const float gainEnergy = std::abs(path.gain.left) + std::abs(path.gain.right);
             path.approach(in.path, targetEnergy < gainEnergy ? attack : release);
             if (path.cutoff < .999f) {
-                const float coefficient = lowPassCoefficient(22000.f * path.cutoff, dt);
+                const float coefficient = lowPassCoefficient(acousticCutoffHz * path.cutoff, dt);
                 sample = follow(mixSlot.filter, sample, coefficient);
             } else {
                 mixSlot.filter = sample;
@@ -1512,8 +1533,9 @@ struct Audio::State {
         }
     }
 
+    template<bool Trace = false>
     void renderShot(ShotMixer& mixSlot, const ShotInbox& in, float* buffer, int frames, int channels,
-                    float dt, float slew, float invFreq, float busGain)
+                    float dt, float slew, float invFreq, float busGain, [[maybe_unused]] int from = 0)
     {
         if (!mixSlot.active || !mixSlot.resampler.clip) return;
         const double advance = static_cast<double>(mixSlot.resampler.clip->sampleRate) * invFreq * in.pitch;
@@ -1531,9 +1553,14 @@ struct Audio::State {
                 mixSlot.finished = true;
                 return;
             }
+#ifdef VIGILIA_DEVELOPMENT
+            if constexpr (Trace) {
+                if (mixer.thunderOffset < 0) mixer.thunderOffset = from + i;
+            }
+#endif
             path.approach(in.path, slew);
             path.above = follow(path.above, lift, slew);
-            float cutoffHz = 22000.f * path.cutoff;
+            float cutoffHz = acousticCutoffHz * path.cutoff;
             if (in.extraCutoff > 0.f) cutoffHz = std::min(cutoffHz, in.extraCutoff);
             if (cutoffHz < 21000.f) {
                 const float coefficient = lowPassCoefficient(cutoffHz, dt);
@@ -1556,11 +1583,13 @@ struct Audio::State {
         if (in.motor+horn+in.skid+in.radio+car.motor+car.horn+car.skid+car.radio < 1e-3f) return;
         constexpr double turn = 6.283185307179586;
         const float open = in.cabin ? .06f : .18f;
+        // Só transmissão do rádio: motor, buzina e pneu preservam suas fontes e filtros.
+        const float radioShell = in.cabin ? 1.f : std::lerp(.18f,.72f,in.opening);
         for (int i = 0; i < frames; ++i) {
             follow(car.motor, in.motor, slew*.2f);
             follow(car.horn, horn, slew);
             follow(car.skid, in.skid, slew*.3f);
-            follow(car.radio, in.radio, slew*.1f);
+            follow(car.radio, in.radio*radioShell, slew*.1f);
             follow(car.hz, in.motorHz, slew*.1f);
             follow(car.gain.left, mixer.snap.vehicleGain.left, slew);
             follow(car.gain.right, mixer.snap.vehicleGain.right, slew);
@@ -1575,12 +1604,12 @@ struct Audio::State {
             sample += car.horn*.2f*(std::sin(h) + std::sin(1.26f*h) + .35f*std::sin(2*h));
             sample += car.skid*.18f*(n - car.low);
             const double tone = 220.0 + 27.5*(int(car.radioPhase*2)%5);
-            sample += car.radio*(.03f*(n - car.low) + .06f*std::sin(float(std::fmod(car.radioPhase*tone, 1.0)*turn)));
+            sample += car.radio*(.03f*(n - car.low)*radioShell + .06f*std::sin(float(std::fmod(car.radioPhase*tone, 1.0)*turn)));
             mix(buffer + i*channels, channels, sample*volume, car.gain);
         }
     }
 
-    void renderWorld(float* buffer, int frames, int channels, float dt, float slew, float invFreq)
+    void renderWorld(float* buffer, int frames, int channels, float dt, float slew, float invFreq, [[maybe_unused]] int from)
     {
         const float attack = 1.f - std::exp(-dt / loopAttack);
         const float release = 1.f - std::exp(-dt / loopRelease);
@@ -1624,8 +1653,14 @@ struct Audio::State {
         for (std::size_t i = 0; i < mixer.snap.shots.size(); ++i)
             if (mixer.shots[i].active)
                 renderShot(mixer.shots[i], snap.shots[i], buffer, frames, channels, dt, slew, invFreq, vol.effects);
-        if (mixer.thunderShot.active)
-            renderShot(mixer.thunderShot, snap.thunderShot, buffer, frames, channels, dt, slew, invFreq, vol.ambient);
+        if (mixer.thunderShot.active) {
+#ifdef VIGILIA_DEVELOPMENT
+            if (traceThunder && mixer.thunderShot.resampler.cursor == 0.)
+                renderShot<true>(mixer.thunderShot, snap.thunderShot, buffer, frames, channels, dt, slew, invFreq, vol.ambient, from);
+            else
+#endif
+                renderShot(mixer.thunderShot, snap.thunderShot, buffer, frames, channels, dt, slew, invFreq, vol.ambient);
+        }
         for (std::size_t i = 0; i < mixer.rain.size(); ++i)
             if (mixer.rain[i].active)
                 renderLoop(mixer.rain[i], snap.rain[i], buffer, frames, channels, dt, attack, release, invFreq, vol.ambient);
@@ -1705,6 +1740,12 @@ struct Audio::State {
         std::fill_n(buffer, samples, 0.f);
         s.applySnapshot();
         if (s.mixer.snap.listener.muted || frames <= 0) return;
+#ifdef VIGILIA_DEVELOPMENT
+        mixer.thunderOffset = -1;
+        // Instante de observação no callback, não relógio do dispositivo.
+        const auto thunderBlockNS = s.traceThunder && world && mixer.thunderShot.active &&
+                                    mixer.thunderShot.resampler.cursor == 0. ? SDL_GetTicksNS() : 0;
+#endif
 
         const float dt = 1.f / static_cast<float>(spec->freq);
         const float slew = std::min(1.f, 48.f * dt);
@@ -1722,8 +1763,10 @@ struct Audio::State {
             float* const out = buffer + from * spec->channels;
             std::fill_n(mixer.toHere.begin(), count, 0.f);
             std::fill_n(mixer.toBeyond.begin(), count, 0.f);
-            if (world) s.renderWorld(out, count, spec->channels, dt, slew, dt);
-            // Na pausa as fontes param e as caudas acabam sozinhas.
+            if (world) {
+                s.renderWorld(out, count, spec->channels, dt, slew, dt, from);
+            }
+            // Na pausa, as caudas já emitidas continuam decaindo sem novas fontes.
             mixer.here.render(mixer.toHere.data(), out, count, spec->channels, dt);
             mixer.beyond.render(mixer.toBeyond.data(), out, count, spec->channels, dt);
         }
@@ -1758,6 +1801,10 @@ struct Audio::State {
                     {
                         const auto& mixSlot = s.mixer.thunderShot;
                         auto& in = s.inbox.data.thunderShot;
+#ifdef VIGILIA_DEVELOPMENT
+                        if (mixer.thunderOffset >= 0 && in.active && in.serial == mixSlot.serial)
+                            s.inbox.thunderStart = {mixSlot.serial, thunderBlockNS, mixer.thunderOffset, frames, spec->freq};
+#endif
                         if (mixSlot.finished && in.active && in.serial == mixSlot.serial)
                             in.active = false;
                     }
@@ -1830,6 +1877,13 @@ Audio::Audio()
     }
 }
 
+Audio::Audio(WithoutDevice, const std::filesystem::path& package)
+{
+    if (package.empty()) return;
+    auto next = std::make_unique<State>();
+    if (next->load(package)) state_ = next.release();
+}
+
 Audio::Audio(Prepare, const Audio& active)
 {
     if (!active.state_) return;
@@ -1858,23 +1912,6 @@ Audio::~Audio()
     delete state_;
 }
 
-void Audio::vehicle(const VehicleSound& sound)
-{
-    if (!state_) return;
-    auto& s = *state_;
-    Listener listener;
-    {
-        const std::lock_guard lock(s.inboxMutex);
-        listener = s.inbox.data.listener;
-    }
-    // Na cabine o som envolve; de fora, vem de onde o veículo está.
-    const Stereo gain = sound.cabin ? Stereo{.8f, .8f}
-                                    : s.loopSpatial(listener, sound.position, 1.f, loopFar, true).gain;
-    const std::lock_guard lock(s.inboxMutex);
-    s.inbox.data.vehicle = sound;
-    s.inbox.data.vehicleGain = gain;
-}
-
 void Audio::translate(glm::vec3 d)
 {
     if (!state_) return;
@@ -1896,7 +1933,7 @@ void Audio::translate(glm::vec3 d)
     data.voice.position += d;
 }
 
-void Audio::update(glm::vec3 eye, glm::vec3 forward, float rain, bool muted)
+void Audio::update(glm::vec3 eye, glm::vec3 forward, float rain, bool muted, const VehicleSound& vehicle)
 {
     if (!state_) return;
     auto& s = *state_;
@@ -1927,25 +1964,58 @@ void Audio::update(glm::vec3 eye, glm::vec3 forward, float rain, bool muted)
     // O caminho do som é calculado fora da trava.
     s.listen(listener);
     s.computePending(listener);
+    const Stereo vehicleGain = vehicle.cabin ? Stereo{.8f,.8f} :
+        vehicle.motor || vehicle.skid || vehicle.radio || vehicle.horn ?
+            s.loopSpatial(listener,vehicle.position,1.f,loopFar,true).gain : Stereo{};
 
     {
         const std::lock_guard lock(s.inboxMutex);
+        s.inbox.data.vehicle = vehicle;
+        s.inbox.data.vehicleGain = vehicleGain;
         s.publishLocked();
     }
 }
 
-void Audio::thunder(float delay, float volume)
+std::uint64_t Audio::thunder(float delay, float volume)
 {
-    if (!state_) return;
+    if (!state_) return 0;
     auto& s = *state_;
-    if (!s.pack || !s.thunderClip || s.thunderClip->sampleCount == 0) return;
-    if (!std::isfinite(volume) || !(volume > 0.f) || !std::isfinite(delay)) return;
+    if (!s.pack || !s.thunderClip || s.thunderClip->sampleCount == 0) return 0;
+    if (!std::isfinite(volume) || !(volume > 0.f) || !std::isfinite(delay)) return 0;
 
     const std::lock_guard lock(s.inboxMutex);
-    if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
+    if (s.inbox.data.listener.muted || s.inbox.data.paused) return 0;
     s.fillShotInbox(s.inbox.data.thunderShot, *s.thunderClip, {}, volume, 1.f, delay, 3200.f,
                     s.thunderSpatial(volume));
+    return s.inbox.data.thunderShot.serial;
 }
+
+void Audio::cancelThunder()
+{
+    if (!state_) return;
+    const std::lock_guard lock(state_->inboxMutex);
+    state_->inbox.data.thunderShot = ShotInbox{};
+}
+
+#ifdef VIGILIA_DEVELOPMENT
+bool Audio::thunderTraceEnabled()
+{
+    static const bool enabled = [] {
+        const char* value = std::getenv("VIGILIA_TRACE_STORM");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    return enabled;
+}
+
+Audio::ThunderStart Audio::takeThunderStart()
+{
+    if (!state_) return {};
+    const std::lock_guard lock(state_->inboxMutex);
+    const auto start = state_->inbox.thunderStart;
+    state_->inbox.thunderStart = {};
+    return start;
+}
+#endif
 
 void Audio::setRoom(const Room& room, const Acoustics& acoustics)
 {
@@ -2040,6 +2110,14 @@ float Audio::seconds(int actor, std::string_view text) const
     if (!state_ || !state_->pack || actor < 0) return 0.f;
     const PackClip* clip = state_->pack->findVoice(actor, text);
     return clip ? static_cast<float>(clip->sampleCount) / static_cast<float>(clip->sampleRate) : 0.f;
+}
+
+void Audio::cutVoice(int actor) const
+{
+    if (!state_) return;
+    const std::lock_guard lock(state_->inboxMutex);
+    auto& voice = state_->inbox.data.voice;
+    if (voice.actor == actor) voice = VoiceInbox{};
 }
 
 Utterance Audio::voice(int actor, glm::vec3 position, const char* text, float remaining)

@@ -13,6 +13,8 @@
 
 namespace venn {
 
+class Weather;
+
 // O que dá para fazer com um contrato. O painel e o canal local usam a mesma lista.
 enum class ContractAction { Accept, Travel, Mark, Start, Suspend, Conclude, Abandon };
 inline constexpr const char* contractActionNames[]{"accept", "travel", "mark", "start", "suspend", "conclude", "abandon"};
@@ -20,7 +22,7 @@ inline constexpr const char* contractActionNames[]{"accept", "travel", "mark", "
 struct ContractEntry {
     enum class Status { Unknown, Offered, Accepted, Running, Suspended, Concluded, Abandoned };
     std::string_view id, title, contractor, address, request;
-    int payment{};
+    std::string payment;          // Valor com a moeda do contrato.
     Status status{};
     glm::vec3 site{};             // Chegada, em coordenadas de mundo.
     std::optional<glm::vec4> area;
@@ -40,6 +42,7 @@ struct ContractSheet {
     glm::vec3 player{};           // Mundo.
     glm::vec3 forward{};
     std::string_view notice;      // A última recusa.
+    const Weather* weather = nullptr; // Leitura da previsão do mundo, se disponível.
 };
 
 struct ContractChoice {

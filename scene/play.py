@@ -98,7 +98,24 @@ def _credits():
     parts = (project.BUILD / 'audio_credits.txt', project.BUILD / 'elenco_creditos.txt',
              BINARY.parents[1] / 'assets' / 'Motion' / 'Creditos-Movimento.txt',
              *sorted(project.MODELS.rglob('Creditos-*.txt')))
-    text = '\n\n'.join(part.read_text(encoding='utf-8').strip() for part in parts if part.is_file())
+    import animation_controller_prepare
+    import animation_library
+
+    data, _ = animation_library.load()
+    used, _ = animation_controller_prepare._by_model(data)
+    clips = animation_controller_prepare._required(
+        {controller for controllers in used.values() for controller in controllers},
+        data.get('controllers', {}))
+    sources = {data['clips'][clip]['source'] for clip in clips}
+    blocks = [part.read_text(encoding='utf-8').strip() for part in parts if part.is_file()]
+    for ident in sorted(sources):
+        source = data['sources'][ident]
+        credits = source['credits']
+        if any(credits.get(field) for field in ('autor', 'licenca', 'url', 'notas')):
+            blocks.append('\n'.join([Path(source['filename']).name] +
+                                   [f'{field}: {credits[field]}' for field in ('autor', 'licenca', 'url', 'notas')
+                                    if credits.get(field)]))
+    text = '\n\n'.join(dict.fromkeys(blocks))
     if not text.strip():
         return None
     return _write_text(project.BUILD / 'creditos.txt', text + '\n')
@@ -167,6 +184,8 @@ def handle(args):
     import pack
 
     pack.ensure()
+    import animation_controller_prepare
+    animation_controller_prepare.ensure()
     output = args.output if args.output is not None else project.BUILD / 'jogo.json'
     game, warnings = build_game(output, name=args.nome)
     for note in warnings:
@@ -174,8 +193,10 @@ def handle(args):
     written = write_game(output, game)
     if args.output is not None:
         return dict(ok=True, output=str(written), occurrences=len(game['ocorrencias']), warnings=warnings)
+    from climate_assets import runtime_env
     import native_module
-    completed = subprocess.run([BINARY, *native_module.arguments(), '--jogo', written], check=False)
+    completed = subprocess.run([BINARY, *native_module.arguments(), '--jogo', written],
+                               check=False, env=runtime_env())
     if completed.returncode != 0:
         raise RuntimeError(f'O motor encerrou com código {completed.returncode}.')
     return dict(ok=True, output=str(written), occurrences=len(game['ocorrencias']), warnings=warnings)

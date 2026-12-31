@@ -17,6 +17,7 @@
 #include <charconv>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <numbers>
 #include <set>
 
@@ -108,6 +109,7 @@ CaseControl::CaseControl(Case* game, Exploration& player, const Room& room, View
       port(std::move(port)) {}
 
 void CaseControl::rebind(Case* next, Exploration& body, const Room& scene, View& camera) noexcept {
+    cancelDrive();
     game = next;
     player = &body;
     room = &scene;
@@ -124,10 +126,11 @@ CaseControl::~CaseControl() { unplug(); }
 SDL_Scancode CaseControl::holding() const { return job == Job::Hold ? pressed->key : SDL_SCANCODE_UNKNOWN; }
 
 bool CaseControl::command(const std::string& name, const json& args) {
-    if (name != "state" && name != "act" && name != "wait" && name != "why") return false;
+    if (name != "state" && name != "act" && name != "wait" && name != "why" && name != "drive") return false;
     reply = nullptr;
     action = name;
-    if (name == "state") {
+    if (name == "drive") startDrive(args);
+    else if (name == "state") {
         json full = state();
         if (args.contains("section")) {
             const auto section = args["section"].get<std::string>();
@@ -172,7 +175,7 @@ json CaseControl::creature(const Creature& c) const {
 json CaseControl::state() const {
     const int minutes = int(port.daySecond())/60;
     json s{{"power",port.power()},{"clock",std::format("{:02}:{:02}",minutes/60,minutes%60)},{"message",port.message()},
-           {"hint",port.hint()},{"npcs",json::object()},{"doors",json::array()}};
+           {"hint",game ? game->prompt_ : port.hint()},{"npcs",json::object()},{"doors",json::array()}};
     s["player"] = {{"position",xyz(view->origin,player->feet())},{"room",roomAt(*room,view->eye)},{"seated",(game && game->seated()) || player->seated()},
         {"target",player->target >= 0 && player->target < room->doors ? json("door/"+std::to_string(player->target)) : json()}};
     const Driving* car = port.vehicle ? port.vehicle() : nullptr;
@@ -187,6 +190,7 @@ json CaseControl::state() const {
         constexpr const char* cameras[]{"cabin","chase","shoulder"};
         one["seat"] = car->riding() ? json(seats[size_t(car->seat())]) : json();
         one["camera"] = cameras[size_t(car->camera())];
+        one["transition"] = car->transitioning();
         one["engine"] = car->engine();
         one["speed"] = car->speed();
         one["rpm"] = car->rpm();
@@ -196,6 +200,7 @@ json CaseControl::state() const {
         one["yaw"] = glm::degrees(car->yaw());
         one["upright"] = car->upright();
         one["handbrake"] = car->handbrake();
+        one["resting"] = car->resting();
         one["headlights"] = car->headlights();
         one["wipers"] = car->wipers();
         one["hazard"] = car->hazard();
@@ -324,6 +329,7 @@ json CaseControl::why(const std::string& target) const {
 
 void CaseControl::begin(Job next, float seconds) {
     job = next;
+    cabPassage_ = false;
     ticks = moved = 0;
     limit = unsigned(std::ceil(std::max(seconds,0.f)/float(Replay::step)));
 }
@@ -335,6 +341,44 @@ void CaseControl::finish(json value) {
 
 void CaseControl::fail(std::string_view entity, std::string_view field, std::string cause, std::string_view fix) {
     finish({{"ok",false},{"error",{{"entity",entity},{"field",field},{"cause",std::move(cause)},{"fix",fix}}}});
+}
+
+bool CaseControl::validateDrive() {
+    if (!driving() || (port.canDrive && port.canDrive())) return true;
+    fail("drive","vehicle","a condução não está disponível","Feche o painel, assuma o volante e pare o piloto automático");
+    return false;
+}
+
+void CaseControl::cancelDrive() {
+    if (driving()) fail("drive","connection","a conexão foi encerrada","Conecte novamente e peça uma nova condução");
+}
+
+void CaseControl::startDrive(const json& args) {
+    double seconds = 0, throttle = 0, brake = 0, steer = 0;
+    const auto number = [&](const char* field, double& value, double low, double high, bool required) {
+        const auto it = args.find(field);
+        if (it == args.end()) {
+            if (!required) return true;
+        } else if (it->is_number()) {
+            value = it->get<double>();
+            if (std::isfinite(value) && value >= low && value <= high && (!required || value > 0)) return true;
+        }
+        fail("drive",field,"valor numérico fora do intervalo permitido","Informe um número finito no intervalo permitido");
+        return false;
+    };
+    if (!args.is_object()) return fail("drive","seconds","argumentos inválidos","Informe seconds e os controles de condução");
+    if (!number("seconds",seconds,0,30,true) || !number("throttle",throttle,0,1,false) ||
+        !number("brake",brake,0,1,false) || !number("steer",steer,-1,1,false)) return;
+    const auto handbrake = args.find("handbrake");
+    if (handbrake != args.end() && !handbrake->is_boolean())
+        return fail("drive","handbrake","o freio de mão precisa ser booleano","Informe true ou false");
+    if (!port.canDrive || !port.canDrive())
+        return fail("drive","vehicle","a condução não está disponível","Feche o painel, assuma o volante e pare o piloto automático");
+    drive_ = {.throttle = float(throttle), .brake = float(brake), .steer = float(steer),
+              .handbrake = handbrake != args.end() && handbrake->get<bool>()};
+    driveTicks_ = 0;
+    drivenVehicle_ = nullptr;
+    begin(Job::Drive,std::max(float(seconds),std::numeric_limits<float>::min()));
 }
 
 void CaseControl::act(const json& args) {
@@ -353,7 +397,7 @@ void CaseControl::act(const json& args) {
     if (!pressed) return fail(action,"action","ação inexistente: "+id,"Consulte os IDs em src/gameplay/case_actions.hpp");
     if (action == "press") {
         if (pressed->hold) return fail(id,"action","a ação precisa ficar segurada","Use act hold "+id+" --seconds S");
-        return begin(Job::Press,0);
+        return begin(Job::Press,id == "cab" ? 2.4f : 0.f);
     }
     // Uma regra pode pedir que qualquer ação fique segurada.
     const float seconds = args.at("seconds");
@@ -622,11 +666,15 @@ void CaseControl::input(ReplayInput& controls) {
     if (job == Job::Pad) return;
     controls.movement = {};
     switch (job) {
-    case Job::Press:
+    case Job::Press: {
         if (!first) break;
+        const Driving* car = std::string_view(pressed->id) == "cab" && port.vehicle ? port.vehicle() : nullptr;
+        const bool couldStart = car && !car->transitioning();
         if (pressed->shift) SDL_SetModState(SDL_KMOD_LSHIFT);
         port.press(*pressed,controls);
+        cabPassage_ = couldStart && port.vehicle() == car && car->transitioning();
         break;
+    }
     case Job::Hold:
         if (first) {
             if (pressed->shift) SDL_SetModState(SDL_KMOD_LSHIFT);
@@ -643,8 +691,22 @@ void CaseControl::input(ReplayInput& controls) {
     }
     case Job::Walk: if (route) step(controls); break;
     case Job::Say: if (!spoken) speak(controls); break;
-    case Job::None: case Job::Look: case Job::Wait: case Job::Pad: break;
+    case Job::None: case Job::Look: case Job::Wait: case Job::Pad: case Job::Drive: break;
     }
+}
+
+void CaseControl::driveFrame(const Driving& car) {
+    const auto vehicle = [&] {
+        return json{{"position",xyz(view->origin,car.position())},{"speed",car.speed()},
+                    {"steering",car.steering()},{"handbrake",car.handbrake()}};
+    };
+    if (driveTicks_ < limit) {
+        if (++driveTicks_ == limit) drivenVehicle_ = vehicle();
+        return;
+    }
+    finish({{"ok",true},{"action","drive"},{"ticks",driveTicks_},
+            {"controls",{{"throttle",drive_.throttle},{"brake",drive_.brake},{"steer",drive_.steer},{"handbrake",drive_.handbrake}}},
+            {"active",drivenVehicle_},{"released",true},{"vehicle",vehicle()}});
 }
 
 bool CaseControl::settle(json& result) {
@@ -654,11 +716,19 @@ bool CaseControl::settle(json& result) {
             finish({{"ok",true},{"action",action},{"ticks",ticks},{"message",after["message"]},{"changed",changes(before,after)}});
         };
         switch (job) {
-        case Job::Press:
-            port.release(pressed->key);
-            if (pressed->shift) SDL_SetModState(SDL_KMOD_NONE);
+        case Job::Press: {
+            if (ticks == 1) {
+                port.release(pressed->key);
+                if (pressed->shift) SDL_SetModState(SDL_KMOD_NONE);
+            }
+            const Driving* car = cabPassage_ && port.vehicle ? port.vehicle() : nullptr;
+            if (car && car->transitioning()) {
+                if (ticks >= limit) fail("cab","timeout","a passagem do veículo não terminou","Feche o painel e tente de novo");
+                break;
+            }
             done();
             break;
+        }
         case Job::Hold:
             if (ticks < limit) break;
             port.release(pressed->key);
@@ -703,7 +773,7 @@ bool CaseControl::settle(json& result) {
             break;
         }
         case Job::Wait: met(); break;
-        case Job::None: break;
+        case Job::None: case Job::Drive: break;
         }
     }
     if (job != Job::None) return false;

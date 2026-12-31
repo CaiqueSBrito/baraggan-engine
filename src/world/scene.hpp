@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../render/gpu.hpp"
+#include <tuple>
 #include <functional>
 #include "vg10.hpp"
 #include "room.hpp"
@@ -19,6 +20,7 @@
 #include "../../scene/vertex.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <bitset>
 #include <array>
 #include <bit>
 #include <cfloat>
@@ -71,9 +73,15 @@ struct Uniforms {
     std::array<glm::vec4,rigSlots> rigTurn{}, rigAt{}, previousRigTurn{}, previousRigAt{};
     glm::vec4 cabin{}; // Palhetas: posição, sentido e efeito; W: luz do painel do veículo.
     std::array<glm::vec4,maxWipers> wiperPivot{}, wiperAxis{};
+    glm::vec4 climateState{};
+    std::array<glm::vec4,2> climateSlots{};
+    glm::vec4 climateLight{};
+    glm::vec4 localClimate{}, localWind{}, previousLocalWind{};
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && sizeof(LightVolume) == 20 && sizeof(Uniforms) == 12032);
+static_assert(sizeof(Header) == 144 && sizeof(LightVolume) == 20 && sizeof(Uniforms) == 12144);
+static_assert(offsetof(Uniforms, localClimate) == 12096 && offsetof(Uniforms, localWind) == 12112 &&
+              offsetof(Uniforms, previousLocalWind) == 12128);
 static_assert(offsetof(Uniforms, eyeExposure) == 448 && offsetof(Uniforms, meter) == 576 &&
               offsetof(Uniforms, motion) == 640 && offsetof(Uniforms, debug) == 2752 &&
               offsetof(Uniforms, finish) == 2768 && offsetof(Uniforms, dustFeet) == 5808 &&
@@ -81,14 +89,15 @@ static_assert(offsetof(Uniforms, eyeExposure) == 448 && offsetof(Uniforms, meter
 static_assert(sizeof(glm::mat4) + sizeof(Studio::Transform) == 96); // Placement em wind.slang.
 enum class Pass { Shadows, Surfaces, Probe, Lighting, Blend, Dust, DustCloud, Glass, Meter, Resolve,
                   Television, Depth, Actors, ProbeActors, Mirror, SolidShadows, SolidDepth, SolidSurfaces,
-                  Overdraw, DebugLines, ShadowsCutout,
+                  OpaqueAtlas, OpaqueModel, SolidProbe, OpaqueDepth, Settled, PlainSector, Dwelling, Overdraw, DebugLines, ShadowsCutout,
                   Motion, Moving, MovingActors, Reconstructed, LightingRays };
 struct DebugVertex { glm::vec3 position, color; };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
 constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
 constexpr auto historyFormat = Format::eR16G16B16A16Sfloat;
 constexpr uint32_t textureCount = 15;
-constexpr uint32_t bindingCount = textureCount+26, samplerCount = bindingCount-6;
+constexpr uint32_t weatherCoverBinding = textureCount+28;
+constexpr uint32_t bindingCount = weatherCoverBinding+1, samplerCount = bindingCount-7, storageCount = 6;
 constexpr vk::Extent2D probeSize{256,256};
 constexpr vk::Extent2D valleySize{4096,1536};
 constexpr glm::vec3 cubeDirections[] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
@@ -165,12 +174,14 @@ struct SunRegion {
     glm::vec2 low{FLT_MAX}, high{0};
 
     void include(const Bounds& b, const glm::mat4& vp, vk::Extent2D size) {
-        const glm::vec2 scale = .5f * glm::vec2(size.width,size.height);
+        const glm::vec2 full(size.width,size.height), scale = .5f * full;
         auto center = (glm::vec2(vp * glm::vec4(b.center,1)) + 1.f) * scale;
         auto half = (glm::abs(glm::vec2(vp[0])) * b.half.x + glm::abs(glm::vec2(vp[1])) * b.half.y +
                      glm::abs(glm::vec2(vp[2])) * b.half.z) * scale + 1.f;
-        low = glm::min(low,center-half);
-        high = glm::max(high,center+half);
+        const auto from = center-half, to = center+half;
+        if (glm::any(glm::lessThanEqual(to,glm::vec2(0))) || glm::any(glm::greaterThanEqual(from,full))) return;
+        low = glm::min(low,from);
+        high = glm::max(high,to);
     }
 
     vk::Rect2D area(vk::Extent2D size) const {
@@ -181,16 +192,53 @@ struct SunRegion {
     }
 };
 
+// Quadrados de um mapa do sol a restaurar da cópia parada antes de redesenhar o que se move.
+struct SunTiles {
+    static constexpr uint32_t side = 16;
+    std::bitset<side*side> set;
+
+    void include(const Bounds& b, const glm::mat4& vp, vk::Extent2D size) {
+        SunRegion region;
+        region.include(b,vp,size);
+        include(region,size);
+    }
+    void include(const SunRegion& region, vk::Extent2D size) {
+        const auto area = region.area(size);
+        if (!area.extent.width) return;
+        const uint32_t w = size.width/side, h = size.height/side;
+        const uint32_t right = (area.offset.x+area.extent.width-1)/w, bottom = (area.offset.y+area.extent.height-1)/h;
+        for (uint32_t y = area.offset.y/h; y <= bottom; ++y)
+            for (uint32_t x = area.offset.x/w; x <= right; ++x) set.set(y*side+x);
+    }
+};
+
 // Um mapa de sombra do sol e o trecho dele a refazer.
 struct SunMap {
     vk::Extent2D size;
     glm::mat4 vp{0};
-    SunRegion wind, dirty;
+    SunRegion dirty;
     glm::vec3 direction{};
-    glm::vec2 center{FLT_MAX}; // No plano do sol.
     float half = 0;            // Zero: ajustado à cena.
+    float angularBudget = 0;   // Tangente que desloca a sombra meio texel no pior caso.
+
+    void orient(glm::vec3 next, glm::vec3 span) {
+        direction = next;
+        angularBudget = .5f*std::min(span.x/size.width,span.y/size.height)/span.z;
+    }
+    bool lightMoved(glm::vec3 next) const {
+        if (direction == next) return false;
+        const float aligned = glm::dot(direction,next);
+        // Para todo par oclusor/receptor do volume, o erro no plano é no máximo a profundidade × tan(ângulo).
+        return aligned <= 0.f || glm::length(glm::cross(direction,next)) >= angularBudget*aligned;
+    }
 
     void include(const Bounds& b) { dirty.include(b,vp,size); }
+};
+
+// O mapa sem o que se move, para não refazer casas e chão a cada quadro.
+struct SunStill {
+    Image image{MemoryKind::Shadows};
+    SunTiles stale, cloth; // A restaurar no próximo; onde o tecido foi desenhado por último.
 };
 
 // Cubo de sombra emprestado a uma luz do mapa.
@@ -241,6 +289,7 @@ struct Scene {
         uint32_t model;
         uint8_t level;
         float fade;
+        float away; // m até o olho.
 
         Studio::Transform pose(glm::vec3 eye) const {
             auto result = item->transform;
@@ -257,15 +306,21 @@ struct Scene {
             return result;
         }
     };
-    std::vector<PlantDraw> plantItems; // Plantas do passe atual; reaproveitado a cada desenho.
+    std::vector<PlantDraw> plantItems; // Plantas vistas pela câmera; ver gatherPlants.
+    size_t plantsWhole = 0; // As primeiras de plantItems, malha ou cartão sem pontilhado: entram em drawDepth.
+    float plantSpan = 0; // Menor altura desenhada a 1 m do olho; ver select.
     std::vector<Batch> batches;
     std::vector<MeshLevels> levels; // Um por lote.
+    std::vector<uint8_t> opaqueAtlas; // Um por lote, válido para todos os níveis.
     std::vector<Bounds> bounds;
     std::array<RigPose,rigSlots> rig{}; // Poses do veículo neste quadro, para o desenho e os raios.
     // Caixa em repouso de cada peça articulada na malha residente; mínimo maior que o máximo sem vértices.
     std::array<glm::vec3,maxRig> rigLow{}, rigHigh{};
     Visibility camera, light;
     glm::vec3 probeCenter{};
+    bool probeIndoors = false; // A sonda exibida é de um cômodo.
+    // Captura em curso: as faces vão para `probeNext`, e a sonda exibida só muda com as seis prontas.
+    struct { glm::vec3 center{}, sky{}; uint32_t face = 6; bool indoors = false; } capture;
     std::array<bool,6> lampWind{};
     std::array<bool,6> lampDirty{};
     Buffer geometry{MemoryKind::Geometry};
@@ -273,7 +328,7 @@ struct Scene {
     Image albedo{MemoryKind::SceneTextures}, normals{MemoryKind::SceneTextures}, valley{MemoryKind::SceneTextures};
     Image smallColor{MemoryKind::SceneTextures}, smallNormal{MemoryKind::SceneTextures};
     Image shadow{MemoryKind::Shadows}, lampShadow{MemoryKind::Shadows};
-    Image probe{MemoryKind::Lighting}, probeDepth{MemoryKind::Lighting}, irradiance{MemoryKind::Lighting};
+    Image probe{MemoryKind::Lighting}, probeNext{MemoryKind::Lighting}, probeDepth{MemoryKind::Lighting}, irradiance{MemoryKind::Lighting};
     std::vector<LightVolume> volumes; // Uma por casa, em células de 25 cm do atlas de luz.
     Sectors sectors;
     ScreenLights lights;
@@ -293,6 +348,8 @@ struct Scene {
     std::vector<std::pair<float,int>> claims;
     glm::mat4 lampProjection;
     SunMap sun{shadowSize};
+    SunStill sunStill, midStill; // Do mapa próximo e do de 72 m.
+    bool midDue = false;         // O que se move entra no de 72 m neste quadro.
     std::array<SunMap,2> sunFar{SunMap{farShadowSize},SunMap{farShadowSize}};
     Image farShadow{MemoryKind::Shadows};
     std::array<vk::UniqueImageView,2> farFaces;
@@ -335,8 +392,12 @@ struct Scene {
         bindings[textureCount + 20] = {textureCount + 20, storage, 1, vk::ShaderStageFlagBits::eVertex};
         // Residência do atlas por ID lógico (TextureStream::table).
         bindings[textureCount + 25] = {textureCount + 25, storage, 1, pixelStages};
+        constexpr auto climateStages = vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute;
+        bindings[textureCount + 26] = {textureCount + 26, type, 1, climateStages};
+        bindings[textureCount + 27] = {textureCount + 27, type, 1, climateStages};
+        bindings[weatherCoverBinding] = {weatherCoverBinding, storage, 1, climateStages};
         sets = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = uint32_t(std::size(bindings)), .pBindings = bindings});
-        vk::DescriptorPoolSize sizes[] = {{type, 2 * samplerCount}, {uniform, 2}, {storage, 10}};
+        vk::DescriptorPoolSize sizes[] = {{type, 2 * samplerCount}, {uniform, 2}, {storage, 2 * storageCount}};
         descriptors = gpu.device->createDescriptorPoolUnique({.maxSets = 2, .poolSizeCount = 3, .pPoolSizes = sizes});
         vk::PushConstantRange constants{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4)+sizeof(Studio::Transform)};
         layout = gpu.device->createPipelineLayoutUnique({.setLayoutCount = 1, .pSetLayouts = &*sets,
@@ -408,6 +469,7 @@ struct Scene {
         auto payload = std::move(studio.payload);
         studio.levels.clear();
         studio.glazed.assign(studio.models.size(),0);
+        studio.cutout.assign(studio.models.size(),0);
         if (studio.models.empty() && !studio.materials) return;
         std::vector<uint32_t> simpler;
         if (studio.meshBytes) {
@@ -422,8 +484,11 @@ struct Scene {
             const auto* indices = reinterpret_cast<const uint32_t*>(mesh+studio.vertexBytes);
             for (size_t k = 0; k < studio.models.size(); ++k) {
                 const auto& m = studio.models[k];
-                for (uint32_t j = m.first; j < m.first+m.count && !studio.glazed[k]; ++j)
-                    studio.glazed[k] |= uint8_t(((vertices[indices[j]].lamp >> 16) & 0xff) > 127);
+                for (uint32_t j = m.first; j < m.first+m.count; ++j) {
+                    const auto& vertex = vertices[indices[j]];
+                    studio.glazed[k] |= uint8_t(((vertex.lamp >> 16) & 0xff) > 127);
+                    studio.cutout[k] |= uint8_t((vertex.day >> 24) == Studio::leafFamily);
+                }
             }
             studio.levels = std::move(reduced.levels);
             simpler = std::move(reduced.indices);
@@ -586,7 +651,8 @@ struct Scene {
         farExtent = sectors.active() ? farShadowSize : vk::Extent2D{1,1};
         for (auto& face : farFaces) face.reset();
         farShadow.create(gpu, farExtent, depthFormat,
-                         Usage::eDepthStencilAttachment | Usage::eSampled, 1, uint32_t(farFaces.size()));
+                         Usage::eDepthStencilAttachment | Usage::eSampled | Usage::eTransferDst, 1, uint32_t(farFaces.size()));
+        midStill.image.create(gpu, farExtent, depthFormat, Usage::eDepthStencilAttachment | Usage::eTransferSrc);
         for (uint32_t i = 0; i < farFaces.size(); ++i)
             farFaces[i] = gpu.device->createImageViewUnique({.image = farShadow.handle,
                 .viewType = vk::ImageViewType::e2D, .format = depthFormat, .subresourceRange = {Aspect::eDepth,0,1,i,1}});
@@ -611,17 +677,18 @@ struct Scene {
         sun.include(b);
         if (sectors.active()) for (auto& map : sunFar) map.include(b);
     }
-    // Quem se move na rua suja a sombra de perto e, a meia distância, só o mapa de 72 m, um quadro em cada três: a folga
-    // cobre o que ele andou desde o último. Quem some (`gone`) não espera a vez.
+    // Quem se move na rua suja a sombra de perto e o mapa de 72 m, refeito um quadro em cada três. Quem some (`gone`) não
+    // espera a vez.
     void dirtyMoving(const Bounds& b, glm::vec3 eye, bool gone = false) {
-        sun.include(b);
+        sunStill.stale.include(b,sun.vp,sun.size);
         const float away = glm::distance(b.center,eye);
         if (away < 25.f) {
             dirtyFixed(b);
             dirtyLamp(b);
         }
-        if (sectors.active() && (gone || movingTurn == 0) && away > 15.f && away < movingShadow + 2.f)
-            sunFar[0].include({b.center,b.half+.8f});
+        if (!sectors.active() || away >= movingShadow + 2.f) return;
+        midStill.stale.include(b,sunFar[0].vp,sunFar[0].size);
+        midDue |= gone || movingTurn == 0;
     }
 
     // Marca as faces das luminárias fixas cuja pirâmide a caixa pode tocar.
@@ -652,6 +719,7 @@ struct Scene {
     void dirty(const WorldMesh* mesh, const glm::vec3* eye = nullptr) {
         if (!mesh) return;
         for (const auto& part : mesh->parts) {
+            if (part.own || !(part.count[WorldMesh::Opaque] || part.count[WorldMesh::Cutout])) continue;
             if (eye && sectors.active()) { dirtyMoving(part.bounds,*eye); continue; }
             dirtySun(part.bounds);
             dirtyLamp(part.bounds);
@@ -695,17 +763,86 @@ struct Scene {
 
     // O que a câmera principal vê, e com que nível de detalhe, vale para todos os seus passes.
     void select(const glm::mat4& vp, glm::vec3 eye, vk::Extent2D size, float ground) {
-        const float deviation = studio.distances.detail*pixelSize(vp,float(size.width),float(size.height));
+        const float pixel = pixelSize(vp,float(size.width),float(size.height));
+        const float deviation = studio.distances.detail*pixel;
+        plantSpan = 4.f*pixel;
         const Frustum frustum(vp);
         camera.select(batches,bounds,frustum,eye,deviation,studio.distances.facade,
                       sectors.active() ? sectors.view() : FLT_MAX);
         if (sectors.active()) sectors.gather(frustum,camera,ground);
         camera.hide(bounds,levels,batches);
-        if (sectors.active()) sectors.cull(camera);
+        if (sectors.active()) sectors.cull(camera,deviation);
         for (auto& item : studio.instances)
             item.level = settle(item.level,deviation*item.bounds.distance(eye)/item.transform.positionScale.w);
         for (auto& piece : studio.fleet)
             piece.level = settle(piece.level,deviation*piece.bounds.distance(eye)/piece.now.positionScale.w);
+    }
+
+    // Desenhada por gatherPlants e drawPlants no passe da câmera, não uma a uma.
+    bool planted(const Studio::Instance& item) const {
+        return (item.cardStart > 0 || item.id.starts_with("pcg/")) && !studio.glazed[item.model];
+    }
+
+    // Plantas que a câmera vê, já com nível, cartão e pose no SSBO do quadro. Vale para drawDepth e drawVisible.
+    void gatherPlants(const Frustum& frustum, Buffer& plants) {
+        plantItems.clear();
+        for (const auto& item : studio.instances) {
+            if (!planted(item) || item.hidden || !frustum.sees(item.bounds)) continue;
+            const float away = item.bounds.distance(camera.eye);
+            // Nada fica de pé onde o relevo já acabou.
+            if (sectors.active() && away >= sectors.ground()) continue;
+            // Com menos de quatro pixels de altura, só custa.
+            if (2.f*item.bounds.half.y < plantSpan*away) continue;
+            float fade = 0;
+            if (item.cardStart > 0) {
+                const auto delta = camera.eye - item.bounds.center;
+                const float horizontal = glm::length(glm::vec2(delta.x,delta.z));
+                const float start = item.cardStart * item.transform.positionScale.w;
+                // A vista de topo não tem representação em um atlas de azimutes; de longe, o achatamento passa.
+                if (horizontal > start) {
+                    const float steep = glm::clamp(horizontal/(2.f*start),1.f,3.f);
+                    fade = glm::smoothstep(start,1.25f*start,horizontal) *
+                           (1.f-glm::smoothstep(.4f*steep,.8f*steep,std::abs(delta.y)/horizontal));
+                }
+            }
+            if (fade < 1) plantItems.push_back({&item,item.model,item.level,-fade,away});
+            if (fade > 0) plantItems.push_back({&item,item.card,0,fade,away});
+        }
+        // Malhas inteiras, cartões inteiros e as duas metades da troca; em cada grupo, um intervalo por modelo e nível,
+        // de perto para longe.
+        std::sort(plantItems.begin(),plantItems.end(),[](const PlantDraw& a, const PlantDraw& b) {
+            const auto group = [](float fade) { return fade == 0 ? 0 : fade == 1 ? 1 : fade < 0 ? 2 : 3; };
+            return std::tuple(group(a.fade),a.level,a.model,a.away) < std::tuple(group(b.fade),b.level,b.model,b.away);
+        });
+        const size_t posed = std::min<size_t>(plantItems.size(),plantLimit);
+        plantsWhole = 0;
+        while (plantsWhole < posed && (plantItems[plantsWhole].fade == 0 || plantItems[plantsWhole].fade == 1)) ++plantsWhole;
+        if (!posed) return;
+        auto* poses = static_cast<Studio::Transform*>(plants.mapped);
+        for (size_t i = 0; i < posed; ++i) poses[i] = plantItems[i].pose(camera.eye);
+        check(vmaFlushAllocation(plants.allocator,plants.memory,0,posed*sizeof(Studio::Transform)));
+    }
+
+    // Um desenho por intervalo de mesmo modelo e nível, com a pose no SSBO; além de plantLimit, um por planta.
+    uint32_t drawPlants(vk::CommandBuffer cmd, size_t start, size_t last) const {
+        uint32_t triangles = 0;
+        while (start < last) {
+            const auto& head = plantItems[start];
+            const auto mesh = studio.levels[head.model][head.level];
+            size_t end = start + 1;
+            if (start < plantLimit) {
+                while (end < std::min<size_t>(last,plantLimit) && plantItems[end].model == head.model &&
+                       plantItems[end].level == head.level) ++end;
+                cmd.drawIndexed(mesh.count,uint32_t(end-start),mesh.first,0,plantBase+uint32_t(start));
+            } else {
+                const auto pose = head.pose(camera.eye);
+                cmd.pushConstants(*layout,vk::ShaderStageFlagBits::eVertex,sizeof(glm::mat4),sizeof(pose),&pose);
+                cmd.drawIndexed(mesh.count,1,mesh.first,0,2);
+            }
+            triangles += (mesh.count/3)*uint32_t(end-start);
+            start = end;
+        }
+        return triangles;
     }
 
     // Unir vizinhos visíveis sem criar uma lista de comandos por câmera.
@@ -713,14 +850,25 @@ struct Scene {
     // Lâmpada, lanterna e sonda passam em `from` as paredes vistas do seu próprio centro.
     // `deviation` é o desvio tolerado a 1 m desse centro; no sol, sem `from`, a qualquer distância.
     bool drawVisible(vk::CommandBuffer cmd, const glm::mat4& vp, Pass pass, float deviation = 0,
-                     const Visibility* from = nullptr, Buffer* plants = nullptr, bool closed = false) {
+                     const Visibility* from = nullptr, Buffer* plants = nullptr, bool closed = false,
+                     Layer layer = Layer::All) {
         Frustum frustum(vp);
         auto allowed = [&](const Bounds& b) { return from ? deviation*b.distance(from->eye) : deviation; };
         Run run{cmd};
+        // Só no passe de superfícies normal. Não reordenar nem unir lotes através de uma troca.
+        Pass current = Pass::Surfaces;
+        auto select = [&](Pass next) {
+            if (current == next) return;
+            run.flush();
+            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,pipelines[next]);
+            current = next;
+        };
         bool wind = false;
         for (size_t i = 0; i < batches.size(); ++i) {
             if (batches[i].glass() || (pass == Pass::Surfaces ? camera.status[i] != Visibility::Visible :
                 batches[i].skipped() || !frustum.sees(bounds[i]) || (from && from->covers(bounds[i])))) continue;
+            if (!layered(layer,batches[i].motion == header.doors+3,batches[i].rigged())) continue;
+            if (closed) select(opaqueAtlas[i] ? Pass::OpaqueAtlas : Pass::Settled);
             run.add(levels[i][pass == Pass::Surfaces ? camera.level[i] : coarsest(allowed(bounds[i]))]);
             if (batches[i].motion == header.doors+3) wind = true;
             if (!work.empty()) {
@@ -732,70 +880,42 @@ struct Scene {
         }
         run.flush();
         bool bound = false;
-        plantItems.clear();
+        // Com `closed`, drawDepth já reuniu as plantas.
+        if (plants && !closed) gatherPlants(frustum,*plants);
         for (const auto& item : studio.instances) {
-            if (item.hidden || !frustum.sees(item.bounds)) continue;
+            if (!layered(layer,false,false)) break;
+            if (item.hidden || (plants && planted(item)) || !frustum.sees(item.bounds)) continue;
+            // Nada fica de pé onde o relevo já acabou.
+            if (pass == Pass::Surfaces && sectors.active() && item.bounds.distance(camera.eye) >= sectors.ground()) continue;
             if (!bound) {
                 cmd.bindVertexBuffers(0,vk::Buffer(models->handle),vk::DeviceSize(0));
                 cmd.bindIndexBuffer(models->handle,studio.vertexBytes,vk::IndexType::eUint32);
                 bound = true;
             }
-            // Sombras e sondas mantêm a silhueta 3D vista da luz; nunca projetam o retângulo da câmera.
-            if (pass == Pass::Surfaces && (item.cardStart > 0 || (plants && item.id.starts_with("pcg/"))) &&
-                !studio.glazed[item.model]) {
-                auto emit = [&](PlantDraw draw) {
-                    if (plants && plantItems.size() < plantLimit) {
-                        plantItems.push_back(draw);
-                        return;
-                    }
-                    const auto pose = draw.pose(camera.eye);
-                    const auto range = studio.levels[draw.model][draw.level];
-                    cmd.pushConstants(*layout,vk::ShaderStageFlagBits::eVertex,sizeof(glm::mat4),sizeof(pose),&pose);
-                    camera.triangles += range.count/3;
-                    cmd.drawIndexed(range.count,1,range.first,0,2);
-                };
-                float fade = 0;
-                if (item.cardStart > 0) {
-                    const auto delta = camera.eye - item.bounds.center;
-                    const float horizontal = glm::length(glm::vec2(delta.x,delta.z));
-                    const float start = item.cardStart * item.transform.positionScale.w;
-                    // A vista de topo não tem representação em um atlas de azimutes.
-                    if (horizontal > start)
-                        fade = glm::smoothstep(start,1.25f*start,horizontal) *
-                               (1.f-glm::smoothstep(.4f,.8f,std::abs(delta.y)/horizontal));
-                }
-                if (fade < 1) emit({&item,item.model,item.level,-fade});
-                if (fade > 0) emit({&item,item.card,0,fade});
-                continue;
-            }
+            if (closed) select(studio.glazed[item.model] || studio.cutout[item.model] ? Pass::Surfaces : Pass::OpaqueModel);
             const auto mesh = studio.levels[item.model][pass == Pass::Surfaces ? item.level :
                 coarsest(allowed(item.bounds)/item.transform.positionScale.w)];
             cmd.pushConstants(*layout,vk::ShaderStageFlagBits::eVertex,sizeof(glm::mat4),
                               sizeof(item.transform),&item.transform);
             cmd.drawIndexed(mesh.count,1,mesh.first,0,2);
         }
-        // Plantas: um desenho por intervalo de mesmo modelo e nível; a pose vai no SSBO indexado por instância.
-        if (!plantItems.empty()) {
-            std::sort(plantItems.begin(),plantItems.end(),[](const PlantDraw& a, const PlantDraw& b) {
-                return a.model != b.model ? a.model < b.model : a.level < b.level;
-            });
-            auto* poses = static_cast<Studio::Transform*>(plants->mapped);
-            for (size_t i = 0; i < plantItems.size(); ++i) poses[i] = plantItems[i].pose(camera.eye);
-            check(vmaFlushAllocation(plants->allocator,plants->memory,0,plantItems.size()*sizeof(Studio::Transform)));
-            for (size_t start = 0; start < plantItems.size();) {
-                const auto& head = plantItems[start];
-                size_t end = start + 1;
-                while (end < plantItems.size() && plantItems[end].model == head.model &&
-                       plantItems[end].level == head.level) ++end;
-                const auto mesh = studio.levels[head.model][head.level];
-                camera.triangles += (mesh.count/3)*uint32_t(end-start);
-                cmd.drawIndexed(mesh.count,uint32_t(end-start),mesh.first,0,plantBase+uint32_t(start));
-                start = end;
+        select(Pass::Surfaces);
+        // Sombras e sondas mantêm a silhueta 3D vista da luz, acima; os cartões são só da câmera.
+        if (plants && !plantItems.empty()) {
+            if (!bound) {
+                cmd.bindVertexBuffers(0,vk::Buffer(models->handle),vk::DeviceSize(0));
+                cmd.bindIndexBuffer(models->handle,studio.vertexBytes,vk::IndexType::eUint32);
+                bound = true;
             }
+            if (closed) select(Pass::Settled);
+            camera.triangles += drawPlants(cmd,0,plantsWhole);
+            select(Pass::Surfaces);
+            camera.triangles += drawPlants(cmd,plantsWhole,plantItems.size());
         }
         // Peças da frota: só as à vista; no passe de sombra, nada além de 60 m do olho.
         const glm::vec3 eye = from ? from->eye : camera.eye;
         for (const auto& piece : studio.fleet) {
+            if (!layered(layer,false,true)) break;
             if (!piece.shown || !frustum.sees(piece.bounds) || (from && from->covers(piece.bounds))) continue;
             if (pass == Pass::Shadows && glm::distance(piece.bounds.center,eye) > movingShadow) continue;
             if (pass == Pass::Surfaces && sectors.active() && !sectors.view()) continue;
@@ -812,7 +932,7 @@ struct Scene {
         }
         for (size_t i = 0; i < worldMeshes.size(); ++i) {
             const auto* mesh = worldMeshes[i];
-            if (!mesh || (i == 0 && pass != Pass::Shadows)) continue; // Os corpos têm drawActors.
+            if (!mesh || !layered(layer,false,true) || (i == 0 && pass != Pass::Shadows)) continue; // Os corpos têm drawActors.
             // Na sombra, só a faixa opaca; o recorte vai para Pass::ShadowsCutout.
             const bool surfaces = pass == Pass::Surfaces;
             const auto drawn = mesh->draw(cmd,i == 0 ? 3 : 4,WorldMesh::Opaque,
@@ -824,7 +944,9 @@ struct Scene {
         if (sectors.active() && pass == Pass::Surfaces) {
             // No diagnóstico de sobreposição o pipeline é outro e não deve mudar.
             SectorPass passSet{};
-            if (closed) passSet = {pipelines[Pass::Surfaces],pipelines[Pass::SolidSurfaces]};
+            if (closed) passSet = {pipelines[Pass::Surfaces],pipelines[Pass::SolidSurfaces],
+                                   pipelines[Pass::OpaqueAtlas],pipelines[Pass::Settled],
+                                   pipelines[Pass::PlainSector],pipelines[Pass::Dwelling]};
             sectors.draw(cmd,false,false,closed ? &frustum : nullptr,passSet);
             bound = true;
         }
@@ -863,34 +985,39 @@ struct Scene {
         bindGeometry(cmd);
     }
 
-    // O mundo rebatido por `vp`, para o retrovisor: o mesmo sombreamento da sonda do cômodo.
-    void drawReflectedWorld(vk::CommandBuffer cmd, const glm::mat4& vp, vk::Extent2D size) {
-        cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
-        bindGeometry(cmd);
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Probe]);
-        drawVisible(cmd, vp, Pass::Probe, studio.distances.detail*pixelSize(vp,float(size.width),float(size.height)));
-        if (sectors.active()) {
-            sectors.cast(cmd,Frustum(vp),true,.08f,nullptr);
-            bindGeometry(cmd);
-        }
-    }
-
     // Só a profundidade dos lotes visíveis, para não sombrear o que ficará encoberto.
-    // O pequeno afastamento deixa a própria superfície passar em eGreater mesmo que os
-    // dois shaders de vértice arredondem diferente; o resultado do passe não muda.
-    void drawDepth(vk::CommandBuffer cmd, glm::mat4 vp) {
-        vp = glm::scale(glm::mat4(1),glm::vec3(1,1,1-4e-6f)) * vp;
+    // O que não recorta sai um pouco afastado, e a própria superfície passa em eGreater: entre faces coincidentes
+    // continua valendo a primeira desenhada. O que recorta sai exato e depois é sombreado em eEqual, sem escrita
+    // (Settled): com escrita, o descarte adiaria o teste e as folhas encobertas seriam sombreadas. Lote, nível e
+    // descarte de faces têm de ser iguais nos dois passes. As plantas inteiras seguem a regra do recorte.
+    void drawDepth(vk::CommandBuffer cmd, const glm::mat4& vp, Buffer& plants) {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Depth]);
         cmd.setCullMode(vk::CullModeFlagBits::eNone);
         bindGeometry(cmd);
-        cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
         Run run{cmd};
-        for (size_t i = 0; i < batches.size(); ++i)
-            if (camera.status[i] == Visibility::Visible && !batches[i].glass()) run.add(levels[i][camera.level[i]]);
+        bool opaque = false;
+        for (size_t i = 0; i < batches.size(); ++i) {
+            if (camera.status[i] != Visibility::Visible || batches[i].glass()) continue;
+            if (opaque != bool(opaqueAtlas[i])) {
+                run.flush();
+                opaque = !opaque;
+                cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,pipelines[opaque ? Pass::OpaqueDepth : Pass::Depth]);
+            }
+            run.add(levels[i][camera.level[i]]);
+        }
         run.flush();
+        const Frustum frustum(vp);
+        gatherPlants(frustum,plants);
+        if (opaque) cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Depth]);
+        if (plantsWhole) {
+            cmd.bindVertexBuffers(0,vk::Buffer(models->handle),vk::DeviceSize(0));
+            cmd.bindIndexBuffer(models->handle,studio.vertexBytes,vk::IndexType::eUint32);
+            drawPlants(cmd,0,plantsWhole);
+            bindGeometry(cmd);
+        }
         if (sectors.active()) {
-            const Frustum frustum(vp);
-            sectors.draw(cmd,true,false,&frustum,{pipelines[Pass::Depth],pipelines[Pass::SolidDepth]});
+            sectors.draw(cmd,true,false,&frustum,{pipelines[Pass::Depth],pipelines[Pass::SolidDepth],
+                                                  pipelines[Pass::OpaqueDepth],pipelines[Pass::Depth]});
         }
     }
 
@@ -931,8 +1058,9 @@ struct Scene {
 
     bool cast(vk::CommandBuffer cmd, vk::ImageView face, vk::Extent2D size, const glm::mat4& vp,
               vk::Rect2D area = {}, const Visibility* from = nullptr,
-              float nearest = 0, const glm::mat4* walls = nullptr, bool distant = false) {
-        auto cull = vp;
+              float nearest = 0, const glm::mat4* walls = nullptr, bool distant = false, Layer layer = Layer::All,
+              const glm::mat4* lens = nullptr) {
+        auto cull = lens ? *lens : vp;
         if (area.extent.width) {
             // O recorte só muda o teste dos lotes, não a projeção usada no desenho.
             glm::vec2 pixel = 2.f / glm::vec2(size.width,size.height);
@@ -941,26 +1069,28 @@ struct Scene {
             cull = glm::ortho(lo.x,hi.x,lo.y,hi.y,0.f,-1.f) * vp;
         } else area = vk::Rect2D{{0,0},size};
         vk::RenderingAttachmentInfo depth{.imageView = face, .imageLayout = Layout::eDepthStencilAttachmentOptimal,
-            .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eStore,
-            .clearValue = vk::ClearDepthStencilValue{1.f, 0}};
+            .loadOp = layer == Layer::Live || layer == Layer::Moving ? vk::AttachmentLoadOp::eLoad : vk::AttachmentLoadOp::eClear,
+            .storeOp = vk::AttachmentStoreOp::eStore, .clearValue = vk::ClearDepthStencilValue{1.f, 0}};
         cmd.beginRendering({.renderArea = area, .layerCount = 1, .pDepthAttachment = &depth});
         viewport(cmd, size, area, nearest);
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Shadows]);
         bindGeometry(cmd);
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
         bool wind = drawVisible(cmd, cull, Pass::Shadows,
-            studio.distances.shadow()*pixelSize(vp,float(size.width),float(size.height)), from);
+            studio.distances.shadow()*pixelSize(vp,float(size.width),float(size.height)), from, nullptr, false, layer);
         bool cutoutBound = false;
         const Frustum shadowFrustum(cull);
         if (sectors.active()) {
             // Peças menores que dois texels do mapa largo só fariam ruído.
             wind |= sectors.cast(cmd,shadowFrustum,distant,distant ? 2*pixelSize(vp,float(size.width),float(size.height)) : 0.f,
-                                 from,false,{pipelines[Pass::Shadows],pipelines[Pass::SolidShadows]});
+                                 from,false,{pipelines[Pass::Shadows],pipelines[Pass::SolidShadows]},layer,
+                                 from ? pixelSize(vp,float(size.width),float(size.height)) : 0.f,
+                                 studio.distances.shadow()*pixelSize(vp,float(size.width),float(size.height)));
             bindGeometry(cmd);
         }
         for (size_t i = 0; i < worldMeshes.size(); ++i) {
             const auto* mesh = worldMeshes[i];
-            if (!mesh || std::ranges::none_of(mesh->parts,[](const auto& part) { return part.count[WorldMesh::Cutout] > 0; }))
+            if (!mesh || !layered(layer,false,true) || std::ranges::none_of(mesh->parts,[](const auto& part) { return part.count[WorldMesh::Cutout] > 0; }))
                 continue;
             if (!cutoutBound) {
                 cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::ShadowsCutout]);
@@ -981,7 +1111,7 @@ struct Scene {
                 if ((batches[i].flags & Batch::Occludes) && !batches[i].skipped() && close.sees(bounds[i]))
                     cmd.drawIndexed(levels[i][0].count, 1, levels[i][0].first, 0, 0);
             if (sectors.active()) {
-                sectors.cast(cmd,close,false,0,nullptr,true);
+                sectors.cast(cmd,close,false,0,nullptr,true,{},Layer::All,0,.004f);
                 bindGeometry(cmd);
             }
         }
@@ -991,8 +1121,9 @@ struct Scene {
 
     // Refaz o que mudou nos mapas do sol. Sem exterior, um só mapa ajustado à cena; com ele,
     // o próximo acompanha a vista e os largos cobrem o resto do alcance. `cut`: a vista pulou e nenhum mapa espera a vez.
-    // Diz se refez algum mapa largo.
-    bool castSun(vk::CommandBuffer cmd, glm::vec3 direction, glm::vec3 eye, double time, bool cut) {
+    // Diz se a iluminação dos mapas mudou de direção ou se algum mapa largo foi refeito.
+    bool castSun(vk::CommandBuffer cmd, glm::vec3 direction, glm::vec3 eye, double time, bool cut, bool exact, auto stamp) {
+        const bool windMoved = time != sunTime;
         sunTime = time;
         const auto view = glm::lookAt(direction, glm::vec3(0), glm::vec3(0,1,0));
         const auto extent = [&](const Bounds& box, float margin) {
@@ -1000,12 +1131,11 @@ struct Scene {
             const glm::vec3 center = view * glm::vec4(box.center,1), half = m*box.half + margin;
             return std::pair{center-half,center+half};
         };
+        bool rotated = false;
         const auto update = [&](SunMap& map, const Image& image, vk::ImageView face, uint32_t layer, float half,
-                                float drift, bool distant) {
-            const glm::vec2 now(view * glm::vec4(eye,1));
-            const bool full = direction != map.direction || map.half != half ||
-                (half > 0 && glm::any(glm::greaterThan(glm::abs(now-map.center),glm::vec2(drift))));
-            vk::Rect2D area{};
+                                float drift, bool distant, SunStill* still) {
+            const bool full = map.half != half || (exact ? map.direction != direction : map.lightMoved(direction)) ||
+                (half > 0 && glm::any(glm::greaterThan(glm::abs(glm::vec2(map.vp*glm::vec4(eye,1))),glm::vec2(drift/half))));
             if (full) {
                 glm::vec3 low(FLT_MAX), high(-FLT_MAX);
                 const auto add = [&](const Bounds& box, float margin) {
@@ -1014,28 +1144,40 @@ struct Scene {
                     high = glm::max(high,b);
                 };
                 for (const auto& box : bounds) add(box,.20f);
-                map.direction = direction;
                 map.half = half;
                 if (half > 0) {
                     add(sectors.bounds,.20f);
                     // Na grade de texels, refazer o mapa em outro ponto não muda a borda das sombras.
                     const glm::vec2 texel = 2.f*half/glm::vec2(map.size.width,map.size.height);
-                    map.center = glm::round(now/texel)*texel;
-                    low = {map.center-half,low.z};
-                    high = {map.center+half,high.z};
+                    const glm::vec2 center = glm::round(glm::vec2(view*glm::vec4(eye,1))/texel)*texel;
+                    low = {center-half,low.z};
+                    high = {center+half,high.z};
                 }
+                rotated |= map.direction != direction;
+                map.orient(direction,high-low);
                 map.vp = glm::ortho(low.x,high.x,low.y,high.y,-high.z,-low.z) * view;
                 if (!distant) sunScale = {1.f/glm::vec2(high-low), high.z-low.z, 0.f};
-                map.wind = {};
-                if (!distant) for (size_t i = 0; i < batches.size(); ++i)
-                    if (batches[i].motion == header.doors+3) map.wind.include(bounds[i],map.vp,map.size);
-            } else {
-                area = map.dirty.area(map.size);
-                if (!area.extent.width) return false;
             }
-            map.dirty = map.wind;
-            if (!distant && sectors.active())
-                sectors.eachWind(eye,sunHalf,[&](const Bounds& b) { map.include(b); });
+            const vk::Rect2D area = full ? vk::Rect2D{} : map.dirty.area(map.size);
+            const bool altered = full || area.extent.width;
+            const uint32_t mapIndex = distant ? layer+1 : 0;
+            if (still) {
+                if (!distant && (full || windMoved)) restless();
+                if (!altered && (still->stale.set.none() || (distant && !midDue))) return false;
+                if (distant) midDue = false;
+                still->stale.include(map.dirty,map.size);
+                map.dirty = {};
+                if (full) still->stale.set.set();
+                stamp(mapIndex,uint32_t(still->stale.set.count())*(map.size.width/SunTiles::side)*(map.size.height/SunTiles::side));
+                if (altered) castStill(cmd,map,*still,area,full,distant);
+                castLive(cmd,map,*still,image,face,layer,full,distant);
+                stamp(mapIndex,0);
+                return true;
+            }
+            if (!altered) return false;
+            map.dirty = {};
+            const auto pixels = full ? map.size.width*map.size.height : area.extent.width*area.extent.height;
+            stamp(mapIndex,pixels);
             // CLEAR só afeta renderArea. Preservar os demais texels entre atualizações.
             const vk::ImageSubresourceRange range{Aspect::eDepth,0,1,layer,1};
             transition(cmd, image.handle, range, full ? Layout::eUndefined : Layout::eShaderReadOnlyOptimal,
@@ -1044,25 +1186,82 @@ struct Scene {
             cast(cmd, face, map.size, map.vp, area, nullptr, 0, nullptr, distant);
             transition(cmd, image.handle, range, Layout::eDepthStencilAttachmentOptimal, Layout::eShaderReadOnlyOptimal,
                        depthStages, Access::eDepthStencilAttachmentWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
+            stamp(mapIndex,0);
             return true;
         };
         const bool wide = sectors.active();
-        update(sun,shadow,*shadow.view,0,wide ? sunHalf : 0.f,sunDrift,false);
-        if (!wide) return false;
+        update(sun,shadow,*shadow.view,0,wide ? sunHalf : 0.f,sunDrift,false,&sunStill);
+        if (!wide) return rotated;
         bool redone = false;
         // Um mapa largo por quadro; no primeiro e num corte, os dois.
         for (uint32_t i = 0; i < sunFar.size(); ++i) {
             const uint32_t k = (i+farTurn)%sunFar.size();
             const bool fresh = sunFar[k].half == 0;
             const auto [half,drift] = std::pair{sunFarHalf[k].x,sunFarHalf[k].y};
-            if (update(sunFar[k],farShadow,*farFaces[k],k,half > 0 ? half : studio.exterior.view+drift,drift,true)) {
+            if (update(sunFar[k],farShadow,*farFaces[k],k,half > 0 ? half : studio.exterior.view+drift,drift,true,
+                       k == 0 ? &midStill : nullptr)) {
                 redone = true;
                 if (fresh || cut) continue;
                 farTurn = k+1;
                 break;
             }
         }
-        return redone;
+        return rotated || redone;
+    }
+
+    // Onde o tecido estava e onde está: a sombra dele sai de um lugar e entra no outro.
+    void restless() {
+        auto& [image,stale,cloth] = sunStill;
+        stale.set |= cloth.set;
+        cloth = {};
+        const auto add = [&](const Bounds& b) { cloth.include(b,sun.vp,sun.size); };
+        for (size_t i = 0; i < batches.size(); ++i) if (batches[i].motion == header.doors+3) add(bounds[i]);
+        if (sectors.active()) sectors.eachWind(add);
+        stale.set |= cloth.set;
+    }
+
+    // Refaz em `area` a cópia parada; vazia, o mapa todo.
+    void castStill(vk::CommandBuffer cmd, const SunMap& map, const SunStill& still, vk::Rect2D area, bool full, bool distant) {
+        const auto& image = still.image;
+        transition(cmd, image.handle, image.range, full ? Layout::eUndefined : Layout::eTransferSrcOptimal,
+                   Layout::eDepthStencilAttachmentOptimal, Stage::eTransfer, Access::eTransferRead,
+                   depthStages, Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite);
+        cast(cmd, *image.view, map.size, map.vp, area, nullptr, 0, nullptr, distant, distant ? Layer::Fixed : Layer::Still);
+        transition(cmd, image.handle, image.range, Layout::eDepthStencilAttachmentOptimal, Layout::eTransferSrcOptimal,
+                   depthStages, Access::eDepthStencilAttachmentWrite, Stage::eTransfer, Access::eTransferRead);
+    }
+
+    // Traz os quadrados velhos da cópia parada e desenha por cima o que se move.
+    void castLive(vk::CommandBuffer cmd, const SunMap& map, SunStill& still, const Image& image, vk::ImageView face,
+                  uint32_t layer, bool full, bool distant) {
+        constexpr uint32_t side = SunTiles::side;
+        const uint32_t w = map.size.width/side, h = map.size.height/side;
+        std::array<vk::ImageCopy,side*side/2> rows;
+        uint32_t count = 0;
+        glm::uvec2 low(side), high(0);
+        for (uint32_t y = 0; y < side; ++y)
+            for (uint32_t x = 0; x < side; ++x) {
+                if (!still.stale.set.test(y*side+x)) continue;
+                const uint32_t from = x;
+                while (x < side && still.stale.set.test(y*side+x)) ++x;
+                const vk::Offset3D at{int32_t(from*w),int32_t(y*h),0};
+                rows[count++] = vk::ImageCopy{{Aspect::eDepth,0,0,1},at,{Aspect::eDepth,0,layer,1},at,{(x-from)*w,h,1}};
+                low = glm::min(low,{from,y});
+                high = glm::max(high,{x,y+1});
+            }
+        still.stale = {};
+        const vk::ImageSubresourceRange range{Aspect::eDepth,0,1,layer,1};
+        transition(cmd, image.handle, range, full ? Layout::eUndefined : Layout::eShaderReadOnlyOptimal,
+                   Layout::eTransferDstOptimal, Stage::eFragmentShader, Access::eShaderSampledRead,
+                   Stage::eTransfer, Access::eTransferWrite);
+        cmd.copyImage(still.image.handle,Layout::eTransferSrcOptimal,image.handle,Layout::eTransferDstOptimal,count,rows.data());
+        transition(cmd, image.handle, range, Layout::eTransferDstOptimal, Layout::eDepthStencilAttachmentOptimal,
+                   Stage::eTransfer, Access::eTransferWrite, depthStages,
+                   Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite);
+        const vk::Rect2D area{{int32_t(low.x*w),int32_t(low.y*h)},{(high.x-low.x)*w,(high.y-low.y)*h}};
+        cast(cmd, face, map.size, map.vp, area, nullptr, 0, nullptr, distant, distant ? Layer::Moving : Layer::Live);
+        transition(cmd, image.handle, range, Layout::eDepthStencilAttachmentOptimal, Layout::eShaderReadOnlyOptimal,
+                   depthStages, Access::eDepthStencilAttachmentWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
     }
 
     // O cubo é compartilhado: esperar leituras do quadro anterior antes de mover a lâmpada.
@@ -1102,6 +1301,8 @@ struct Scene {
             const auto center = glm::vec3(cube.place);
             const float close = cube.place.w;
             const auto projection = glm::perspective(glm::radians(90.f), 1.f, close, fixedFar);
+            // Além do alcance da luz nada faz sombra que se veja.
+            const auto within = glm::perspective(glm::radians(90.f), 1.f, close, std::clamp(cube.range,2.f*close,fixedFar));
             // Leva a profundidade deste plano próximo à escala comum lida no shader.
             const float nearest = 1.f - (1.f/close - 1.f/fixedFar) / (1.f/fixedNear - 1.f/fixedFar);
             light.gather(batches,bounds,center,close,fixedFar);
@@ -1114,7 +1315,8 @@ struct Scene {
                            Stage::eFragmentShader, Access::eShaderSampledRead, depthStages, Access::eDepthStencilAttachmentWrite);
                 const auto look = glm::lookAt(center, center + cubeDirections[f], cubeUp[f]);
                 const auto walls = wall * look;
-                cast(cmd, *fixedFaces[layer], fixedSize, projection * look, {}, &light, nearest, &walls);
+                const auto lens = within * look;
+                cast(cmd, *fixedFaces[layer], fixedSize, projection * look, {}, &light, nearest, &walls, false, Layer::All, &lens);
                 transition(cmd, fixedShadow.handle, face, Layout::eDepthStencilAttachmentOptimal, Layout::eShaderReadOnlyOptimal,
                            depthStages, Access::eDepthStencilAttachmentWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
             }
@@ -1210,42 +1412,61 @@ struct Scene {
         return changed;
     }
 
-    void reflectRoom(vk::CommandBuffer cmd, glm::vec3 sky) {
-        vk::ImageSubresourceRange faces{Aspect::eColor,0,1,0,6};
-        vk::ImageSubresourceRange levels{Aspect::eColor,1,probe.range.levelCount-1,0,6};
-        transition(cmd, probe.handle, faces, Layout::eUndefined, Layout::eColorAttachmentOptimal,
-                   Stage::eFragmentShader, Access::eShaderSampledRead, Stage::eColorAttachmentOutput,
-                   Access::eColorAttachmentWrite);
-        transition(cmd, probe.handle, levels, Layout::eUndefined, Layout::eTransferDstOptimal,
-                   Stage::eFragmentShader, Access::eShaderSampledRead, Stage::eTransfer, Access::eTransferWrite);
+    void reflectRoom(vk::CommandBuffer cmd, glm::vec3 center, glm::vec3 sky, bool indoors) {
+        capture = {center,sky,0,indoors};
+        while (capture.face < 6) reflectFace(cmd);
+    }
+    // Desenha a próxima face da captura em curso; a sexta a publica.
+    void reflectFace(vk::CommandBuffer cmd) {
+        const uint32_t i = capture.face++;
+        transition(cmd, probeNext.handle, {Aspect::eColor,0,1,i,1}, Layout::eUndefined, Layout::eColorAttachmentOptimal,
+                   Stage::eTransfer, Access::eTransferRead, Stage::eColorAttachmentOutput, Access::eColorAttachmentWrite);
+        transition(cmd, probeDepth.handle, probeDepth.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
+                   depthStages, Access::eDepthStencilAttachmentWrite, depthStages, Access::eDepthStencilAttachmentWrite);
         vk::RenderingAttachmentInfo depth{.imageView = *probeDepth.view, .imageLayout = Layout::eDepthStencilAttachmentOptimal,
             .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eDontCare,
             .clearValue = vk::ClearDepthStencilValue{1.f,0}};
-        const auto projection = glm::perspective(glm::radians(90.f), 1.f, .025f, probeFar);
-        light.gather(batches,bounds,probeCenter,.025f,probeFar);
+        const auto& sky = capture.sky;
+        vk::RenderingAttachmentInfo color{.imageView = *probeFaces[i], .imageLayout = Layout::eColorAttachmentOptimal,
+            .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eStore,
+            .clearValue = vk::ClearColorValue(sky.x,sky.y,sky.z,1.f)};
+        light.gather(batches,bounds,capture.center,.025f,probeFar);
         viewport(cmd, probeSize);
         bindGeometry(cmd);
-        for (size_t i = 0; i < probeFaces.size(); ++i) {
-            transition(cmd, probeDepth.handle, probeDepth.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
-                       depthStages, Access::eDepthStencilAttachmentWrite, depthStages, Access::eDepthStencilAttachmentWrite);
-            vk::RenderingAttachmentInfo color{.imageView = *probeFaces[i], .imageLayout = Layout::eColorAttachmentOptimal,
-                .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eStore,
-                .clearValue = vk::ClearColorValue(sky.x,sky.y,sky.z,1.f)};
-            cmd.beginRendering({.renderArea = {{0,0}, probeSize}, .layerCount = 1, .colorAttachmentCount = 1,
-                                .pColorAttachments = &color, .pDepthAttachment = &depth});
-            auto vp = projection * glm::lookAt(probeCenter, probeCenter + cubeDirections[i], cubeUp[i]);
-            cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
-            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Probe]);
-            drawVisible(cmd, vp, Pass::Probe, studio.distances.detail*pixelSize(vp,probeSize.width,probeSize.height), &light);
-            if (sectors.active()) {
-                // Grão menor que meio texel da sonda a esta distância não se vê no reflexo.
-                sectors.cast(cmd,Frustum(vp),true,.08f,&light);
-                bindGeometry(cmd);
-            }
-            drawActors(cmd, vp, pipelines[Pass::ProbeActors], light);
-            cmd.endRendering();
+        cmd.beginRendering({.renderArea = {{0,0}, probeSize}, .layerCount = 1, .colorAttachmentCount = 1,
+                            .pColorAttachments = &color, .pDepthAttachment = &depth});
+        const auto vp = glm::perspective(glm::radians(90.f), 1.f, .025f, probeFar) *
+                        glm::lookAt(capture.center, capture.center + cubeDirections[i], cubeUp[i]);
+        const float texel = pixelSize(vp,probeSize.width,probeSize.height);
+        cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Probe]);
+        drawVisible(cmd, vp, Pass::Probe, studio.distances.detail*texel, &light);
+        if (sectors.active()) {
+            // Menor que dois texels da sonda, não se vê no reflexo.
+            sectors.cast(cmd,Frustum(vp),true,.08f,&light,false,{pipelines[Pass::Probe],pipelines[Pass::SolidProbe]},
+                         Layer::All,texel,studio.distances.detail*texel);
+            bindGeometry(cmd);
         }
-        mipmaps(cmd, probe, probeSize, probe.range, true);
+        drawActors(cmd, vp, pipelines[Pass::ProbeActors], light);
+        cmd.endRendering();
+        if (capture.face < 6) return;
+        probeCenter = capture.center;
+        probeIndoors = capture.indoors;
+        transition(cmd, probeNext.handle, probeNext.range, Layout::eColorAttachmentOptimal, Layout::eTransferSrcOptimal,
+                   Stage::eColorAttachmentOutput, Access::eColorAttachmentWrite, Stage::eTransfer, Access::eTransferRead);
+        transition(cmd, probe.handle, probe.range, Layout::eUndefined, Layout::eTransferDstOptimal,
+                   Stage::eFragmentShader, Access::eShaderSampledRead, Stage::eTransfer, Access::eTransferWrite);
+        constexpr vk::ImageSubresourceLayers faces{Aspect::eColor,0,0,6};
+        cmd.copyImage(probeNext.handle,Layout::eTransferSrcOptimal,probe.handle,Layout::eTransferDstOptimal,
+                      vk::ImageCopy{faces,{},faces,{},{probeSize.width,probeSize.height,1}});
+        mipmaps(cmd, probe, probeSize, probe.range);
+    }
+    // Há carro ou gente em movimento perto o bastante para aparecer no reflexo.
+    bool livelyAround(glm::vec3 eye) const {
+        return std::ranges::any_of(studio.fleet,[&](const auto& piece) {
+                   return piece.shown && piece.moved && piece.bounds.distance(eye) < probeFar; }) ||
+               (worldMeshes[0] && std::ranges::any_of(worldMeshes[0]->parts,[&](const auto& part) {
+                   return !part.own && part.bounds.distance(eye) < .5f*probeFar; }));
     }
     // Com a imagem menor que a saída, o viés negativo mantém o detalhe das texturas para a reconstrução.
     void createSurfaceSampler(const GPU& gpu, float bias) {
@@ -1326,12 +1547,16 @@ inline void readNavigation(std::istream& file, Room& room, const Header& header,
             v.width > header.grid.x || v.at > header.grid.x-v.width) throw std::runtime_error("Volume de luz inválido");
 }
 
-inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* path, const std::function<void()>& pump) {
-    base = packagesDir();
-    fs::path package = path ? fs::path(path) : base / "casa.vig";
-    std::ifstream file(package, std::ios::binary | std::ios::ate);
-    auto bytes = file.tellg();
-    file.seekg(0);
+struct RoomPackageLayout {
+    std::size_t mesh, maps;
+    std::uint32_t streamed;
+    std::size_t thumbnails;
+    glm::uvec3 grid;
+    std::size_t volumeOffset, panorama, total, pagesOffset;
+};
+
+inline RoomPackageLayout readRoomPackagePrefix(std::istream& file, std::streamoff bytes, Header& header, Room& room,
+                                               std::vector<Batch>& batches, std::vector<LightVolume>& volumes) {
     // VG10 é o formato atual. VIG9 tem o mesmo leiaute e só recebe aviso; qualquer outro cabeçalho é erro.
     if (!file.read(reinterpret_cast<char*>(&header), sizeof(header)) ||
         (std::string_view(header.magic, 4) != "VG10" && std::string_view(header.magic, 4) != "VIG9") ||
@@ -1351,8 +1576,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
         throw std::runtime_error("casa.vig tem " + std::to_string(header.layers) + " camadas; esta versão aceita até " +
                                  std::to_string(atlasLayerLimit) + ". Prepare o pacote com esse limite ou atualize a engine.");
     const size_t mesh = header.vertices * sizeof(Vertex) + header.indices * sizeof(uint32_t);
-    const vk::Extent2D tile{header.side, header.side}, small = TextureStream::smallSize;
-    const size_t maps = header.resident * chainBytes(tile.width,tile.height);
+    const size_t maps = header.resident * chainBytes(header.side,header.side);
     const auto streamed = header.layers - header.resident;
     const size_t thumbnails = streamed * TextureStream::smallBytes;
     const auto grid = header.grid * glm::uvec3(1,1,24);
@@ -1371,7 +1595,6 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     room.zones.resize(header.zones);
     room.bodies.resize(header.bodies);
     batches.resize(header.batches);
-    bounds.resize(header.batches);
     if (!file.read(reinterpret_cast<char*>(cluePoints.data()), sizeof(cluePoints)) ||
         !file.read(reinterpret_cast<char*>(&room.stairs), sizeof(room.stairs)) ||
         !file.read(reinterpret_cast<char*>(room.zones.data()), header.zones * sizeof(Zone)) ||
@@ -1387,6 +1610,20 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     vg10::layout(room);
     vg10::readClues(room,cluePoints);
     readNavigation(file,room,header,volumes,navigationBytes);
+    room.hasNavigation = true;
+    return {mesh,maps,streamed,thumbnails,grid,volumeOffset,panorama,total,pagesOffset};
+}
+
+inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* path, const std::function<void()>& pump) {
+    base = packagesDir();
+    fs::path package = path ? fs::path(path) : base / "casa.vig";
+    std::ifstream file(package, std::ios::binary | std::ios::ate);
+    auto bytes = file.tellg();
+    file.seekg(0);
+    const auto [mesh,maps,streamed,thumbnails,grid,volumeOffset,panorama,total,pagesOffset] =
+        readRoomPackagePrefix(file,bytes,header,room,batches,volumes);
+    bounds.resize(header.batches);
+    const vk::Extent2D tile{header.side, header.side}, small = TextureStream::smallSize;
     sectors.open(fs::path(package).replace_extension(".sectors"),uint64_t(bytes));
     if (pump) pump();
     camera.status.resize(header.batches);
@@ -1429,6 +1666,17 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
             rigLow[slot] = glm::min(rigLow[slot],v.position);
             rigHigh[slot] = glm::max(rigHigh[slot],v.position);
         }
+    // Os níveis reduzidos só reutilizam índices da malha original. Basta um vértice de folha
+    // (surface_families.slang) ou de outro atlas para manter o lote inteiro no shader geral.
+    opaqueAtlas.resize(batches.size());
+    for (size_t i = 0; i < batches.size(); ++i) {
+        const auto [first,count] = sources[i].range;
+        opaqueAtlas[i] = !batches[i].glass() && std::all_of(indices+first,indices+first+count,[&](uint32_t index) {
+            if (index >= header.vertices) throw std::runtime_error("Índice de vértice inválido no lote");
+            const auto& v = points[index];
+            return (v.day >> 24) != 10 && v.layer <= atlasLayerLimit-1;
+        });
+    }
     auto reduced = simplify({points,header.vertices},{indices,header.indices},sources);
     if (pump) pump();
     levels = std::move(reduced.levels);
@@ -1481,7 +1729,8 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     const bool regrid = studio.grid != glm::uvec3(0) && studio.grid != header.grid;
     if (regrid) header.grid = studio.grid;
     createLightImages(gpu);
-    shadow.create(gpu, shadowSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
+    shadow.create(gpu, shadowSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled | Usage::eTransferDst);
+    sunStill.image.create(gpu, shadowSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eTransferSrc);
     lampShadow.create(gpu, lampSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled, 1, 6, true);
     // Casas em setores entram e saem com a cena aberta: reserva como o editor, para as luzes que surgirem.
     cubes.resize(edit || !room.motionSlots.empty() ? cubeLimit : std::clamp(room.lights.size(),size_t(1),cubeLimit));
@@ -1491,13 +1740,14 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
         fixedFaces[i] = gpu.device->createImageViewUnique({.image = fixedShadow.handle,
             .viewType = vk::ImageViewType::e2D, .format = depthFormat, .subresourceRange = {Aspect::eDepth,0,1,i,1}});
     createFarShadow(gpu);
-    probe.create(gpu, probeSize, hdrFormat, usage | Usage::eTransferSrc | Usage::eColorAttachment, std::bit_width(probeSize.width), 6, true);
+    probe.create(gpu, probeSize, hdrFormat, usage | Usage::eTransferSrc, std::bit_width(probeSize.width), 6, true);
+    probeNext.create(gpu, probeSize, hdrFormat, Usage::eTransferSrc | Usage::eColorAttachment, 1, 6);
     probeDepth.create(gpu, probeSize, depthFormat, Usage::eDepthStencilAttachment);
     exposure.create(gpu, sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
     for (uint32_t i = 0; i < lampFaces.size(); ++i) {
         lampFaces[i] = gpu.device->createImageViewUnique({.image = lampShadow.handle,
             .viewType = vk::ImageViewType::e2D, .format = depthFormat, .subresourceRange = {Aspect::eDepth,0,1,i,1}});
-        probeFaces[i] = gpu.device->createImageViewUnique({.image = probe.handle,
+        probeFaces[i] = gpu.device->createImageViewUnique({.image = probeNext.handle,
             .viewType = vk::ImageViewType::e2D, .format = hdrFormat, .subresourceRange = {Aspect::eColor,0,1,i,1}});
     }
     // A cúpula de tecido (raio 37,4 cm) transmite luz; não é um oclusor opaco.

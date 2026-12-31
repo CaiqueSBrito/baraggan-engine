@@ -18,6 +18,9 @@ _SILL = 1.24
 _SILL_APRON = 0.037
 _SILL_OVERHANG = 0.048
 _WINDOW_HEAD = 2.56
+_STOREY = 3.
+FACADE = 'facade_'  # Prefixo do material externo de cada cor: massa lisa, independente da tinta dos cômodos.
+_SKIN = .004  # Revestimento externo, à frente do núcleo da parede.
 _CASING = 0.069
 
 
@@ -40,6 +43,9 @@ class _Wall:
     joins: tuple[float, float] | None = None
     # Pontas em Z sem parede cruzando: nada cobre o canto, então núcleo e perfis vão até o fim.
     loose: tuple[bool, bool] = (False, False)
+    # Cor da face externa e onde o revestimento dela começa e termina.
+    facade: str | None = None
+    skin: tuple[float, float] = (0, 0)
 
     def depth(self, d):
         if self.thickness == _WALL_DEPTH or d >= 0:
@@ -106,6 +112,16 @@ class _Wall:
         box = self.box(out, u0, u1, v0, v1, -_WALL_DEPTH, 0, self.plaster)
         box['wallCore'] = True
         box['solid'] = True
+        if self.facade is not None:
+            # O revestimento cobre a face externa do núcleo, e o verso dele encosta ali: nenhuma das duas se vê.
+            axis, side = (2, self.ux) if self.ux else (0, -self.uz)
+            box['hidden'] = [axis, -side]
+            first, last = self.core_ends()
+            # Na altura padrão o revestimento sobe até o piso de cima e cobre a borda das lajes.
+            skin = self.box(out, self.skin[0] if u0 == first else u0, self.skin[1] if u1 == last else u1,
+                            v0, _STOREY if v1 == self.height >= _HEIGHT else v1,
+                            -_WALL_DEPTH - _SKIN, -_WALL_DEPTH + .002, self.facade)
+            skin['hidden'] = [axis, side]
         return box
 
 

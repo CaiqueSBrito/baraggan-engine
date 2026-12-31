@@ -18,14 +18,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <map>
-#include <mutex>
 #include <optional>
-#include <thread>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -162,17 +159,13 @@ struct Rubble::Impl {
     std::vector<JPH::BodyID> fixed; // Inclui os de `pieces`.
     static constexpr size_t maxTerrain = 128;
     OriginFrame groundFrame;
-    struct TerrainRequest { uint64_t key; std::shared_ptr<const HeightGrid> grid; OriginFrame frame; };
-    struct TerrainResult { TerrainRequest request; JPH::ShapeRefC shape; std::exception_ptr error; };
-    std::map<uint64_t,JPH::BodyID> terrain;
+    struct Terrain { JPH::BodyID body; solids::TerrainCooker::Ticket ticket; };
+    std::map<uint64_t,Terrain> terrain;
     std::shared_ptr<const HeightGrid> grid;
+    uint64_t terrainRevision = 0, requested = 0;
+    solids::TerrainCooker::Input terrainInput;
+    solids::TerrainCooker::Ticket terrainTicket;
     std::vector<uint64_t> needed, retained;
-    std::mutex terrainMutex;
-    std::condition_variable_any terrainReady;
-    std::optional<TerrainRequest> request;
-    std::optional<TerrainResult> result;
-    bool busy = false;
-    std::jthread worker;
     std::vector<Piece> pieces;
     uint32_t shifted{}; // Room::shifted que `pieces` acompanha.
     std::vector<Shard> fragments;
@@ -200,43 +193,20 @@ struct Rubble::Impl {
         triangles.reserve(maxIndices);
     }
 
-    ~Impl() {
-        if (worker.joinable()) {
-            worker.request_stop();
-            terrainReady.notify_all();
-            worker.join();
-        }
-    }
-
-    void requestTerrain(uint64_t key) {
-        std::lock_guard lock(terrainMutex);
-        if (busy || request || result) return;
-        if (!worker.joinable()) {
-            worker = std::jthread([this](std::stop_token stop) {
-                for (;;) {
-                    std::unique_lock lock(terrainMutex);
-                    if (!terrainReady.wait(lock,stop,[&] { return request.has_value(); })) return;
-                    auto work = std::move(*request);
-                    request.reset();
-                    busy = true;
-                    lock.unlock();
-                    TerrainResult completed{work,{},{}};
-                    try { completed.shape = solids::terrainShape(*work.grid,work.frame,work.key,true); }
-                    catch (...) { completed.error = std::current_exception(); }
-                    lock.lock();
-                    busy = false;
-                    if (work.grid == grid && work.frame.global() == groundFrame.global()) result = std::move(completed);
-                }
-            });
-        }
-        request = TerrainRequest{key,grid,groundFrame};
-        terrainReady.notify_one();
-    }
-
-    void removeTerrain(std::map<uint64_t,JPH::BodyID>::iterator it) {
-        bodies().RemoveBody(it->second);
-        bodies().DestroyBody(it->second);
+    void removeTerrain(std::map<uint64_t,Terrain>::iterator it) {
+        bodies().RemoveBody(it->second.body);
+        bodies().DestroyBody(it->second.body);
         terrain.erase(it);
+    }
+
+    void refreshTerrain(const std::shared_ptr<const HeightGrid>& next) {
+        const uint64_t revision = next ? next->geometryRevision() : 0;
+        if (grid == next && revision == terrainRevision) return;
+        while (!terrain.empty()) removeTerrain(terrain.begin());
+        terrainTicket.reset();
+        grid = next;
+        terrainRevision = revision;
+        terrainInput = grid && grid->fileSource ? solids::TerrainCooker::shared().geometry(grid) : solids::TerrainCooker::Input{};
     }
 
     // Toda a ponte roda na mesma thread; não há acesso concorrente durante Update.
@@ -293,12 +263,7 @@ struct Rubble::Impl {
     void rebase(const OriginFrame& next) {
         if (groundFrame.global() == next.global()) return;
         const vec3 delta = vec3(groundFrame.global() - next.global());
-        {
-            std::lock_guard lock(terrainMutex);
-            groundFrame = next;
-            request.reset();
-            result.reset();
-        }
+        groundFrame = next;
         const auto activeBefore = world.GetNumActiveBodies(JPH::EBodyType::RigidBody);
 #ifdef VIGILIA_DEVELOPMENT
         const bool traceRebase = std::getenv("VIGILIA_TRACE_REBASE") != nullptr;
@@ -312,7 +277,7 @@ struct Rubble::Impl {
                 for (JPH::BodyID fixedId : fixed)
                     if (world.WereBodiesInContact(fragment.id,fixedId)) state.second.emplace_back(fragmentId,fixedId.GetIndexAndSequenceNumber());
                 for (auto& entry : terrain)
-                    if (world.WereBodiesInContact(fragment.id,entry.second)) state.second.emplace_back(fragmentId,entry.second.GetIndexAndSequenceNumber());
+                    if (world.WereBodiesInContact(fragment.id,entry.second.body)) state.second.emplace_back(fragmentId,entry.second.body.GetIndexAndSequenceNumber());
             }
             return state;
         };
@@ -324,7 +289,7 @@ struct Rubble::Impl {
             bodies().SetPosition(id,JPH::Vec3(bodies().GetPosition(id))+shift,JPH::EActivation::DontActivate);
         };
         for (JPH::BodyID id : fixed) move(id);
-        for (auto& entry : terrain) move(entry.second);
+        for (auto& entry : terrain) move(entry.second.body);
         for (auto& fragment : fragments) {
             move(fragment.id);
             fragment.pose.SetTranslation(fragment.pose.GetTranslation()+shift);
@@ -352,21 +317,18 @@ void Rubble::replaceRoom(const Room& room) {
     const auto boxes = solids::fixedBoxes(room);
     auto& p = *impl;
     auto& bodies = p.bodies();
-    if (p.grid != room.heightGrid || p.groundFrame.global() != room.frame.global()) {
-        {
-            std::lock_guard lock(p.terrainMutex);
-            p.grid = room.heightGrid;
-            p.groundFrame = room.frame;
-            p.request.reset();
-            p.result.reset();
-        }
+    if (p.groundFrame.global() != room.frame.global()) {
+        p.groundFrame = room.frame;
         while (!p.terrain.empty()) p.removeTerrain(p.terrain.begin());
     }
+    p.refreshTerrain(room.heightGrid);
     p.fixed.reserve(boxes.size());
     if (!p.fixed.empty()) {
         bodies.RemoveBodies(p.fixed.data(),int(p.fixed.size()));
         bodies.DestroyBodies(p.fixed.data(),int(p.fixed.size()));
         p.fixed.clear();
+        // O Jolt reserva nós para duas árvores cheias: a antiga precisa sair antes de o lote novo e a otimização criarem as suas.
+        p.world.OptimizeBroadPhase();
     }
     for (const auto& box : boxes) p.fix(box);
     p.pieces.clear();
@@ -394,6 +356,7 @@ void Rubble::replaceRoom(const Room& room) {
 void Rubble::follow(const Room& room) {
     auto& p = *impl;
     p.rebase(room.frame);
+    p.refreshTerrain(room.heightGrid);
     if (room.shifted == p.shifted) return;
     p.shifted = room.shifted;
     auto& bodies = p.bodies();
@@ -553,41 +516,48 @@ void Rubble::advance(float dt) {
                 ++removed;
             } else ++it;
         }
-        std::optional<Impl::TerrainResult> ready;
-        {
-            std::lock_guard lock(p.terrainMutex);
-            ready = std::move(p.result);
-            p.result.reset();
-        }
-        if (ready && ready->request.grid == p.grid &&
-            std::binary_search(p.needed.begin(),p.needed.end(),ready->request.key) &&
-            !p.terrain.contains(ready->request.key)) {
-            if (ready->error) std::rethrow_exception(ready->error);
+        const auto needed = [&](uint64_t key) { return std::binary_search(p.needed.begin(),p.needed.end(),key); };
+        if (p.terrainTicket && !needed(p.requested)) p.terrainTicket.reset();
+        bool published = false;
+        for (uint64_t key : p.needed) {
+            if (p.terrain.contains(key)) continue;
+            if (published) return; // Mesmo orçamento que o produtor antigo: uma forma nova por quadro.
             if (p.terrain.size() == p.maxTerrain && removed < 8) {
                 for (auto it = p.terrain.begin(); it != p.terrain.end(); ++it) {
-                    if (!std::binary_search(p.needed.begin(),p.needed.end(),it->first)) {
+                    if (!needed(it->first)) {
                         p.removeTerrain(it);
-                        ++removed;
                         break;
                     }
                 }
             }
-            if (p.terrain.size() < p.maxTerrain) {
-                JPH::BodyCreationSettings settings(ready->shape,JPH::RVec3::sZero(),JPH::Quat::sIdentity(),
-                                                   JPH::EMotionType::Static,fixedLayer);
-                settings.mFriction = .85f;
-                auto* body = p.bodies().CreateBody(settings);
-                if (!body) throw std::runtime_error("Não foi possível criar terreno no Jolt");
-                const auto id = body->GetID();
-                p.bodies().AddBody(id,JPH::EActivation::DontActivate);
-                p.terrain.emplace(ready->request.key,id);
+            if (p.terrain.size() == p.maxTerrain) return;
+            auto& cooker = solids::TerrainCooker::shared();
+            JPH::ShapeRefC shape;
+            glm::vec3 at{};
+            solids::TerrainCooker::Ticket ticket;
+            if (p.terrainInput) {
+                if (!p.terrainTicket || p.requested != key) {
+                    p.requested = key;
+                    p.terrainTicket = cooker.request(p.terrainInput,key);
+                }
+                const auto ready = cooker.poll(p.terrainTicket);
+                if (!ready) return;
+                if (ready->error) std::rethrow_exception(ready->error);
+                shape = ready->shape;
+                at = p.groundFrame.toLocal(GlobalPoint{ready->anchor}).value;
+                ticket = std::move(p.terrainTicket);
+            } else {
+                shape = solids::terrainShape(*p.grid,p.groundFrame,key);
             }
-        }
-        for (uint64_t key : p.needed) {
-            if (!p.terrain.contains(key)) {
-                p.requestTerrain(key);
-                return;
-            }
+            JPH::BodyCreationSettings settings(shape,toJolt(at),JPH::Quat::sIdentity(),
+                                               JPH::EMotionType::Static,fixedLayer);
+            settings.mFriction = .85f;
+            auto* body = p.bodies().CreateBody(settings);
+            if (!body) throw std::runtime_error("Não foi possível criar terreno no Jolt");
+            const auto id = body->GetID();
+            p.bodies().AddBody(id,JPH::EActivation::DontActivate);
+            p.terrain.emplace(key,Impl::Terrain{id,std::move(ticket)});
+            published = true;
         }
     }
     if (!p.world.GetNumActiveBodies(JPH::EBodyType::RigidBody)) return;

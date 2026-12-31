@@ -66,6 +66,7 @@ void SceneTargets::close() {
     aim_.reset();
     surface_.reset();
     draw_ = nullptr;
+    glide_ = nullptr;
     player_ = nullptr;
     room_ = nullptr;
     view_ = nullptr;
@@ -87,6 +88,7 @@ void SceneTargets::translate(glm::vec3 d) {
 
 void SceneTargets::forget() {
     pieces_.clear();
+    pulses_.clear();
     led_.clear();
     index_.reset();
 }
@@ -473,7 +475,7 @@ void SceneTargets::apply(const Thing& owner, const Piece& piece) {
         room_->reindex();
         ++room_->shifted;
     }
-    draw_(owner.id, piece.at, owner.yaw, hidden ? 0.f : owner.scale);
+    if (draw_) draw_(owner.id, piece.at, owner.yaw, hidden ? 0.f : owner.scale);
 }
 
 std::string_view SceneTargets::show(const Target& target, bool visible) {
@@ -485,6 +487,36 @@ std::string_view SceneTargets::show(const Target& target, bool visible) {
     player_->show(owner->id, visible);
     if (owner->placed) apply(*owner, touch(*owner));
     return {};
+}
+
+std::string_view SceneTargets::pulse(const Target& target, float amplitude, float seconds) {
+    const Thing* owner = thing(target);
+    if (!owner || !owner->placed) return "só uma peça da Biblioteca pode pulsar.";
+    const auto now = pulses_.find(owner->id);
+    if (amplitude <= 0 || seconds <= 0) {
+        if (now == pulses_.end()) return {};
+        pulses_.erase(now);
+        apply(*owner, touch(*owner));
+        return {};
+    }
+    touch(*owner);
+    Pulse& pulse = now == pulses_.end() ? pulses_[owner->id] : now->second; // A fase continua.
+    pulse.amplitude = amplitude;
+    pulse.seconds = seconds;
+    return {};
+}
+
+void SceneTargets::advance(float dt) {
+    constexpr float seen = 30; // Metros: mais longe, o movimento não se distingue.
+    for (auto& [id, pulse] : pulses_) {
+        pulse.phase = std::fmod(pulse.phase + dt / pulse.seconds, 1.f);
+        const Thing& owner = *room_->thing(id);
+        const vec3 at = pieces_.at(id).at;
+        if (player_->hidden(id) || glm::distance(at, view_->eye) > seen) continue;
+        const Draw& draw = glide_ ? glide_ : draw_;
+        const float swell = .5f - .5f * std::cos(glm::radians(360.f) * pulse.phase);
+        if (draw) draw(id, at, owner.yaw, owner.scale * (1 + pulse.amplitude * swell));
+    }
 }
 
 void SceneTargets::requestTeleport(NodeCall& call, const Target& to, std::string_view node) {
@@ -552,6 +584,7 @@ void SceneTargets::save(nlohmann::json& out) const {
     for (const auto& [id, piece] : pieces_)
         if (piece.at != room_->thing(id)->at) moved(id, piece.at);
     for (const auto& id : led_) moved(id, player_->spot(*room_->thing(id)).feet);
+    for (const auto& [id, pulse] : pulses_) out["pulsos"][id] = {pulse.amplitude, pulse.seconds};
 }
 
 void SceneTargets::check(const nlohmann::json& in) const {
@@ -571,6 +604,13 @@ void SceneTargets::check(const nlohmann::json& in) const {
                 need(id.is_string());
                 known(id.get_ref<const std::string&>());
             }
+        } else if (name == "pulsos") {
+            need(all.is_object());
+            for (const auto& [id, pulse] : all.items()) {
+                known(id);
+                need(room_->thing(id)->placed && pulse.is_array() && pulse.size() == 2 && pulse[0].is_number() &&
+                     pulse[1].is_number() && pulse[0] > 0 && pulse[1] > 0);
+            }
         } else {
             need(name == "movidos" && all.is_object());
             for (const auto& [id, at] : all.items()) {
@@ -587,7 +627,13 @@ void SceneTargets::load(const nlohmann::json& in) {
     for (auto& [id, piece] : pieces_) piece.at = room_->thing(id)->at;
     for (const auto& id : led_) player_->replant(id);
     led_.clear();
+    pulses_.clear();
     if (!in.is_null()) {
+        const auto beating = in.value("pulsos", nlohmann::json::object());
+        for (const auto& [id, pulse] : beating.items()) {
+            touch(*room_->thing(id));
+            pulses_[id] = {pulse[0].get<float>(), pulse[1].get<float>()};
+        }
         const auto unseen = in.value("escondidos", nlohmann::json::array());
         for (const auto& saved : unseen) {
             const Thing& owner = *room_->thing(saved.get_ref<const std::string&>());

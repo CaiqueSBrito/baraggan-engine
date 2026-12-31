@@ -1,5 +1,6 @@
 """Transformações por ID. O pacote de desenho nunca é uma fonte de autoria."""
 from copy import copy, deepcopy
+from contextlib import contextmanager
 from host import directory_lock_fd, lock_file
 from functools import cached_property, lru_cache
 import hashlib
@@ -10,11 +11,10 @@ import math
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Callable
 
 import district
 import house
-import regional_changes
-import terrain
 from structure import Invalid, number, vector
 
 MIN_SCALE, MAX_SCALE = .01, 100
@@ -85,10 +85,11 @@ def _validate_model(building, entity):
         building.check_footprint(entity.id, shape)
 
 
-def _replace(path, text):
-    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as file:
+def _replace(path, content):
+    options = dict(mode='wb') if isinstance(content, bytes) else dict(mode='w', encoding='utf-8')
+    with NamedTemporaryFile(dir=path.parent, delete=False, **options) as file:
         try:
-            file.write(text)
+            file.write(content)
             file.flush()
             if hasattr(os, 'fchmod') and path.exists():
                 os.fchmod(file.fileno(), path.stat().st_mode & 0o777)
@@ -98,6 +99,16 @@ def _replace(path, text):
         finally:
             file.close()
             Path(file.name).unlink(missing_ok=True)
+
+
+@contextmanager
+def authoring_lock(folder):
+    fd = directory_lock_fd(folder)
+    try:
+        lock_file(fd)
+        yield
+    finally:
+        os.close(fd)
 
 
 def _lot_lines(lines, rows):
@@ -430,6 +441,26 @@ def _rewind(stacks, step):
     return {'undo': undo[:-1], 'redo': [*redo, step['popped']]}
 
 
+def read_stacks(path, before: Callable[[], str]):
+    if not path.exists():
+        return {'undo': [], 'redo': []}
+    journal = house.read_json(path)
+    # Uma publicação interrompida antes da fonte conserva o cursor anterior.
+    pending = before() == journal['before']
+    if 'old' in journal:
+        return journal['old'] if pending else journal['new']
+    stacks = {name: journal[name] for name in ('undo', 'redo')}
+    return _rewind(stacks, journal['step']) if pending else stacks
+
+
+def publish_history(history, target, content, *, before, stacks, command, popped, previous_redo):
+    step = dict(command=command, popped=popped, redo=previous_redo if command == 'apply' else [])
+    journal = dict(before=before, undo=stacks['undo'], redo=stacks['redo'], step=step)
+    history.parent.mkdir(parents=True, exist_ok=True)
+    _replace(history, json.dumps(journal, ensure_ascii=False, allow_nan=False))
+    _replace(target, content)
+
+
 def _lots_delta(old, new):
     """Delta por ID que, aplicado às linhas `new`, devolve `old`; guarda só os lotes que mudaram."""
     before, after = ({row['id']: row for row in rows} for rows in (old, new))
@@ -574,6 +605,7 @@ def _sample_window(old, new):
         return None
     first, second = ([(layer['id'], layer['stage'], layer['enabled']) for layer in world['layers']]
                      for world in (before, after))
+    import regional_changes
     return regional_changes.world_rects(before, after) if first == second else None
 
 
@@ -821,6 +853,7 @@ class Document:
         items = None if local else library.validate(candidate, studio)
         adjusted = near = None
         if local:
+            import regional_changes
             near = regional_changes.world_rects(self.data.get('world'), data.get('world'))
             if restore:
                 terrain_ops.check(candidate, near=near)
@@ -875,6 +908,7 @@ class Document:
                 and data.get('format') == self.data.get('format'):
             world = data.get('world')
             if not trusted and world is not None and world is not self.data.get('world'):
+                import terrain
                 terrain.validate(world)
         else:
             candidate.buildings = self._build(data)
@@ -925,15 +959,7 @@ class Document:
 
     @cached_property
     def stacks(self):
-        if not self.history.exists():
-            return {'undo': [], 'redo': []}
-        journal = house.read_json(self.history)
-        # Se a publicação foi interrompida entre os dois renames, vale o cursor antigo.
-        pending = self._digest() == journal['before']
-        if 'old' in journal:
-            return journal['old'] if pending else journal['new']
-        stacks = {name: journal[name] for name in ('undo', 'redo')}
-        return _rewind(stacks, journal['step']) if pending else stacks
+        return read_stacks(self.history, self._digest)
 
     def _digest(self):
         cached = self.__dict__.get('_hash')
@@ -958,9 +984,7 @@ class Document:
     def _publish(self, command, proposal, author, batch):
         # Travar o diretório, não o inode substituído pelo rename. Reconsultar os alvos
         # sob a trava preserva alterações independentes de outras janelas e do terminal.
-        fd = directory_lock_fd(self.path.parent)
-        try:
-            lock_file(fd)
+        with authoring_lock(self.path.parent):
             import studio as library
             current = self if self._fresh() else Document(self.path, self.neighborhood)
             old = current.stacks
@@ -1043,15 +1067,10 @@ class Document:
                 if restored != original:
                     # O arquivo mudou de forma ao receber o conteúdo: só o texto guardado volta aos mesmos bytes.
                     inverse['text'] = original
-            step = dict(command=command, popped=popped, redo=old['redo'] if command == 'apply' else [])
-            journal = dict(before=current._digest(), undo=new['undo'], redo=new['redo'], step=step)
-            self.history.parent.mkdir(exist_ok=True)
-            _replace(self.history, json.dumps(journal, ensure_ascii=False, allow_nan=False))
-            _replace(self.path, text)
+            publish_history(self.history, self.path, text, before=current._digest(), stacks=new,
+                            command=command, popped=popped, previous_redo=old['redo'])
             if successor is not None:
                 successor._loaded = successor.data, _stamps(successor.path, successor.data)
                 successor._text = text, used
                 successor.__dict__['stacks'] = new
             return report, successor
-        finally:
-            os.close(fd)

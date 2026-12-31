@@ -34,6 +34,34 @@ constexpr int maxJsonDepth = 16;
 constexpr std::array<int, 6> fpsPresets{0, 60, 90, 120, 144, 200};
 constexpr std::array<int, 3> subtitleScales{100, 125, 150};
 
+struct VehicleAxisOption {
+    std::string_view id;
+    const char* label;
+    VehiclePedal VehicleAxes::*pedal;
+    std::span<const std::string_view> keys() const {
+        return pedal ? std::span<const std::string_view>(vehiclePedalKeys) : std::span<const std::string_view>(vehicleSteerKeys);
+    }
+    std::span<const char* const> names() const {
+        static constexpr const char* pedalNames[]{"Padrão", "Gatilho esquerdo", "Gatilho direito", "Analógico esq. ↑", "Analógico esq. ↓"};
+        static constexpr const char* steerNames[]{"Analógico esquerdo", "Analógico direito"};
+        return pedal ? std::span<const char* const>(pedalNames) : std::span<const char* const>(steerNames);
+    }
+    int value(const VehicleAxes& axes) const { return pedal ? int(axes.*pedal) : int(axes.steer); }
+    void assign(VehicleAxes& axes, int index) const {
+        if (pedal) axes.*pedal = VehiclePedal(index);
+        else axes.steer = VehicleSteer(index);
+    }
+};
+constexpr VehicleAxisOption vehicleAxisOptions[]{
+    {"controls.vehicle_steer", "Volante", nullptr},
+    {"controls.vehicle_throttle", "Acelerador", &VehicleAxes::throttle},
+    {"controls.vehicle_brake", "Freio / ré", &VehicleAxes::brake},
+};
+const VehicleAxisOption* vehicleAxis(std::string_view id) {
+    const auto entry = std::ranges::find(vehicleAxisOptions,id,&VehicleAxisOption::id);
+    return entry == std::end(vehicleAxisOptions) ? nullptr : entry;
+}
+
 constexpr ImVec4 toneInk{.91f, .88f, .79f, 1.f};
 constexpr ImVec4 toneMuted{.73f, .74f, .68f, 1.f};
 constexpr ImVec4 toneAmber{.95f, .74f, .47f, 1.f};
@@ -343,6 +371,16 @@ void TitleMenu::openPause() {
     focusPending_ = true;
 }
 
+void TitleMenu::confirmQuit() {
+    if (screen_ == Screen::Confirm && confirmTarget_ == ConfirmTarget::Quit) return;
+    confirmReturn_ = screen_ == Screen::None ? Screen::None : Screen::Pause;
+    screen_ = Screen::Confirm;
+    confirmTarget_ = ConfirmTarget::Quit;
+    notice_.clear();
+    focus_ = 1;
+    focusPending_ = true;
+}
+
 void TitleMenu::close() {
     screen_ = Screen::None;
     confirmTarget_ = ConfirmTarget::None;
@@ -415,8 +453,10 @@ std::vector<TitleMenu::MenuItem> TitleMenu::buildItems(const Settings& settings,
     }
     if (screen_ == Screen::Pause) {
         items.push_back({"resume", "Continuar", {}, true, ItemKind::Action, nullptr});
-        items.push_back({"save", "Salvar", {}, caps.canSave, ItemKind::Action, nullptr});
-        items.push_back({"load", "Carregar", {}, caps.canSave, ItemKind::Action, nullptr});
+        items.push_back({"save", "Salvar", caps.preparingWorld ? "Disponível quando o mundo terminar de preparar" : "", caps.canSave, ItemKind::Action, nullptr});
+        items.push_back({"load", "Carregar", caps.preparingWorld ? "Disponível quando o mundo terminar de preparar" : "", caps.canSave, ItemKind::Action, nullptr});
+        if (caps.retryWorld)
+            items.push_back({"retry_world", "Tentar novamente", "F10", true, ItemKind::Action, nullptr});
         items.push_back({"options", "Configurações", {}, true, ItemKind::Action, nullptr});
         if (caps.hasCampaign)
             items.push_back({"contracts", "Contratos", {}, true, ItemKind::Action, nullptr});
@@ -464,6 +504,10 @@ std::vector<TitleMenu::MenuItem> TitleMenu::buildItems(const Settings& settings,
             items.push_back({"controls.invert_y", "Inverter eixo vertical", {}, true, ItemKind::Toggle, settings.invertY});
             items.push_back({"controls.vibration", "Vibração", {}, true, ItemKind::Toggle, settings.vibration});
             items.push_back({"controls.vehicle_sway", "Balanço na cabine", {}, true, ItemKind::FloatRange, settings.vehicleSway});
+            for (const auto& option : vehicleAxisOptions)
+                items.push_back({std::string(option.id), option.label, {}, true, ItemKind::Choice,
+                                 option.keys()[option.value(settings.vehicleAxes)]});
+            items.push_back({"controls.vehicle_steer_invert", "Inverter volante", {}, true, ItemKind::Toggle, settings.vehicleAxes.invertSteer});
         } else {
             items.push_back({"comfort.subtitle_scale", "Tamanho da legenda", {}, true, ItemKind::Choice, settings.subtitleScale});
             items.push_back({"comfort.prompts", "Indicações de interação", {}, true, ItemKind::Toggle, settings.showPrompts});
@@ -592,6 +636,11 @@ void TitleMenu::activate(std::string_view id, Settings& settings, const MenuCaps
         return;
     }
     if (screen_ == Screen::Pause) {
+        if (id == "retry_world" && caps.retryWorld) {
+            playConfirm();
+            emit({MenuAction::Kind::RetryWorld});
+            return;
+        }
         if (id == "resume") {
             playConfirm();
             close();
@@ -658,12 +707,7 @@ void TitleMenu::activate(std::string_view id, Settings& settings, const MenuCaps
         if (id == "quit") {
             playConfirm();
             if (caps.unsaved) {
-                confirmReturn_ = Screen::Pause;
-                confirmTarget_ = ConfirmTarget::Quit;
-                screen_ = Screen::Confirm;
-                notice_.clear();
-                focus_ = 1;
-                focusPending_ = true;
+                confirmQuit();
             } else {
                 emit({MenuAction::Kind::Quit});
             }
@@ -754,7 +798,7 @@ void TitleMenu::activate(std::string_view id, Settings& settings, const MenuCaps
         if (id == "video.fps_limit" || id == "video.dlss" || id == "video.brightness" ||
             id == "audio.master" || id == "audio.voice" || id == "audio.effects" || id == "audio.ambient" ||
             id == "controls.mouse_sensitivity" || id == "controls.pad_sensitivity" || id == "comfort.subtitle_scale" ||
-            id == "controls.vehicle_sway") {
+            id == "controls.vehicle_sway" || id == "controls.vehicle_steer_invert" || vehicleAxis(id)) {
             stepValue(id, 1, settings, caps);
             return;
         }
@@ -804,6 +848,13 @@ void TitleMenu::stepValue(std::string_view id, int direction, Settings& settings
         changed = true;
     } else if (id == "controls.pad_sensitivity") {
         settings.padSensitivity = std::clamp(settings.padSensitivity + 0.1f * static_cast<float>(direction), 0.2f, 3.0f);
+        changed = true;
+    } else if (const auto* option = vehicleAxis(id)) {
+        const int size = int(option->keys().size());
+        option->assign(settings.vehicleAxes,(option->value(settings.vehicleAxes)+direction+size)%size);
+        changed = true;
+    } else if (id == "controls.vehicle_steer_invert") {
+        settings.vehicleAxes.invertSteer = !settings.vehicleAxes.invertSteer;
         changed = true;
     } else if (id == "controls.vehicle_sway") {
         settings.vehicleSway = std::clamp(settings.vehicleSway + 0.1f * static_cast<float>(direction), 0.0f, 1.0f);
@@ -999,6 +1050,24 @@ void TitleMenu::set(std::string_view id, std::string_view value, Settings& setti
         ensureActiveTab(OptionsTab::Controls);
         if (id == "controls.mouse_sensitivity") settings.mouseSensitivity = v;
         else settings.padSensitivity = v;
+    } else if (const auto* option = vehicleAxis(id)) {
+        const auto keys = option->keys();
+        const auto found = std::ranges::find(keys,value);
+        if (found == keys.end()) {
+            std::string allowed;
+            for (const auto key : keys) {
+                if (!allowed.empty()) allowed += ", ";
+                allowed += key;
+            }
+            throw std::runtime_error("Eixo inválido para " + std::string(id) + " (use " + allowed + ").");
+        }
+        ensureActiveTab(OptionsTab::Controls);
+        option->assign(settings.vehicleAxes,int(found-keys.begin()));
+    } else if (id == "controls.vehicle_steer_invert") {
+        bool v = false;
+        if (!parseBool(value,v)) throw std::runtime_error("Valor inválido para controls.vehicle_steer_invert (use true ou false).");
+        ensureActiveTab(OptionsTab::Controls);
+        settings.vehicleAxes.invertSteer = v;
     } else if (id == "controls.vehicle_sway") {
         float v = 0.f;
         if (!parseFloatExact(value, v) || v < 0.0f || v > 1.0f)
@@ -1042,9 +1111,7 @@ void TitleMenu::draw(Settings& settings, const MenuCaps& caps) {
 
     // Medidas desenhadas em 1280x720; `k` as leva ao tamanho da janela.
     const float k = std::max(.75f, std::min(work.x / 1280.f, work.y / 720.f));
-    const bool paused = screen_ == Screen::Pause ||
-        (screen_ == Screen::Options && optionsReturn_ == Screen::Pause) ||
-        (screen_ == Screen::Confirm && confirmReturn_ == Screen::Pause);
+    const bool paused = inPause();
     const bool illustratedTitle = screen_ == Screen::Title && art::available();
     const float marginX = (paused ? 112.f : illustratedTitle ? 154.f : 64.f) * k;
     const float marginY = 48.f * k;
@@ -1406,6 +1473,15 @@ void TitleMenu::draw(Settings& settings, const MenuCaps& caps) {
                         settings.padSensitivity = v;
                         emit({MenuAction::Kind::SettingsChanged});
                     }
+                } else if (const auto* option = vehicleAxis(item.id)) {
+                    int value = option->value(settings.vehicleAxes);
+                    const auto names = option->names();
+                    if (ImGui::Combo("##v",&value,names.data(),int(names.size()))) {
+                        option->assign(settings.vehicleAxes,value);
+                        emit({MenuAction::Kind::SettingsChanged});
+                    }
+                } else if (item.id == "controls.vehicle_steer_invert") {
+                    if (ImGui::Checkbox("##v",&settings.vehicleAxes.invertSteer)) emit({MenuAction::Kind::SettingsChanged});
                 } else if (item.id == "controls.vehicle_sway") {
                     float v = settings.vehicleSway;
                     if (ImGui::SliderFloat("##v", &v, 0.0f, 1.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp)) {

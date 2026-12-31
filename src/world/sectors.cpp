@@ -1,9 +1,14 @@
 #include "sectors.hpp"
 #include <algorithm>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <limits>
+#include <nlohmann/json.hpp>
 #include <map>
+#include <new>
 #include <numeric>
 #include <set>
 #include <tuple>
@@ -24,6 +29,10 @@ constexpr auto stagingAccess = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
     throw std::runtime_error(std::string("Exterior do bairro ")+why+
         ". Refaça o preparo: ./engine/run works occurrence prepare <id>");
 }
+glm::vec3 prediction(glm::vec3 movement, float dt, bool cut) {
+    return !cut && dt > 0 ? movement / std::max(dt,glm::length(movement)/32.f) : glm::vec3{};
+}
+
 float projected(const Occluder& wall) {
     const auto size = wall.high-wall.low;
     return size.x*size.y;
@@ -36,6 +45,19 @@ Sectors::~Sectors() {
         wake.release();
         reader.join();
     }
+    if (simplifier.joinable()) {
+        simplifier.request_stop();
+        // Quem está trabalhando troca Working por Done e vê a parada na volta.
+        int idle = slimming.Idle;
+        if (!slimming.phase.compare_exchange_strong(idle,slimming.Closing)) {
+            slimming.phase.wait(slimming.Working);
+            slimming.phase = slimming.Closing;
+        }
+        slimming.phase.notify_all();
+        simplifier.join();
+    }
+    states.clear();
+    if (slimBlock) vmaDestroyVirtualBlock(slimBlock);
     if (block) {
         vmaClearVirtualBlock(block);
         vmaDestroyVirtualBlock(block);
@@ -148,6 +170,7 @@ void Sectors::link(Table table) {
         if (table.keys[c.sector].domain != 0) {
             auto& f = next[c.sector];
             f.house = table.keys[c.sector].domain == houseDomain;
+            f.ground = table.keys[c.sector].domain == groundDomain;
             const auto l = c.center-c.half, h = c.center+c.half;
             if (std::ranges::all_of(f.levels, [](int one) { return one < 0; })) f.box = c.box();
             else {
@@ -201,7 +224,8 @@ void Sectors::open(const std::filesystem::path& path, uint64_t bytes) {
     direct.seekg(0);
     link(parse([&](void* out, size_t n) { return bool(direct.read(static_cast<char*>(out),std::streamsize(n))); },size,bytes));
     background.open(path,std::ios::binary);
-    if (!background) refuse("ausente");
+    third.open(path,std::ios::binary);
+    if (!background || !third) refuse("ausente");
 }
 
 std::vector<int32_t> Sectors::apply(std::span<const std::byte> delta, std::span<const SectorKey> removed) {
@@ -289,6 +313,188 @@ std::vector<int32_t> Sectors::apply(std::span<const std::byte> delta, std::span<
     // Só as famílias que entraram mudam aqui, e elas ainda não estão residentes: a numeração devolvida vale.
     if (!concealed.empty()) applyConcealed();
     return remap;
+}
+
+std::array<int,Sectors::KindCount> Sectors::residency(SectorKey key) const {
+    std::array<int,KindCount> result;
+    result.fill(-1);
+    for (size_t i = 0; i < chunks.size(); ++i)
+        if (keys[chunks[i].sector] == key) {
+            switch (states[i].place) {
+            case Place::Absent: result[chunks[i].kind] = 0; break;
+            case Place::Loading: result[chunks[i].kind] = 1; break;
+            case Place::Resident: result[chunks[i].kind] = 2; break;
+            }
+        }
+    return result;
+}
+
+int Sectors::benchmark(const char* input) {
+    using Json = nlohmann::json;
+    using Clock = std::chrono::steady_clock;
+    namespace fs = std::filesystem;
+    const auto elapsed = [](Clock::time_point start) {
+        return std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+    };
+    const auto fail = [](const char* message) -> void { throw std::runtime_error(message); };
+    std::ifstream source(fs::u8path(input),std::ios::binary);
+    if (!source) fail("Não foi possível abrir a entrada do benchmark de setores");
+    Json data = Json::parse(source);
+    if (!data.is_object()) fail("Entrada do benchmark deve ser objeto");
+    const auto path = [&](const Json& value) {
+        if (!value.is_string() || value.get_ref<const std::string&>().empty() ||
+            value.get_ref<const std::string&>().find('\0') != std::string::npos)
+            fail("Caminho inválido no benchmark de setores");
+        return fs::u8path(value.get_ref<const std::string&>());
+    };
+    const auto natural = [&](const Json& value) -> uint64_t {
+        if (!value.is_number_integer() || (value.is_number_unsigned() ? false : value.get<int64_t>() < 0))
+            fail("Inteiro não negativo inválido no benchmark de setores");
+        return value.get<uint64_t>();
+    };
+    const auto number = [&](const Json& value, double low, double high) -> double {
+        if (!value.is_number()) fail("Número inválido no benchmark de setores");
+        const double n = value.get<double>();
+        if (!std::isfinite(n) || n < low || n > high) fail("Número fora da faixa no benchmark de setores");
+        return n;
+    };
+    const auto mode = data.at("mode").get<std::string>();
+    if (mode != "streaming" && mode != "world") fail("Modo desconhecido no benchmark de setores");
+    const fs::path base = path(data.at("base"));
+    const uint64_t package = natural(data.at("package_bytes"));
+    std::vector<SectorKey> removed;
+    if (data.contains("removed")) {
+        const auto& list = data.at("removed");
+        if (!list.is_array()) fail("Famílias removidas inválidas");
+        for (const auto& item : list) {
+            if (!item.is_array() || item.size() != 3 || !item[0].is_number_integer() || !item[1].is_number_integer())
+                fail("Família removida inválida");
+            const auto coord = [&](const Json& v) -> int32_t {
+                const double n = number(v,INT32_MIN,INT32_MAX);
+                return static_cast<int32_t>(n);
+            };
+            const auto domain = natural(item[2]);
+            if (domain > houseDomain) fail("Domínio removido inválido");
+            removed.push_back({coord(item[0]),coord(item[1]),uint32_t(domain)});
+        }
+    }
+    ExteriorRange exterior;
+    if (data.contains("exterior")) {
+        const auto& e = data.at("exterior");
+        if (!e.is_object()) fail("Alcance exterior inválido");
+        if (e.contains("view")) exterior.view = float(number(e.at("view"),60,400));
+        if (e.contains("detail")) exterior.detail = float(number(e.at("detail"),.25,4));
+        if (e.contains("budget")) {
+            const auto budget = natural(e.at("budget"));
+            if (budget < 64 || budget > 1024) fail("Orçamento exterior inválido");
+            exterior.budget = uint32_t(budget);
+        }
+        if (e.contains("small")) exterior.small = float(number(e.at("small"),0,180));
+    }
+    std::vector<glm::vec3> route;
+    float interval = 0;
+    if (mode == "streaming") {
+        const auto& points = data.at("route");
+        if (!points.is_array() || points.size() < 2 || points.size() > 256) fail("Percurso inválido");
+        const double limit = std::sqrt(double(std::numeric_limits<float>::max()))/128;
+        for (const auto& p : points) {
+            if (!p.is_array() || p.size() != 3) fail("Ponto de percurso inválido");
+            route.emplace_back(float(number(p[0],-limit,limit)),float(number(p[1],-limit,limit)),
+                               float(number(p[2],-limit,limit)));
+        }
+        interval = float(number(data.at("interval_s"),std::numeric_limits<float>::min(),limit));
+    }
+    const auto indexStart = Clock::now();
+    Sectors sectors;
+    if (!fs::is_regular_file(base)) fail("Arquivo base de setores ausente");
+    sectors.open(base,package);
+    if (!sectors.direct) fail("Arquivo base de setores inacessível");
+    const bool hasDelta = data.contains("delta") && !data.at("delta").is_null();
+    const uint64_t offset = data.contains("delta_offset") ? natural(data.at("delta_offset")) : 0;
+    const uint64_t size = data.contains("delta_size") ? natural(data.at("delta_size")) : 0;
+    std::vector<std::byte> delta;
+    if (hasDelta) {
+        const auto overlay = path(data.at("delta"));
+        std::ifstream file(overlay,std::ios::binary | std::ios::ate);
+        if (!file || file.tellg() < 0) fail("Arquivo delta inacessível");
+        const uint64_t length = uint64_t(file.tellg());
+        if (offset > length || size > length-offset || offset > uint64_t(std::numeric_limits<std::streamoff>::max()) ||
+            size > uint64_t(std::numeric_limits<std::streamsize>::max()) || size > delta.max_size())
+            fail("Faixa delta inválida");
+        delta.resize(size_t(size));
+        file.seekg(std::streamoff(offset));
+        if (!file || (size && !file.read(reinterpret_cast<char*>(delta.data()),std::streamsize(size))))
+            fail("Falha lendo delta de setores");
+    } else if (offset || size) fail("Faixa delta sem arquivo");
+    if (hasDelta || !removed.empty()) sectors.apply(delta,removed);
+    const double indexMs = elapsed(indexStart);
+    sectors.reach = exterior;
+    uint64_t whole = 0, largest = 0;
+    for (const auto& chunk : sectors.chunks) {
+        whole += chunk.units();
+        largest = std::max(largest,chunk.bytes());
+    }
+    sectors.capacity = std::min(whole,(uint64_t(exterior.budget) << 20)/unit);
+    std::vector<std::byte> scratch(size_t(largest),std::byte{});
+    Json result = {{"index_ms",indexMs}};
+    if (mode == "world") {
+        std::vector<uint32_t> terrain;
+        for (uint32_t i = 0; i < sectors.chunks.size(); ++i)
+            if (sectors.keys[sectors.chunks[i].sector].domain == groundDomain) terrain.push_back(i);
+        std::ranges::sort(terrain,[&](uint32_t a, uint32_t b) {
+            return sectors.keys[sectors.chunks[a].sector] < sectors.keys[sectors.chunks[b].sector];
+        });
+        Json regions = Json::array();
+        for (size_t begin = 0; begin < terrain.size();) {
+            const SectorKey key = sectors.keys[sectors.chunks[terrain[begin]].sector];
+            size_t end = begin;
+            uint64_t vertices = 0, indices = 0, fileBytes = 0, memoryBytes = 0;
+            while (end < terrain.size() && sectors.keys[sectors.chunks[terrain[end]].sector] == key) {
+                const auto i = terrain[end++];
+                const auto& c = sectors.chunks[i];
+                vertices += c.vertices;
+                indices += c.indices;
+                (sectors.states[i].source ? memoryBytes : fileBytes) += c.bytes();
+            }
+            const auto start = Clock::now();
+            for (size_t i = begin; i < end; ++i) sectors.read(terrain[i],scratch.data());
+            const double readMs = elapsed(start);
+            regions.push_back({{"chunk",{key.x,key.z,key.domain}},{"levels",end-begin},
+                {"vertices",vertices},{"indices",indices},{"file_bytes",fileBytes},
+                {"delta_memory_bytes",memoryBytes},{"read_ms",readMs}});
+            begin = end;
+        }
+        result["regions"] = std::move(regions);
+    } else {
+        Json steps = Json::array();
+        std::vector<uint8_t> previous(sectors.chunks.size()), current(sectors.chunks.size());
+        for (size_t step = 0; step < route.size(); ++step) {
+            const auto eye = route[step];
+            const auto ahead = prediction(step ? eye-route[step-1] : glm::vec3{},interval,step == 0);
+            const auto rankStart = Clock::now();
+            sectors.rank(eye,exterior.detail,nullptr,ahead);
+            const double rankMs = elapsed(rankStart);
+            std::fill(current.begin(),current.end(),0);
+            for (const auto i : sectors.order) current[i] = 1;
+            uint64_t entered = 0, departed = 0, fileBytes = 0, memoryBytes = 0;
+            for (size_t i = 0; i < current.size(); ++i) departed += previous[i] && !current[i];
+            const auto readStart = Clock::now();
+            for (const auto i : sectors.order) if (!previous[i]) {
+                ++entered;
+                const auto bytes = sectors.chunks[i].bytes();
+                (sectors.states[i].source ? memoryBytes : fileBytes) += bytes;
+                sectors.read(i,scratch.data());
+            }
+            const double readMs = elapsed(readStart);
+            steps.push_back({{"eye",{eye.x,eye.y,eye.z}},{"t_ms",double(step)*double(interval)*1000},
+                {"rank_ms",rankMs},{"read_ms",readMs},{"admitted",sectors.order.size()},
+                {"entered",entered},{"departed",departed},{"file_bytes",fileBytes},{"delta_memory_bytes",memoryBytes}});
+            previous.swap(current);
+        }
+        result["steps"] = std::move(steps);
+    }
+    std::printf("%s\n",result.dump().c_str());
+    return 0;
 }
 
 void Sectors::read(uint32_t n, std::byte* out) {
@@ -423,7 +629,7 @@ std::vector<int32_t> Sectors::sculpt(const HeightGrid& grid, const HeightRect& r
     for (uint32_t n = 0; n < chunks.size(); ++n) {
         auto& chunk = chunks[n];
         auto& s = states[n];
-        if (keys[chunk.sector].domain != 1 ||
+        if (keys[chunk.sector].domain != groundDomain ||
             chunk.center.x+chunk.half.x < low.x || chunk.center.x-chunk.half.x > high.x ||
             chunk.center.z+chunk.half.z < low.y || chunk.center.z-chunk.half.z > high.y) continue;
         // Cópia nova: a leitora pode estar lendo a anterior.
@@ -528,6 +734,7 @@ void Sectors::limit(const GPU& gpu, const ExteriorRange& next) {
                    vk::BufferUsageFlagBits::eIndexBuffer);
     const VmaVirtualBlockCreateInfo info{.size = capacity};
     check(vmaCreateVirtualBlock(&info,&block));
+    openSlimmer(gpu);
     if (reader.joinable()) return;
     for (auto& piece : pieces)
         piece.staging.create(gpu,pieceBytes,vk::BufferUsageFlagBits::eTransferSrc,
@@ -603,23 +810,23 @@ void Sectors::rank(glm::vec3 eye, float scale, const Frustum* lens, glm::vec3 ah
         s.target = detailed && ready ? 1.f : 0.f;
     }
     for (auto& f : families) {
-        const float away = f.box.distance(eye);
+        const float away = f.box.distance(eye), within = f.ground ? ground() : view();
         int least = -1;
         for (int i : f.levels) if (i >= 0) {
             auto& s = states[i];
             s.urgency = away;
-            s.beyondRetention = away >= view()+32.f;
+            s.beyondRetention = away >= within+32.f;
             least = i;
         }
         f.desired = -1;
         if (least < 0) continue;
         const float arriving = approach(f.box,away);
-        if (arriving >= view()) continue;
+        if (arriving >= within) continue;
         const float score = priority(f.box,arriving);
         // A previsão só antecipa leitura. Não troca LOD nem compete com a cobertura atual.
-        if (away >= view()) { want(least,score+32.f); continue; }
+        if (away >= within) { want(least,score+32.f); continue; }
         f.desired = least;
-        states[least].essential = !f.house || away < houseEssential;
+        states[least].essential = away < (f.house ? houseEssential : view());
         want(least,score);
         for (int i : f.levels) if (i >= 0 && i != least) {
             const auto& c = chunks[i];
@@ -668,6 +875,8 @@ void Sectors::release(uint32_t i) {
     vmaVirtualFree(block,s.memory);
     occupied -= chunks[i].units();
     s.memory = {};
+    s.slim.reset();
+    s.ticket = 0;
     s.place = Place::Absent;
     s.shown = s.target = 0;
     changed.push_back(chunks[i].box());
@@ -743,21 +952,41 @@ void Sectors::request(uint32_t serial) {
     }
 }
 
-// Uma peça pode começar no meio de um vértice e acabar em outro. Testar cada byte de interesse
-// dentro da peça que o contém, nunca na seção de índices. Ver surface_families.slang e wind.slang.
+// As peças começam em um vértice inteiro. Cada lote tem um só material (sectors.py: group), então basta guardar
+// os materiais que recortam. Ver surface_families.slang e wind.slang.
 void Sectors::classify(uint32_t i, const void* data, uint64_t offset, uint64_t bytes) {
-    auto& solid = states[i].solid;
-    if (!offset) solid = true;
+    auto& s = states[i];
+    if (!offset) {
+        s.cutouts.reset();
+        s.irregular = s.soil = false;
+    }
     const uint64_t end = std::min(offset+bytes,chunks[i].vertices*unit);
-    if (!solid || offset >= end) return;
+    if (offset >= end) return;
+    const bool house = keys[chunks[i].sector].domain == houseDomain;
     const auto* src = static_cast<const unsigned char*>(data);
-    const auto first = [offset](size_t field) { return (field+unit-offset%unit)%unit; };
-    for (uint64_t at = first(offsetof(Vertex,day)+3); at < end-offset; at += unit) {
-        if (src[at] == 10 || src[at] == 11) { solid = false; return; }
+    for (uint64_t at = 0; at < end-offset; at += unit) {
+        const auto family = src[at+offsetof(Vertex,day)+3];
+        s.soil |= family == 240;
+        if (family == 10 || family == 11) {
+            float layer;
+            std::memcpy(&layer,src+at+offsetof(Vertex,layer),sizeof(layer));
+            if (layer >= 0 && layer < float(s.cutouts.size())) s.cutouts.set(size_t(layer));
+            else s.irregular = true;
+        }
+        // Nas casas, o movimento é do lote inteiro (Batch::motion); fora delas não deveria haver.
+        if (!house && src[at+offsetof(Vertex,night)+3]) s.irregular = true;
     }
-    for (uint64_t at = first(offsetof(Vertex,night)+3); at < end-offset; at += unit) {
-        if (src[at]) { solid = false; return; }
-    }
+}
+
+SectorPass::Lot Sectors::lot(uint32_t chunk, uint32_t batch) const {
+    const auto& s = states[chunk];
+    const auto& b = batches[batch];
+    if (s.irregular || b.layer >= s.cutouts.size() || s.cutouts.test(b.layer)) return SectorPass::Cutout;
+    // room.vert zera o setor das casas, e com ele o que as separa da casa do pacote.
+    if (!b.motion) return keys[chunks[chunk].sector].domain == houseDomain ? SectorPass::Dwelling :
+                          s.soil ? SectorPass::Solid : SectorPass::Plain;
+    // A variante do móvel sombreia como a casa do pacote (OPAQUE_ATLAS), que a casca distante não faz.
+    return chunks[chunk].kind < VeryFar ? SectorPass::Moving : SectorPass::Cutout;
 }
 
 void Sectors::receive(vk::CommandBuffer cmd, uint32_t serial, bool all) {
@@ -840,8 +1069,7 @@ void Sectors::stream(vk::CommandBuffer cmd, glm::vec3 eye, float scale, float dt
     if (!active()) return;
     receive(cmd,serial,false);
     // Até um segundo de percurso, limitado à margem de retenção. Um corte não é velocidade.
-    glm::vec3 ahead{};
-    if (!cut && dt > 0) ahead = movement / std::max(dt,glm::length(movement)/32.f);
+    const glm::vec3 ahead = prediction(movement,dt,cut);
     rank(eye,scale,&lens,ahead);
     if (loading >= 0 && !states[loading].wanted) invalidate(uint32_t(loading));
     const size_t checks = std::min<size_t>(128,states.size());
@@ -856,6 +1084,114 @@ void Sectors::stream(vk::CommandBuffer cmd, glm::vec3 eye, float scale, float dt
     }
     request(serial);
     fade(dt,cut);
+    slenderize(cmd,serial);
+}
+
+void Sectors::openSlimmer(const GPU& gpu) {
+    device = &gpu;
+    slimmer.reset();
+    if (slimBlock) vmaDestroyVirtualBlock(slimBlock); // Os estados já devolveram as faixas.
+    slimBlock = {};
+    slimmer = std::make_unique<Buffer>(MemoryKind::Geometry);
+    slimmer->create(gpu,slimLimit,vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eIndexBuffer);
+    const VmaVirtualBlockCreateInfo info{.size = slimLimit/sizeof(uint32_t)};
+    check(vmaCreateVirtualBlock(&info,&slimBlock));
+    if (simplifier.joinable()) return;
+    simplifier = std::jthread([this,source = std::move(third)](std::stop_token stop) mutable {
+        std::vector<std::byte> own;
+        for (auto& job = slimming;;) {
+            job.phase.wait(job.Idle);
+            job.phase.wait(job.Done);
+            const int phase = job.phase;
+            if (phase == job.Closing) return;
+            if (phase != job.Working) continue;
+            job.result = {};
+            const auto& c = job.chunk;
+            const std::byte* data = job.memory.get();
+            try {
+                if (!data) {
+                    own.resize(c.bytes());
+                    source.clear();
+                    source.seekg(std::streamoff(c.offset));
+                    if (source.read(reinterpret_cast<char*>(own.data()),std::streamsize(own.size()))) data = own.data();
+                }
+                if (data) job.result = simplify({reinterpret_cast<const Vertex*>(data),c.vertices},
+                    {reinterpret_cast<const uint32_t*>(data+c.vertices*unit),c.indices},job.lots,wideLightWeight,1,stop);
+            } catch (const std::bad_alloc&) {} // Sem memória, o bloco segue inteiro.
+            own = {};
+            job.phase = job.Done;
+            job.phase.notify_all();
+        }
+    });
+}
+
+void Sectors::slenderize(vk::CommandBuffer cmd, uint32_t serial) {
+    if (!slimmer) return;
+    if (sent && serial-sent->serial >= framesInFlight) sent.reset();
+    auto& job = slimming;
+    if (job.phase == job.Working || sent) return;
+    if (job.phase == job.Done) {
+        const auto owner = std::ranges::find(states,job.ticket,&State::ticket);
+        const auto& indices = job.result.indices;
+        // O bloco pode ter saído ou sido trocado enquanto isso.
+        if (owner != states.end() && owner->place == Place::Resident && !indices.empty()) {
+            auto slim = std::make_shared<Slim>(slimBlock);
+            const VmaVirtualAllocationCreateInfo info{.size = indices.size()};
+            VkDeviceSize base;
+            if (vmaVirtualAllocate(slimBlock,&info,&slim->memory,&base) == VK_SUCCESS) {
+                const auto bytes = indices.size()*sizeof(uint32_t);
+                sent = std::make_unique<Sent>();
+                sent->serial = serial;
+                sent->staging.create(*device,bytes,vk::BufferUsageFlagBits::eTransferSrc,
+                    VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+                std::memcpy(sent->staging.mapped,indices.data(),bytes);
+                check(vmaFlushAllocation(sent->staging.allocator,sent->staging.memory,0,bytes));
+                // Os quadros em voo ainda podem ler a faixa de um bloco que saiu.
+                vk::MemoryBarrier2 wait{.srcStageMask = Stage::eAllCommands, .srcAccessMask = Access::eMemoryRead,
+                    .dstStageMask = Stage::eTransfer, .dstAccessMask = Access::eTransferWrite};
+                cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &wait});
+                cmd.copyBuffer(sent->staging.handle,slimmer->handle,vk::BufferCopy{0,base*sizeof(uint32_t),bytes});
+                vk::MemoryBarrier2 ready{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
+                    .dstStageMask = Stage::eIndexInput, .dstAccessMask = Access::eIndexRead};
+                cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &ready});
+                slim->base = uint32_t(base);
+                slim->lots = std::move(job.result.levels);
+                owner->slim = std::move(slim);
+            }
+        }
+        job.result = {};
+        job.memory.reset();
+        job.phase = job.Idle;
+        job.phase.notify_all();
+    }
+    // O mais próximo primeiro. Só casas: nos fios e postes da rua a tolerância é maior que a espessura, e os blocos e o
+    // terreno já vêm em níveis do preparo.
+    int best = -1;
+    for (uint32_t i = 0; i < chunks.size(); ++i) {
+        const auto& s = states[i];
+        if (s.ticket || s.place != Place::Resident || chunks[i].indices < 1024*3 ||
+            keys[chunks[i].sector].domain != houseDomain || (best >= 0 && s.urgency >= states[best].urgency)) continue;
+        best = int(i);
+    }
+    if (best < 0) return;
+    auto& s = states[best];
+    s.ticket = ++tickets ? tickets : ++tickets;
+    job.lots.clear();
+    bool any = false;
+    for (uint32_t b = s.batch, from = 0; b < s.batch+s.count; from = batches[b].end, ++b) {
+        const auto& lot = batches[b];
+        // O tecido balança pela posição de cada vértice; folhas recortadas perderiam o contorno.
+        const bool whole = lot.skipped() || lot.glass() || (lot.flags & Batch::Pane) || lot.motion == windSlot ||
+                           this->lot(uint32_t(best),b) == SectorPass::Cutout;
+        any |= !whole;
+        job.lots.push_back({{from,lot.end-from},whole});
+    }
+    if (!any) return;
+    job.ticket = s.ticket;
+    job.chunk = chunks[best];
+    job.memory = s.source;
+    job.phase = job.Working;
+    job.phase.notify_all();
 }
 
 std::shared_ptr<void> Sectors::settle(const GPU& gpu, glm::vec3 eye, float scale, uint32_t serial,
@@ -926,15 +1262,17 @@ std::shared_ptr<void> Sectors::settle(const GPU& gpu, glm::vec3 eye, float scale
         for (uint32_t i : fresh) {
             const auto& c = chunks[i];
             for (uint64_t at = 0; at < c.bytes();) {
-                if (filled == size) {
+                uint64_t bytes = c.bytes()-at;
+                if (bytes > size-filled) bytes = (size-filled)/unit*unit;
+                if (!bytes) {
                     flush();
                     cmd.end();
                     gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &cmd});
                     gpu.queue.waitIdle();
                     cmd.reset();
                     begin();
+                    continue;
                 }
-                const uint64_t bytes = std::min(size-filled,c.bytes()-at);
                 auto* to = static_cast<char*>(staging.mapped)+filled;
                 if (const auto* memory = states[i].source.get()) std::memcpy(to,memory+at,bytes);
                 else {
@@ -986,7 +1324,8 @@ void Sectors::gather(const Frustum& frustum, Visibility& camera, float ground) {
         const uint32_t code = instance(i);
         if (!code) continue;
         const auto box = chunks[i].box();
-        if (box.distance(camera.eye) >= view()) { ++camera.distantChunks; continue; }
+        const bool relief = states[i].family >= 0 && families[states[i].family].ground;
+        if (box.distance(camera.eye) >= (relief ? this->ground() : view())) { ++camera.distantChunks; continue; }
         // Uma folha aberta pode sair da caixa de repouso do bloco: aí vale o teste por lote.
         if (!states[i].moving && !frustum.sees(box)) { ++camera.rejectedChunks; continue; }
         for (uint32_t b = states[i].batch, end = b+states[i].count; b < end; ++b) {
@@ -1036,7 +1375,8 @@ void Sectors::gather(const Frustum& frustum, Visibility& camera, float ground) {
     horizon.cpu += Horizon::Clock::now()-start;
 }
 
-void Sectors::cull(Visibility& camera) {
+void Sectors::cull(Visibility& camera, float deviation) {
+    levels.resize(batches.size());
     std::erase_if(seen,[&](const Seen& s) {
         const auto& b = batches[s.batch];
         const Bounds box = place(s.batch);
@@ -1044,9 +1384,18 @@ void Sectors::cull(Visibility& camera) {
         const bool covered = camera.covers(box) || (!camera.horizon.cones.empty() &&
             !states[s.chunk].ridgeCount && camera.horizon.covers(box,camera.eye));
         if (covered) ++camera.hidden;
-        else camera.triangles += (b.end-(s.batch == states[s.chunk].batch ? 0 : batches[s.batch-1].end))/3;
         return covered;
     });
+    for (auto& s : seen) {
+        const auto& state = states[s.chunk];
+        const uint32_t from = s.batch == state.batch ? 0 : batches[s.batch-1].end;
+        uint32_t count = batches[s.batch].end-from;
+        if (state.slim) {
+            s.level = levels[s.batch] = venn::settle(levels[s.batch],deviation*place(s.batch).distance(camera.eye));
+            count = state.slim->lots[s.batch-state.batch][s.level].count;
+        } else levels[s.batch] = 0;
+        camera.triangles += count/3;
+    }
 }
 
 void Sectors::bind(vk::CommandBuffer cmd) const {
@@ -1054,11 +1403,34 @@ void Sectors::bind(vk::CommandBuffer cmd) const {
     cmd.bindIndexBuffer(buffer->handle,0,vk::IndexType::eUint32);
 }
 
-void Sectors::emit(vk::CommandBuffer cmd, uint32_t i, uint32_t first, uint32_t last, uint32_t instance) const {
+void Sectors::emit(vk::CommandBuffer cmd, uint32_t i, uint32_t first, uint32_t last, uint32_t instance, uint8_t level,
+                   bool& slim) const {
     const auto& s = states[i];
-    const uint32_t from = first == s.batch ? 0 : batches[first-1].end;
     constexpr uint32_t words = unit/sizeof(uint32_t);
-    cmd.drawIndexed(batches[last-1].end-from,1,uint32_t((s.base+chunks[i].vertices)*words)+from,int32_t(s.base),instance);
+    const auto draw = [&](IndexRange range) {
+        if (!range.count) return;
+        const bool own = range.first >= chunks[i].indices;
+        if (own != slim) {
+            slim = own;
+            cmd.bindIndexBuffer(own ? slimmer->handle : buffer->handle,0,vk::IndexType::eUint32);
+        }
+        const uint32_t at = own ? s.slim->base+range.first-chunks[i].indices : uint32_t((s.base+chunks[i].vertices)*words)+range.first;
+        cmd.drawIndexed(range.count,1,at,int32_t(s.base),instance);
+    };
+    if (!level || !s.slim) {
+        const uint32_t from = first == s.batch ? 0 : batches[first-1].end;
+        return draw({from,batches[last-1].end-from});
+    }
+    IndexRange run{};
+    for (uint32_t b = first; b < last; ++b) {
+        const auto& range = s.slim->lots[b-s.batch][level];
+        if (run.count && range.first == run.first+run.count) run.count += range.count;
+        else {
+            draw(run);
+            run = range;
+        }
+    }
+    draw(run);
 }
 
 void Sectors::near(glm::vec3 eye, float within, std::vector<Block>& out) const {
@@ -1092,16 +1464,16 @@ bool Sectors::panesVisible() const {
 
 template<class Pick>
 void Sectors::drawPicked(vk::CommandBuffer cmd, Pick&& pick) const {
-    bool bound = false;
+    bool bound = false, slim = false;
     for (size_t k = 0; k < seen.size();) {
-        const auto [chunk,first,code] = seen[k++];
+        const auto [chunk,first,code,level] = seen[k++];
         if (!pick(batches[first])) continue;
         uint32_t last = first+1;
         for (; k < seen.size() && seen[k].chunk == chunk && seen[k].batch == last &&
-               seen[k].code == code && pick(batches[last]); ++k) ++last;
+               seen[k].code == code && seen[k].level == level && pick(batches[last]); ++k) ++last;
         if (!bound) bind(cmd);
         bound = true;
-        emit(cmd,chunk,first,last,code);
+        emit(cmd,chunk,first,last,code,level,slim);
     }
 }
 
@@ -1123,16 +1495,18 @@ void Sectors::draw(vk::CommandBuffer cmd, bool depth, bool glass, const Frustum*
     };
     // Os panos de janela têm o passe próprio.
     const auto wanted = [&](uint32_t i) { return batches[i].glass() == glass && !(batches[i].flags & Batch::Pane); };
-    bool back = false;
+    bool back = false, slim = false;
     for (size_t k = 0; k < seen.size();) {
-        const auto [chunk,first,code] = seen[k++];
+        const auto [chunk,first,code,level] = seen[k++];
         if (!wanted(first)) continue;
         const bool cull = culls(first);
+        const auto kind = code == opaque ? lot(chunk,first) : SectorPass::Transition;
         uint32_t last = first+1;
         for (; k < seen.size() && seen[k].chunk == chunk && seen[k].batch == last &&
-               seen[k].code == code && wanted(last) && culls(last) == cull; ++k) ++last;
+               seen[k].code == code && seen[k].level == level && wanted(last) && culls(last) == cull &&
+               (code != opaque || lot(chunk,last) == kind); ++k) ++last;
         if (depth && code != opaque) continue;
-        pass.select(cmd,code == opaque && states[chunk].solid);
+        pass.select(cmd,kind);
         if (back != cull) {
             back = cull;
             cmd.setCullMode(back ? vk::CullModeFlagBits::eBack : vk::CullModeFlagBits::eNone);
@@ -1141,42 +1515,52 @@ void Sectors::draw(vk::CommandBuffer cmd, bool depth, bool glass, const Frustum*
         // sombreia como a do pacote, e não como fachada do bairro (room.vert).
         const uint32_t material = depth ? 0u : chunks[chunk].kind >= VeryFar ? (1u << 31u) :
                                   keys[chunks[chunk].sector].domain == houseDomain ? (1u << 30u) : 0u;
-        emit(cmd,chunk,first,last,code | material);
+        emit(cmd,chunk,first,last,code | material,level,slim);
     }
-    pass.select(cmd,false);
+    pass.select(cmd,SectorPass::Transition);
     if (back) cmd.setCullMode(vk::CullModeFlagBits::eNone);
 }
 
 bool Sectors::cast(vk::CommandBuffer cmd, const Frustum& frustum, bool simple, float smallest,
-                   const Visibility* from, bool walls, SectorPass pass) const {
-    bool bound = false, wind = false;
+                   const Visibility* from, bool walls, SectorPass pass, Layer layer, float slender,
+                   float deviation) const {
+    bool bound = false, wind = false, slim = false;
     for (uint32_t i = 0; i < chunks.size(); ++i) {
         const auto& c = chunks[i];
         const auto& s = states[i];
-        if (s.place != Place::Resident || (!s.moving && !frustum.sees(c.box()))) continue;
+        if (s.place != Place::Resident || (layer == Layer::Live && !s.wind) || layer == Layer::Moving ||
+            (!s.moving && !frustum.sees(c.box()))) continue;
         if (s.family >= 0) {
             if (coverage(families[s.family],simple) != int(i)) continue;
         } else if ((c.kind == Near && simple) || (c.kind == Far && !simple && resident(s.pair))) continue;
         if (!bound) bind(cmd);
         bound = true;
         uint32_t first = 0, last = 0;
+        uint8_t level = 0;
+        auto kind = SectorPass::Transition;
         for (uint32_t b = s.batch, end = b+s.count; b < end; ++b) {
             const auto& lot = batches[b];
+            if (!layered(layer,lot.motion == windSlot,false)) continue;
             const Bounds place = this->place(b);
+            const float widest = std::max({place.half.x,place.half.y,place.half.z});
             if (lot.glass() || (lot.flags & (Batch::Pane | Batch::Removed)) || (walls && !(lot.flags & Batch::Occludes)) ||
-                std::max({place.half.x,place.half.y,place.half.z}) < smallest || !frustum.sees(place) ||
+                widest < smallest || !frustum.sees(place) || (slender > 0 && widest < slender*place.distance(from->eye)) ||
                 (from && from->covers(place))) continue;
-            if (last == 0) pass.select(cmd,s.solid);
             wind |= lot.motion == windSlot;
-            if (b != last) {
-                if (last > first) emit(cmd,i,first,last,opaque);
+            const auto next = this->lot(i,b);
+            const uint8_t simpler = s.slim ? coarsest(from ? deviation*place.distance(from->eye) : deviation) : uint8_t(0);
+            if (b != last || next != kind || simpler != level) {
+                if (last > first) emit(cmd,i,first,last,opaque,level,slim);
                 first = b;
+                kind = next;
+                level = simpler;
+                pass.select(cmd,kind);
             }
             last = b+1;
         }
-        if (last > first) emit(cmd,i,first,last,opaque);
+        if (last > first) emit(cmd,i,first,last,opaque,level,slim);
     }
-    pass.select(cmd,false);
+    pass.select(cmd,SectorPass::Transition);
     return wind;
 }
 }

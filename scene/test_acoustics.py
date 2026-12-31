@@ -71,7 +71,8 @@ def clips():
         return level * (.8 * np.sin(2 * np.pi * tone * time) + .2 * noise[:4800]) * (1 - time / .1)
     return dict(estalo=noise[:240] * .9, chiado=noise * .5, step_tile=knock(2800, .2), step_wood=knock(700, .5),
                 step_ground=knock(200, 1), field_impact_metal=knock(1500, .8), creature_crawl=noise[:9600] * .7,
-                floorboard_creak_slow=noise[:24000] * .4)
+                floorboard_creak_slow=noise[:24000] * .4, rain_loop=noise * .35,
+                thunder_distant=noise[:12000] * .50)
 
 
 def house():
@@ -322,6 +323,77 @@ class AcousticsTests(unittest.TestCase):
         self.assertLess(rms(boxed[2400:]), .1*rms(free[2400:]))
         far = self.snap(BATH, do('fechado', sim=True), source=[.3, 1.6, .2])[0]
         self.assertGreater(rms(far[4800:]), 3*rms(boxed[4800:]))
+
+    def test_climate_thunder_counts_only_unpaused_pcm(self):
+        thunder = do('trovao', atraso=.125, nivel=.6)
+
+        def onset(sound):
+            audible = np.flatnonzero(np.any(sound != 0, axis=1))
+            self.assertGreater(audible.size, 0, 'trovão não chegou ao PCM')
+            first = audible[0]
+            self.assertGreater(rms(sound[first:first + 4800]), 0.)
+            return first
+
+        steady, _ = self.play(*at(OUT), thunder, go(.6))
+        first = onset(steady)
+        self.assertAlmostEqual(first, 6000, delta=16)
+
+        paused, _ = self.play(*at(OUT), thunder, go(.05), do('pausa', sim=True), go(.25),
+                              do('pausa', sim=False), go(.55))
+        self.assertAlmostEqual(onset(paused) - first, 12000, delta=16)
+
+        cancelled, _ = self.play(*at(OUT), thunder, go(.05), do('recomecar'), go(.55))
+        self.assertFalse(np.any(cancelled), 'reset deixou passar o trovão pendente')
+
+    def test_climate_rain_follows_openings_and_the_ambient_bus(self):
+        street, room = [5.5, 1.6, 6.8], [5.5, 1.6, 5.5]
+        rain = do('chuva', nivel=.8)
+
+        def rain_at(point, *before):
+            sound, _ = self.play(*before, rain, *at(point), go(.5))
+            return rms(sound)
+
+        outside = rain_at(street)
+        closed = rain_at(room)
+        opened = rain_at(room, do('romper', vidros=[0]))
+        self.assertGreater(closed, 0., 'o abrigo calou a chuva')
+        self.assertLess(closed, outside, 'o vidro não atenuou a chuva da rua')
+        self.assertGreater(opened, closed, 'o vão aberto não deixou entrar mais chuva')
+
+        dry, _ = self.play(*at(street), go(.5))
+        self.assertEqual(rms(dry), 0.)
+        muted, _ = self.play(do('volume_ambiente', nivel=0.), rain, *at(street),
+                             do('trovao', atraso=.125, nivel=.6), go(.5))
+        self.assertFalse(np.any(muted), 'chuva ou trovão passou pelo barramento zerado')
+
+    def test_vehicle_cabin_opening_rain_and_radio(self):
+        def sample(opening, inside, rain, radio):
+            return self.play(*at(OUT), do('chuva', nivel=rain),
+                             do('cabine', abertura=opening, dentro=inside, radio=radio,
+                                fonte=[OUT[0]+2, OUT[1], OUT[2]]),
+                             go(2, gravar=False), go(1))[0]
+
+        rain = [sample(opening, True, .8, 0) for opening in (0, .5, 1)]
+        exterior = sample(0, False, .8, 0)
+        for pcm in (*rain, exterior):
+            self.assertEqual(pcm.shape, (RATE, 2))
+            self.assertGreater(rms(pcm), 0.)
+        levels = [rms(pcm) for pcm in rain]
+        self.assertLess(levels[0], levels[1])
+        self.assertLess(levels[1], levels[2])
+        self.assertAlmostEqual(levels[2], rms(exterior), delta=.01*rms(exterior))
+
+        shares = [np.power(10., color(pcm)[-2:]/10.).sum() for pcm in rain]
+        self.assertLess(shares[0], shares[1])
+        self.assertLess(shares[1], shares[2])
+        self.assertGreater(10*np.log10(shares[2]/shares[0]), 3)
+
+        radio = [sample(opening, False, 0, .35) for opening in (0, .5, 1)]
+        radio_levels = [rms(pcm) for pcm in radio]
+        self.assertGreater(radio_levels[0], 0.)
+        self.assertLess(radio_levels[0], radio_levels[1])
+        self.assertLess(radio_levels[1], radio_levels[2])
+        self.assertGreater(np.corrcoef(radio[0].ravel(), radio[2].ravel())[0, 1], .9)
 
     def test_pause_reset_and_focus_leave_no_stuck_tail(self):
         for change in (do('pausa', sim=True), do('recomecar'), do('mudo', sim=True)):

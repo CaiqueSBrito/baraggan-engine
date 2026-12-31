@@ -25,19 +25,19 @@ def finish_window(process, timeout=5):
         return process.wait(timeout=2)
 
 
-def launch_channel(command, option):
-    """Devolve a ponta do pai e lança a janela com acesso só à ponta filha."""
+def launch_channel(command, option, *, env=None):
+    """Lança a janela; env é o ambiente inteiro do processo, ou None para herdar."""
     parent, child = socket.socketpair()
     process = None
     try:
         with child:
             if WINDOWS:
-                process = subprocess.Popen([*command, option, 'bootstrap'], stdin=subprocess.PIPE, bufsize=0)
+                process = subprocess.Popen([*command, option, 'bootstrap'], stdin=subprocess.PIPE, bufsize=0, env=env)
                 with process.stdin as bootstrap:
                     _write_all(bootstrap, child.share(process.pid))
             else:
                 fd = child.fileno()
-                process = subprocess.Popen([*command, option, str(fd)], pass_fds=(fd,))
+                process = subprocess.Popen([*command, option, str(fd)], pass_fds=(fd,), env=env)
         return parent, process
     except BaseException:
         parent.close()

@@ -39,6 +39,51 @@ def _run_cli(*args, env=None):
 
 
 class ProjectTests(unittest.TestCase):
+    def test_optional_weather_manifest_stays_inside_project(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root / 'cenas').mkdir()
+            (root / 'cenas' / 'casa.json').write_text('{}', encoding='utf-8')
+            manifest = root / 'projeto.json'
+            data = {'nome': 'Teste', 'planta': 'casa.json'}
+
+            def save():
+                manifest.write_text(json.dumps(data), encoding='utf-8')
+
+            save()
+            self.assertIsNone(project.read_manifest(root, require_files=True)['CLIMATE'])
+            with mock.patch.dict(os.environ, {'UMBRA_PROJECT': str(root)}):
+                self.assertIsNone(project.climate_path())
+                self.assertIsNone(project.show()['arquivos']['clima'])
+
+            climate = root / 'clima' / 'sub' / 'mapa.json'
+            climate.parent.mkdir(parents=True)
+            climate.write_text('{}', encoding='utf-8')
+            data['clima'] = 'sub/mapa.json'
+            save()
+            self.assertEqual(project.read_manifest(root, require_files=True)['CLIMATE'], climate)
+            with mock.patch.dict(os.environ, {'UMBRA_PROJECT': str(root)}), \
+                    mock.patch.object(project, '_STATE', None):
+                self.assertEqual(project.climate_path(), climate)
+                self.assertEqual(project.show()['arquivos']['clima'], str(climate))
+
+            (root / 'clima' / 'fora.json').symlink_to(root / 'cenas' / 'casa.json')
+            (climate.parent / 'mapa.txt').write_text('{}', encoding='utf-8')
+            for value in ('../cenas/casa.json', str(climate), 'sub/inexistente.json',
+                          'sub/mapa.txt', 'fora.json'):
+                with self.subTest(clima=value):
+                    data['clima'] = value
+                    save()
+                    with self.assertRaisesRegex(project.Invalid, 'clima'):
+                        project.read_manifest(root, require_files=True)
+
+        official = project.read_manifest(REPO / 'projeto', require_files=True)['CLIMATE']
+        self.assertIsNotNone(official)
+        catalog = json.loads(official.read_text(encoding='utf-8'))
+        self.assertEqual(len(catalog['panoramas']), 11)
+        for rule in catalog['selecao']:
+            self.assertIn(rule['para'], catalog['panoramas'])
+
     def test_default_root_paths_and_no_numpy(self):
         expected_root = (REPO / 'projeto').resolve()
         self.assertEqual(project.ROOT.resolve(), expected_root)

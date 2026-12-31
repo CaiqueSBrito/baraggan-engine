@@ -291,6 +291,20 @@ class Targets(Bench):
         self.near(out[12], [-2, -.5, *original[2:]])
         self.assertEqual(out[13], [[BOX, [-2, 0, -.5], 0, 1], [BOX, [-2, 0, -.5], 0, 0], [BOX, [-2, 0, -.5], 0, 1]])
 
+    def test_a_pulsing_piece_swells_returns_and_stops(self):
+        out = self.play(('pulsar', [DOOR, .1, 1]), ('pulsar', [BOX, .1, 1]), ('corpo', BOX), ('quadros', 60), ('desenhos', 0),
+                        ('corpo', BOX), ('mostrar', [BOX, False]), ('desenhos', 0), ('quadros', 5), ('desenhos', 0),
+                        ('mostrar', [BOX, True]), ('pulsar', [BOX, 0, 1]), ('desenhos', 0), ('quadros', 5), ('desenhos', 0))
+        self.assertEqual(out[0], 'só uma peça da Biblioteca pode pulsar.')
+        scales = [scale for _, _, _, scale in out[3]]
+        self.assertEqual(len(scales), 60)
+        self.assertAlmostEqual(max(scales), 1.1, places=2)
+        self.assertAlmostEqual(scales[-1], 1, places=2)
+        self.assertEqual(out[2], out[4])  # O colisor não pulsa.
+        self.assertEqual(out[7], [])      # Escondida, não se desenha.
+        self.assertEqual(out[10][-1][3], 1)
+        self.assertEqual(out[11], [])
+
     def test_use_follows_the_piece(self):
         lamp = copy.deepcopy(LIGHT_SWITCH)
         lamp['nodes'][0]['type'] = 'objeto.acionado'

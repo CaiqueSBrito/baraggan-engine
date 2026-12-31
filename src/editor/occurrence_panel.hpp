@@ -100,6 +100,8 @@ public:
     bool changed(); // Verdadeiro uma vez depois de `problems` ou `tasks` mudarem.
     bool exporting() const { return running("export"); }
     bool campaigning() const { return running("campaign"); }
+    // Um jogo aberto em outra janela. Enquanto ainda se prepara, o editor precisa responder para ele abrir.
+    bool playing() const { return campaigning() || (running("play") && playTask()->at("state") == "playing"); }
     // Histórico, guardado pelo editor junto com os passos da cena.
     bool renewed(); // Verdadeiro uma vez depois de o rascunho passar a ser de outra ocorrência.
     bool settle(Json& before, bool force); // Fecha a mudança em curso; `before` recebe o rascunho anterior a ela.

@@ -5,6 +5,7 @@
 #include "../../animation/avatar.hpp"
 #include "../../gameplay/clinic.hpp"
 #include "../../gameplay/exploration.hpp"
+#include "../../intelligence/intelligence.hpp"
 #include "../../actors/fallen.hpp"
 #include "../../world/navigation.hpp"
 #include "../nodes/itens.hpp"
@@ -93,12 +94,14 @@ Hurt hurtOf(Harm harm, bool second) {
 
 class SceneCrowd final : public People, public Domain {
 public:
-    explicit SceneCrowd(const SceneStage& stage)
-        : systems_(stage.systems), player_(stage.player), audio_(stage.audio), view_(stage.view),
-          care_(Clinic::careOf(stage.player.house().treatments ? *stage.player.house().treatments : Json::object())), clinic_(care_) {
+    SceneCrowd(Systems& systems, Exploration& player, Audio& audio, View& view)
+        : systems_(systems), player_(player), audio_(audio), view_(view),
+          care_(Clinic::careOf(player.house().treatments ? *player.house().treatments : Json::object())), clinic_(care_) {
         listen();
         const auto& things = player_.house().things;
         for (std::size_t i = 0; i < things.size(); ++i) if (things[i].kind == Target::Kind::Npc) npcs_.push_back(int(i));
+        if (seeing_ || (player_.blueprintMachine() && player_.blueprintMachine()->hasIntelligence()))
+            sightPositions_.reserve(npcs_.size());
         for (Actor& one : cast_.actors) one.visible = false;
     }
 
@@ -246,20 +249,7 @@ public:
     bool pinned() const override { return pinned_; }
 
     void hear(const Target& source, vec3 at, float loudness) override {
-        const std::uint32_t groups = heeded(source, true);
-        if (!groups) return;
-        const float range = 4 + 16 * loudness;
-        for (const int i : npcs_) {
-            const Thing& npc = player_.house().things[std::size_t(i)];
-            const Target listener = target(npc);
-            if (same(listener, source) || !aware(npc)) continue;
-            const vec3 ear = player_.spot(npc).feet + up * 1.5f, way = at + up - ear;
-            const float away = glm::length(way);
-            if (away >= range) continue;
-            const bool open = away < .1f || player_.sweep(ear, way / away, away).distance >= away - .05f;
-            const float level = loudness * (1 - away / range) * (open ? 1.f : .45f);
-            if (level >= faintest) perceive(listener, source, true, groups, level);
-        }
+        hearStimulus(source, at, loudness, false);
     }
 
     // People: a partida.
@@ -370,7 +360,9 @@ public:
         }
     }
     void advance(float dt) override {
-        if (!player_.blueprintMachine()) return; // Sem blueprint, ninguém fere, prende nem escuta.
+        const auto* machine = player_.blueprintMachine();
+        if (!machine) return; // Sem blueprint, ninguém fere, prende nem escuta.
+        const bool hasIntelligence = machine->hasIntelligence();
         for (Person& one : people_) if (one.rest == Rest::Fallen && one.down >= 0) one.down += dt;
         hold();
         if (aid_.who) tend(dt);
@@ -379,8 +371,8 @@ public:
         std::erase_if(memories_, [](const Memory& one) { return one.left <= 0; });
         look(dt);
         step(dt);
-        if (hearing_ && systems_.sounds)
-            for (const auto& noise : systems_.sounds->noises()) hear(noise.from, noise.at - up, noise.strength);
+        if ((hearing_ || hasIntelligence) && systems_.sounds)
+            for (const auto& noise : systems_.sounds->noises()) hearStimulus(noise.from, noise.at - up, noise.strength, noise.help);
         giveWay(dt);
     }
 
@@ -843,15 +835,60 @@ private:
                                .filter = heard ? hearingId : sightId, .about = about});
     }
 
+    void record(std::string_view id, const Target& listener, vec3 at, float confidence,
+                intelligence::Stimulus stimulus, intelligence::Sense sense, std::string_view possibleSource, bool notify) {
+        if (!player_.observeNpc(id, intelligence::Observation{stimulus, sense, view_.time, confidence,
+                                                               view_.origin.toGlobal(LocalPoint{at}), std::string(possibleSource)})) return;
+        const auto* machine = player_.blueprintMachine();
+        static const EventId iaPerceived = eventNamed("ia.percebeu");
+        if (!notify || !machine->hasListeners(iaPerceived)) return;
+        const auto* observed = machine->lastObservation(id);
+        if (!observed) return;
+        const std::string_view tipo = observed->stimulus == intelligence::Stimulus::Help ? "pedido_ajuda" : "ruido";
+        systems_.signals.push({.event = iaPerceived,
+            .out = {Value{.target = listener}, Value{.target = Target{.kind = Target::Kind::Point, .point = at}},
+                    Value{.text = hearingId}, Value{.text = tipo}, Value{.number = double(observed->confidence)}},
+            .filter = tipo});
+    }
+
+    void hearStimulus(const Target& source, vec3 at, float loudness, bool isHelp) {
+        const auto* machine = player_.blueprintMachine();
+        if (!machine) return;
+        const std::uint32_t groups = isHelp ? 0 : heeded(source, true);
+        const bool cognition = machine->hasIntelligence();
+        if (!groups && !cognition) return;
+        const std::string possibleSource = cognition && isHelp ? systems_.targets->saved(source) : std::string{};
+        const float range = 4 + 16 * loudness;
+        for (const int i : npcs_) {
+            const Thing& npc = player_.house().things[std::size_t(i)];
+            const Target listener = target(npc);
+            const bool profile = cognition && machine->hasIntelligence(npc.id);
+            if (same(listener, source) || !aware(npc) || (!groups && !profile)) continue;
+            const vec3 ear = player_.spot(npc).feet + up * 1.5f, way = at + up - ear;
+            const float away = glm::length(way);
+            if (away >= range) continue;
+            const bool open = away < .1f || player_.sweep(ear, way / away, away).distance >= away - .05f;
+            const float level = loudness * (1 - away / range) * (open ? 1.f : .45f);
+            if (level < faintest) continue;
+            if (groups) perceive(listener, source, true, groups, level);
+            if (profile) record(npc.id, listener, at, level,
+                                isHelp ? intelligence::Stimulus::Help : intelligence::Stimulus::Noise,
+                                intelligence::Sense::Hearing, possibleSource, !groups);
+        }
+    }
+
     void look(float dt) {
-        if (!seeing_ || npcs_.empty()) return;
+        const bool cognition = player_.blueprintMachine()->hasIntelligence();
+        if ((!seeing_ && !cognition) || npcs_.empty()) return;
         turn_ += float(npcs_.size()) * dt / sweepTime;
+        sightPositions_.clear();
         for (int visits = std::min(int(turn_), int(npcs_.size())); visits > 0; --visits) {
             next_ = (next_ + 1) % npcs_.size();
             if (!next_) ++sweep_;
             const Thing& npc = player_.house().things[std::size_t(npcs_[next_])];
             if (!aware(npc)) continue;
             const Target who = target(npc);
+            const bool profile = cognition && player_.blueprintMachine()->hasIntelligence(npc.id);
             const auto from = systems_.targets->at(who);
             if (!from) continue;
             // Sem interromper rotinas, relógio ou memória: distribui as varreduras mais caras
@@ -860,23 +897,36 @@ private:
             const float d2 = glm::dot(delta, delta);
             const auto phase = sweep_ + next_;
             if (d2 > 320*320 || (d2 > 140*140 && phase % 16) || (d2 > 48*48 && phase % 4)) continue;
-            const auto meet = [&](const Target& other) {
-                const auto at = systems_.targets->at(other);
-                if (!at || same(who, other)) return;
-                const float away = glm::distance(*from, *at);
+            // Os sinais só são entregues depois da varredura. Compartilhe as posições
+            // deste passo sem mudar a ordem jogador → NPCs da planta → criaturas.
+            const auto meet = [&](const Target& other, const vec3& at) {
+                if (same(who, other)) return;
+                const float away = glm::distance(*from, at);
                 if (away >= sightReach) return;
                 const std::uint32_t groups = heeded(other, false);
-                if (groups && systems_.targets->sees(who, other, sightReach, sightAngle))
-                    perceive(who, other, false, groups, 1 - away / sightReach);
+                if ((!groups && !profile) || !systems_.targets->sees(who, other, sightReach, sightAngle)) return;
+                const float confidence = 1 - away / sightReach;
+                if (groups) perceive(who, other, false, groups, confidence);
+                if (profile) record(npc.id, who, at, confidence, intelligence::Stimulus::Presence,
+                                    intelligence::Sense::Sight, {}, false);
             };
-            for (const std::string_view group : {"jogador", "npc", "criatura"}) systems_.targets->each(group, meet);
+            const auto visit = [&](const Target& other) {
+                if (const auto at = systems_.targets->at(other)) meet(other, *at);
+            };
+            visit(systems_.targets->player());
+            if (sightPositions_.empty())
+                for (const int i : npcs_)
+                    sightPositions_.push_back(systems_.targets->at(target(player_.house().things[std::size_t(i)])));
+            for (std::size_t i = 0; i < npcs_.size(); ++i)
+                if (sightPositions_[i]) meet(target(player_.house().things[std::size_t(npcs_[i])]), *sightPositions_[i]);
+            systems_.targets->each("criatura", visit);
         }
         turn_ -= std::floor(turn_);
     }
 
     // Os passos do jogador: agachado ninguém ouve, correndo ouve-se de longe.
     void step(float dt) {
-        if (!hearing_) return;
+        if (!hearing_ && !player_.blueprintMachine()->hasIntelligence()) return;
         stride_ += dt;
         const float speed = glm::length(player_.balance().velocity);
         if (speed < 1.1f || stride_ < strideTime) return;
@@ -916,6 +966,7 @@ private:
     View& view_;
     std::vector<Person> people_;
     std::vector<int> npcs_; // Linhas em Room::things.
+    std::vector<std::optional<vec3>> sightPositions_;
 
     Troupe* troupe_ = nullptr;
     Aid aid_;
@@ -944,11 +995,15 @@ private:
 };
 } // namespace
 
-std::unique_ptr<Domain> openPeople(const SceneStage& stage) {
-    auto crowd = std::make_unique<SceneCrowd>(stage);
-    stage.systems.people = crowd.get();
-    stage.systems.health = &crowd->clinic();
+std::unique_ptr<Domain> openPeople(Systems& systems, Exploration& player, Audio& audio, View& view) {
+    auto crowd = std::make_unique<SceneCrowd>(systems, player, audio, view);
+    systems.people = crowd.get();
+    systems.health = &crowd->clinic();
     return crowd;
+}
+
+std::unique_ptr<Domain> openPeople(const SceneStage& stage) {
+    return openPeople(stage.systems, stage.player, stage.audio, stage.view);
 }
 
 } // namespace venn

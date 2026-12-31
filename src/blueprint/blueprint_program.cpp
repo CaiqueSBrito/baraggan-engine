@@ -226,6 +226,10 @@ void applyRule(NodeSpec& spec, const PinRule& rule) {
     const auto pin = std::ranges::find(spec.inputs, rule.pin, &PinSpec::name);
     if (pin == spec.inputs.end()) fail(where + ": pino inexistente");
     if (rule.rule == "ações") return; // Os IDs são do jogo; quem confere é a autoria.
+    if (rule.rule == "texto não vazio" && pin->type == PinType::Text) {
+        pin->nonempty = true;
+        return;
+    }
     if (!options.empty()) {
         pin->options = std::move(options);
         return;
@@ -279,6 +283,8 @@ std::span<const NodeSpec> catalog() {
 }
 
 std::string pinProblem(const PinSpec& pin, const Value& value) {
+    if (pin.nonempty && value.text.find_first_not_of(" \t\r\n") == std::string_view::npos)
+        return std::string(pin.name) + " vazio";
     if (pin.limited && !(value.number >= pin.low && value.number <= pin.high)) {
         char range[64];
         std::snprintf(range, sizeof(range), " fora de %g a %g", pin.low, pin.high);
@@ -347,6 +353,14 @@ Op opFor(const NodeSpec& spec) {
     if (name == "npc.expressao") return Op::NpcMood;
     if (name == "npc.gesto") return Op::NpcGesture;
     if (name == "npc.movimento") return Op::NpcMovement;
+    if (name == "animacao.tocar") return Op::AnimationPlay;
+    if (name == "animacao.parar") return Op::AnimationStop;
+    if (name == "animacao.aguardar") return Op::AnimationWait;
+    if (name == "animacao.parametro") return Op::AnimationParameter;
+    if (name == "animacao.gatilho") return Op::AnimationTrigger;
+    if (name == "animacao.estado") return Op::AnimationState;
+    if (name == "animacao.peso") return Op::AnimationWeight;
+    if (name == "animacao.controlador") return Op::AnimationController;
     if (name == "npc.falar") return Op::NpcSpeak;
     if (name == "npc.distancia") return Op::NpcDistance;
     if (name == "npc.andando") return Op::NpcWalking;
@@ -824,6 +838,8 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
             info.event = static_cast<EventId>(spec - catalog().data());
             for (std::size_t p = 0; p < spec->inputs.size(); ++p) {
                 const auto& pin = spec->inputs[p];
+                if (pin.type == PinType::Npc && spec->name.starts_with("animacao."))
+                    info.animatedNpc = static_cast<int>(valueSlot(*spec, p));
                 if (pin.type != PinType::Text) continue;
                 if (pin.name == "grupo") info.group = static_cast<int>(valueSlot(*spec, p));
                 else if (info.filter < 0) info.filter = static_cast<int>(valueSlot(*spec, p));
@@ -920,6 +936,13 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
 
     for (std::uint32_t i = 0; i < prog.nodes.size(); ++i) {
         const NodeSpec& spec = *builds[i].spec;
+        if (prog.nodes[i].op == Op::AnimationParameter) {
+            const auto filled = [&](std::string_view name) {
+                return inputAt(prog, prog.nodes[i], valueSlot(spec, findPin(spec.inputs, name))).kind != Input::Kind::None;
+            };
+            if (filled("numero") == filled("sim"))
+                fail(where + ", nó " + prog.ids[i] + ": preencha só numero ou só sim");
+        }
         for (std::size_t p = 0; p < spec.inputs.size(); ++p) {
             const auto& pin = spec.inputs[p];
             if (!pin.required) continue;
@@ -967,6 +990,76 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
 
     computeStackCapacity(prog, where);
     computeReachable(prog);
+
+    // Só grafos com o fio antigo precisam de índices para conferir a migração.
+    const auto& edges = graph["edges"];
+    const auto endpoint = [](const nlohmann::json& value) -> std::string_view {
+        return value.get_ref<const std::string&>();
+    };
+    const auto split = [](std::string_view text) {
+        const auto dot = text.rfind('.');
+        return std::pair{text.substr(0, dot), text.substr(dot + 1)};
+    };
+    const auto isLegacy = [&](const nlohmann::json& edge) {
+        const auto [id, pin] = split(endpoint(edge[0]));
+        return pin == "alvo" && prog.nodes[nodeIndex.at(std::string(id))].spec->name == "criatura.percebeu";
+    };
+    if (std::any_of(edges.begin(), edges.end(), isLegacy)) {
+        using Edge = const nlohmann::json*;
+        std::unordered_map<std::string_view, std::vector<Edge>> incoming, outgoing;
+        for (const auto& edge : edges) {
+            incoming[endpoint(edge[1])].push_back(&edge);
+            outgoing[split(endpoint(edge[0])).first].push_back(&edge);
+        }
+        const auto singleInput = [&](const std::string& pin) -> Edge {
+            const auto found = incoming.find(pin);
+            return found != incoming.end() && found->second.size() == 1 ? found->second.front() : nullptr;
+        };
+        for (const auto& edge : edges) {
+            if (!isLegacy(edge)) continue;
+            const auto eventId = split(endpoint(edge[0])).first;
+            const auto [compareId, comparePin] = split(endpoint(edge[1]));
+            const auto eventIndex = nodeIndex.at(std::string(eventId));
+            const auto compareIndex = nodeIndex.at(std::string(compareId));
+            const Node& compare = prog.nodes[compareIndex];
+            const auto& values = graph["nodes"][compareIndex]["values"];
+            bool valid = compare.spec->name == "alvo.igual" && (comparePin == "a" || comparePin == "b") &&
+                         !values.contains("a") && !values.contains("b");
+            if (valid) {
+                const std::string other = std::string(compareId) + (comparePin == "a" ? ".b" : ".a");
+                const Edge playerEdge = singleInput(other);
+                valid = playerEdge != nullptr;
+                if (valid) {
+                    const auto [playerId, playerPin] = split(endpoint((*playerEdge)[0]));
+                    valid = playerPin == "jogador" &&
+                            prog.nodes[nodeIndex.at(std::string(playerId))].spec->name == "jogador.quem";
+                }
+            }
+            const auto output = outgoing.find(compareId);
+            valid = valid && output != outgoing.end() && output->second.size() == 1;
+            std::uint32_t conditionIndex = 0;
+            if (valid) {
+                const Edge result = output->second.front();
+                const auto resultPin = split(endpoint((*result)[0])).second;
+                const auto [conditionId, conditionPin] = split(endpoint((*result)[1]));
+                conditionIndex = nodeIndex.at(std::string(conditionId));
+                const Node& condition = prog.nodes[conditionIndex];
+                const Edge execution = singleInput(std::string(conditionId) + ".entrada");
+                valid = resultPin == "resultado" && conditionPin == "teste" &&
+                        condition.spec->name == "fluxo.condicao" &&
+                        !graph["nodes"][conditionIndex]["values"].contains("teste") &&
+                        execution && endpoint((*execution)[0]) == std::string(eventId) + ".saida";
+            }
+            if (!valid)
+                fail(where + ": " + std::string(endpoint(edge[0])) + " → " + std::string(endpoint(edge[1])) +
+                     ": o alvo percebido não é uma entidade viva; ligue ponto para posição ou viu_jogador para identidade visual");
+            Node& condition = prog.nodes[conditionIndex];
+            Input& test = inputAt(prog, condition, valueSlot(*condition.spec, findPin(condition.spec->inputs, "teste")));
+            const NodeSpec& eventSpec = *prog.nodes[eventIndex].spec;
+            test.source = eventIndex;
+            test.pin = static_cast<std::uint8_t>(pinOrder(eventSpec, findPin(eventSpec.outputs, "viu_jogador")));
+        }
+    }
     return prog;
 }
 

@@ -891,10 +891,10 @@ Json OccurrencePanel::local() {
     const bool neighborhood = local.contains("bairro");
     const auto source = words(local,neighborhood ? "bairro" : "planta");
     const auto files = places();
-    // Sem casa não há quadro de luz nem picape; o quadro de um arquivo não vale em outro.
+    // Sem casa não há quadro de luz; fora do mundo único, também não há picape.
     auto leave = [&] {
         draft["disjuntor"] = nullptr;
-        draft.at("abertura")["cabine"] = false;
+        if (!whole) draft.at("abertura")["cabine"] = false;
     };
     bool moved = false;
     if (!whole) {
@@ -1091,7 +1091,13 @@ void OccurrencePanel::contract() {
     line(row,"cliente","Cliente");
     line(row,"endereco","Endereço");
     paragraph(row,"pedido","Pedido");
-    amount(row,"valor","Valor (R$)",1,1'000'000);
+    amount(row,"valor","Valor",1,1'000'000);
+    std::string currency = row.value("moeda",std::string{});
+    ui::label("Moeda");
+    if (inputText("##moeda","Sem moeda",currency)) {
+        if (currency.empty()) row.erase("moeda");
+        else row["moeda"] = currency;
+    }
     amount(row,"desconto_dano","Desconto (%)",0,100);
     hint("Desconto no pagamento por dano à casa.");
     amount(draft.at("kit"),"socorro","Socorros",0,99);
@@ -1110,10 +1116,10 @@ void OccurrencePanel::contract() {
 void OccurrencePanel::opening(Camera& camera) {
     auto& row = draft.at("abertura");
     paragraph(row,"aviso","Aviso");
-    if (housed()) {
+    if (whole || housed()) {
         bool cab = row.at("cabine").get<bool>();
-        if (ui::checkbox("Começa dentro da picape",&cab)) row["cabine"] = cab;
-        hint("Precisa de um elenco com picape e do degrau por onde o jogador desce.");
+        if (ui::checkbox("Chegar embarcado",&cab)) row["cabine"] = cab;
+        hint("Escolha elenco com cabine e configure a vaga ou o degrau de saída.");
     }
     if (whole && !row.contains("estacionamento") && ImGui::Button("Marcar vaga na mira",{-1,0})) {
         row["estacionamento"] = {{"posicao",coordinates(dvec3(camera.aim())+origin)},{"graus",0}};

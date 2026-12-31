@@ -1,6 +1,7 @@
 #pragma once
 
 #include "animation_panel.hpp"
+#include "intelligence_panel.hpp"
 #include <nlohmann/json.hpp>
 #include <array>
 #include <string>
@@ -31,7 +32,7 @@ struct LibraryPanel {
     // Detalhes do modelo ou prefab escolhido por último; falso se não houver.
     bool inspector(const Contents& contents, nlohmann::json& action);
     void inspect(); // O item escolhido na categoria aberta passa ao inspetor.
-    void release() { shown.clear(); }
+    void release() { shown.clear(); intelligence.reset(); }
     void show(const std::string& name, bool prefab);
     void offer(std::string path, const Contents& contents); // Arquivo escolhido: abre a janela de importar.
     nlohmann::json importForm(const Contents& contents);
@@ -39,9 +40,10 @@ struct LibraryPanel {
     nlohmann::json inspectVehicle(std::string path) const;
     std::string vehicleNote;
     AnimationPanel animations;
+    IntelligencePanel intelligence;
 
 private:
-    enum Category { Models, Prefabs, Materials, Sounds, Blueprints, Ready, Species, Characters, Vehicles, Animations, Categories };
+    enum Category { Models, Prefabs, Materials, Sounds, Blueprints, Ready, Species, Characters, Vehicles, Animations, Intelligence, Categories };
     nlohmann::json vehicleData;
     std::string vehicleFile;
     nlohmann::json vehiclePanel();

@@ -47,7 +47,7 @@ Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
     if (instance >= 1024) {
         PlantPose pose = plants[instance - 1024];
         cardData = pose.rotation.zw;
-        s.world = deformAt(v.position,v.material.x,v.night,2,float4(0.),float3(0.),pose.positionScale,pose.rotation,bent);
+        s.world = deformAt(v.position,v.material.x,v.night,2,float4(0.),float3(0.),pose.positionScale,pose.rotation,float4(0.),bent);
         instance = 2;
     } else
 #endif

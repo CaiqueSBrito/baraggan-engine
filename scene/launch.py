@@ -33,19 +33,24 @@ def main(args):
             return editor.main()
         runpy.run_module(module, run_name='__main__')
         return 0
+    explicit = any(arg in ('--packages', '--jogo') or arg.startswith('--packages=') for arg in args)
     if not any(arg == '--packages' or arg.startswith('--packages=') for arg in args):
         import native_module
         import project
         if '--jogo' not in args:
             import pack
             pack.ensure()
+            from animation_controller_prepare import ensure
+            ensure()
             args[:0] = ['--packages', str(project.BUILD)]
         if project.world_path() is not None and '--modulo' not in args:
             args[:0] = native_module.arguments()
+    from climate_assets import runtime_env
+    env = runtime_env(publish=not explicit)
     executable = ENGINE / 'build' / ENGINE_EXE
     if not WINDOWS:
-        os.execv(executable, [executable, *args])
-    return subprocess.call([executable, *args])
+        os.execve(executable, [executable, *args], env)
+    return subprocess.call([executable, *args], env=env)
 
 
 if __name__ == '__main__':

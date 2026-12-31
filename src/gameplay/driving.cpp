@@ -4,10 +4,11 @@
 #include "../animation/avatar.hpp"
 #include "../blueprint/nodes/criaturas.hpp"
 #include "../blueprint/nodes/som.hpp"
+#include "../blueprint/nodes/tela.hpp"
 #include "../blueprint/systems.hpp"
 #include "../render/view.hpp"
-#include "../world/city.hpp"
 #include "../world/room.hpp"
+#include "../world/traffic.hpp"
 
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
@@ -16,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <stdexcept>
 
@@ -26,7 +28,7 @@ using glm::vec3;
 using Json = nlohmann::json;
 
 constexpr vec3 up{0,1,0};
-constexpr float doorTime = 1.1f, boardTime = .9f, nearness = 1.3f, stoppedSpeed = .4f;
+constexpr float doorTime = 1.1f, nearness = 1.3f, stoppedSpeed = .4f;
 
 vec2 flat(vec3 v) { return {v.x,v.z}; }
 vec2 across(vec2 axis) { return {-axis.y,axis.x}; }
@@ -95,6 +97,16 @@ std::array<Mover,3> Driving::movers() const {
     }
     return out;
 }
+StreetVehicle Driving::streetVehicle() const {
+    StreetVehicle out{.movers = movers(), .beam = std::nullopt, .hornSerial = hornSerial_, .hornSource = hornSource_};
+    if (headlights_) {
+        const auto pose = physics_->pose();
+        out.beam = StreetVehicle::Beam{
+            {pose.position + pose.rotation * profile_.headlights[0], pose.position + pose.rotation * profile_.headlights[1]},
+            glm::normalize(pose.rotation * vec3(1,-.105f,0))};
+    }
+    return out;
+}
 bool Driving::attached(vec3 rest) const {
     const vec3 d = rest-restOrigin();
     return std::abs(d.x-profile_.center.x) <= profile_.half.x+.9f && std::abs(d.z-profile_.center.y) <= profile_.half.y+.9f &&
@@ -117,14 +129,14 @@ bool Driving::nearDoor(bool passenger) const {
     return length < .05f || player_.sweep(chest,way/length,length).distance >= length-.05f; // Nunca através de parede.
 }
 
-void Driving::sit(bool passenger, bool immediate) {
+void Driving::sit(bool passenger) {
+    resting_ = false;
+    restPose_ = 0.f;
+    passage_.reset();
     seat_ = passenger ? VehicleSeat::Passenger : VehicleSeat::Driver;
-    boarding_ = immediate ? 1.f : 0.f;
-    doorClock_[passenger] = immediate ? doorTime : 0.f;
+    doorClock_[passenger] = doorTime;
     seatedYaw_ = yaw();
     player_.ride(view_,local(passenger ? profile_.passenger : profile_.seat),profile_.eye.y-profile_.seat.y);
-    // A chegada e a restauração já trazem o olhar do manifesto ou da partida.
-    if (!immediate) view_.forward = glm::angleAxis(-seatedYaw_,up)*vec3(1,0,0);
     ++view_.cameraCut;
     follow(0);
 }
@@ -132,12 +144,27 @@ void Driving::sit(bool passenger, bool immediate) {
 std::string Driving::board(bool passenger) {
     if (riding()) return "Você já está no veículo.";
     if (!nearDoor(passenger)) return "Chegue perto da porta do veículo.";
-    if (glm::length(physics_->velocity()) > 1.f) return "O veículo está em movimento.";
+    if (glm::length(physics_->velocity()) > .6f) return "O veículo está em movimento.";
     if (!upright()) return "O veículo está tombado. Recupere-o primeiro.";
     goal_.reset();
-    sit(passenger,false);
-    ++boardings_;
+    latched_ = handbrake_ = true;
+    passage_ = Passage{PassageKind::Board,0.f,player_.feet(),view_.eye};
+    seat_ = passenger ? VehicleSeat::Passenger : VehicleSeat::Driver;
+    seatedYaw_ = yaw();
+    doorClock_[passenger] = 0;
+    player_.ride(view_,passage_->foot,profile_.eye.y-profile_.seat.y);
+    view_.eye = passage_->eye;
     return {};
+}
+
+bool Driving::exitClear(vec3 spot) const {
+    const auto floor = player_.ground(spot+up*.5f);
+    if (!floor || std::abs(*floor-spot.y) > .15f || !player_.canStand(spot)) return false;
+    const float seatX = seat_ == VehicleSeat::Passenger ? profile_.passenger.x : profile_.seat.x;
+    const vec3 inside = local({seatX,1.f,profile_.center.y});
+    const vec3 way = spot+up-inside;
+    const float length = glm::length(way);
+    return length < .05f || player_.sweep(inside,way/length,length,.2f).distance >= length-.05f;
 }
 
 std::optional<vec3> Driving::exitSpot() const {
@@ -151,52 +178,45 @@ std::optional<vec3> Driving::exitSpot() const {
         vec3(seatX,0,profile_.center.y-side*out),
         vec3(profile_.center.x-profile_.half.x-.6f,0,profile_.center.y),
         vec3(profile_.center.x+profile_.half.x+.6f,0,profile_.center.y)};
-    const vec3 inside = local({seatX,1.f,profile_.center.y});
     for (const vec3 candidate : candidates) {
         vec3 spot = local(candidate);
         const auto floor = player_.ground(spot+up*1.5f);
         if (!floor || std::abs(*floor-position().y) > 2.f) continue;
         spot.y = *floor;
-        if (!player_.canStand(spot)) continue;
-        // Nem parede nem muro entre o assento e a saída.
-        const vec3 way = spot+up*1.f-inside;
-        const float length = glm::length(way);
-        if (player_.sweep(inside,way/length,length).distance < length-.05f) continue;
+        if (!exitClear(spot)) continue;
         return spot;
     }
     return std::nullopt;
 }
 
 std::string Driving::leave() {
+    if (transitioning()) return "Aguarde a porta fechar.";
     if (!riding()) return "Você não está no veículo.";
     if (glm::length(physics_->velocity()) > .6f) return "Pare o veículo antes de descer.";
     const auto spot = exitSpot();
     if (!spot) return "Não há espaço para descer aqui.";
-    const bool passenger = seat_ == VehicleSeat::Passenger;
-    const vec3 away = *spot-local({profile_.center.x,0,profile_.center.y});
-    seat_ = VehicleSeat::None;
+    resting_ = false;
     latched_ = handbrake_ = true;
-    direction_ = 1;
     horn_ = false;
+    honk_ = 0;
     goal_.reset();
-    view_.zoom = 1;
-    doorClock_[passenger] = 0;
-    player_.put(view_,*spot);
-    if (glm::length(flat(away)) > .1f) view_.forward = glm::normalize(vec3(away.x,0,away.z));
-    ++exits_;
-    ++parkings_;
+    doorClock_[seat_ == VehicleSeat::Passenger] = 0;
+    passage_ = Passage{PassageKind::Leave,0.f,*spot,*spot+up*player_.who().eye};
     return {};
 }
 
 std::string Driving::ignition(bool on) {
+    if (transitioning()) return "Aguarde a porta fechar.";
     if (seat_ != VehicleSeat::Driver && !goal_) return "Sente ao volante para ligar o motor.";
     if (on && !upright()) return "O veículo está tombado.";
     engine_ = on;
-    if (!on) direction_ = 1, gear_ = 1, goal_.reset();
+    if (on) resting_ = false;
+    else direction_ = 1, gear_ = 1, goal_.reset();
     return {};
 }
 
 std::string Driving::shift(int delta) {
+    if (transitioning()) return "Aguarde a porta fechar.";
     if (profile_.automatic) return "O câmbio é automático.";
     if (seat_ != VehicleSeat::Driver) return "Sente ao volante para trocar de marcha.";
     const int current = direction_ < 0 ? 0 : gear_;
@@ -247,6 +267,7 @@ std::optional<VehiclePhysics::Pose> Driving::rest(vec3 at, float angle) const {
 }
 
 std::string Driving::recover() {
+    if (transitioning()) return "Aguarde a porta fechar.";
     if (!riding() && glm::distance(flat(player_.feet()),flat(position())) > 4.5f) return "Chegue perto do veículo.";
     if (glm::length(physics_->velocity()) > 1.f) return "Espere o veículo parar.";
     const float angle = yaw();
@@ -261,10 +282,22 @@ std::string Driving::recover() {
         pose->position.y += .08f;
         physics_->place(*pose);
         latched_ = handbrake_ = true;
-        if (riding()) sit(seat_ == VehicleSeat::Passenger,true);
+        if (riding()) sit(seat_ == VehicleSeat::Passenger);
         return {};
     }
     return "Não há espaço para recuperar o veículo.";
+}
+
+bool Driving::transportSupported() const {
+    const auto pose = physics_->exact();
+    if (room_.heightGrid) {
+        const auto xz = room_.terrainXZ({pose.position.x,pose.position.z});
+        if (room_.heightGrid->availability(xz) != HeightGrid::Availability::Ready) return false;
+        const auto floor = room_.heightGrid->sample(xz);
+        if (!floor || room_.heightGrid->waterDepth(xz,floor->height) > .5) return false;
+    }
+    const auto support = rest(pose.position,yaw());
+    return support && fits(pose);
 }
 
 std::string Driving::park(glm::dvec3 global, float angle) {
@@ -288,6 +321,7 @@ std::string Driving::park(glm::dvec3 global, float angle) {
     }
     latched_ = handbrake_ = true;
     engine_ = false;
+    resting_ = false;
     direction_ = 1;
     goal_.reset();
     ++parkings_;
@@ -305,7 +339,7 @@ std::string Driving::loadCreature() {
         cargo_ = std::move(id);
         cargoMass_ = mass;
     } else {
-        std::optional<vec3> spot;
+        bool landed = false;
         for (const float offset : {0.f,1.f,-1.f}) {
             vec3 at = local({profile_.center.x-profile_.half.x-.9f,0,profile_.center.y+offset});
             const auto floor = player_.ground(at+up*1.5f);
@@ -313,13 +347,12 @@ std::string Driving::loadCreature() {
             at.y = *floor;
             const vec3 way = at+up*.8f-bed;
             const float length = glm::length(way);
-            if (player_.canStand(at) && player_.sweep(bed,way/length,length).distance >= length-.05f) {
-                spot = at;
-                break;
-            }
+            if (!player_.canStand(at) || player_.sweep(bed,way/length,length).distance < length-.05f) continue;
+            const auto result = systems_.beasts->unstow(cargo_,at);
+            if (result == Beasts::Unstow::Missing) return "A criatura carregada não está nesta cena.";
+            if ((landed = result == Beasts::Unstow::Landed)) break;
         }
-        if (!spot) return "A descarga está obstruída.";
-        if (auto why = systems_.beasts->unstow(cargo_,*spot); !why.empty()) return why;
+        if (!landed) return "A descarga está obstruída.";
         cargo_.clear();
         cargoMass_ = 0;
     }
@@ -328,11 +361,13 @@ std::string Driving::loadCreature() {
 }
 
 std::string Driving::drive(vec3 destination, float speedLimit) {
+    if (transitioning()) return "Aguarde a porta fechar.";
     if (seat_ == VehicleSeat::Driver) return "Você está ao volante.";
     if (!upright()) return "O veículo está tombado.";
     if (!(speedLimit > 0)) return "Informe uma velocidade maior que zero.";
     goal_ = destination;
     goalSpeed_ = std::min(speedLimit,22.f);
+    resting_ = false;
     engine_ = true;
     latched_ = false;
     direction_ = 1;
@@ -346,6 +381,8 @@ std::optional<std::string> Driving::press(std::string_view action) {
         if (nearDoor(true)) return board(true);
         return std::nullopt;
     }
+    if (transitioning() && std::ranges::find(actions,action) != actions.end())
+        return "Aguarde a porta fechar.";
     if (action == "recover") {
         if (riding() ? upright() && std::abs(speed()) > stoppedSpeed
                      : upright() || glm::distance(flat(player_.feet()),flat(position())) > 4.5f) return std::nullopt;
@@ -357,6 +394,16 @@ std::optional<std::string> Driving::press(std::string_view action) {
         return loadCreature();
     }
     if (!riding()) return std::nullopt;
+    if (action == "cabin-rest") {
+        if (resting_) {
+            resting_ = false;
+            return "Descanso encerrado.";
+        }
+        if (engine_ || !latched_ || !upright() || glm::length(physics_->velocity()) >= stoppedSpeed)
+            return "Para descansar, pare, acione o freio de mão e desligue o motor.";
+        resting_ = true;
+        return "Descansando na cabine. Acione Descansar novamente para encerrar.";
+    }
     if (action == "ignition") return ignition(!engine_);
     if (action == "shift-up") return shift(1);
     if (action == "shift-down") return shift(-1);
@@ -375,15 +422,28 @@ void Driving::advanceTailgate(float dt, bool open) {
     tailgate_ = std::clamp(tailgate_+(open ? dt : -dt)*1.8f,0.f,1.f);
 }
 
-void Driving::advance(float dt, DriveControls controls, float wetness, std::span<const Body> moving) {
+void Driving::advance(float dt, DriveControls controls, float wetness, std::span<const Body> moving,
+                      VehicleFrameMeasure* measured) {
     if (!(dt > 0)) return;
+    if (transitioning()) {
+        controls = {};
+        honk_ = 0;
+        horn_ = false;
+        latched_ = handbrake_ = true;
+        goal_.reset();
+    }
     clock_ = std::fmod(clock_+dt,3600.f);
     for (float& door : doorClock_) door = std::min(doorTime,door+dt);
     tailgateHold_ = std::max(0.f,tailgateHold_-dt);
     advanceTailgate(dt,tailgateHold_ > 0);
     shifting_ = std::min(1.f,shifting_+dt*2.5f);
     honk_ = std::max(0.f,honk_-dt);
-    horn_ = (riding() && controls.horn) || honk_ > 0;
+    const bool pressed = (riding() && controls.horn) || honk_ > 0;
+    if (pressed && !horn_) {
+        ++hornSerial_;
+        hornSource_ = room_.frame.toGlobal(LocalPoint{local({profile_.center.x,1.f,profile_.center.y})}).value;
+    }
+    horn_ = pressed;
 
     const bool manual = controls.throttle > .1f || controls.brake > .1f || std::abs(controls.steer) > .1f;
     if (seat_ != VehicleSeat::Driver) controls = {};
@@ -418,6 +478,12 @@ void Driving::advance(float dt, DriveControls controls, float wetness, std::span
     }
 
     const bool stopped = std::abs(speed) < stoppedSpeed;
+    if (!engine_ && controls.handbrake && glm::length(physics_->velocity()) < stoppedSpeed)
+        latched_ = true;
+    if (resting_ && (!upright() || glm::length(physics_->velocity()) >= stoppedSpeed)) {
+        resting_ = false;
+        if (systems_.screen) systems_.screen->notice("O veículo se moveu. Descanso encerrado.",4.f);
+    }
     // Frear até parar; a ré só entra com um novo aperto, parado.
     if (profile_.automatic && engine_ && !goal_) {
         if (controls.brake > .15f && !brakeHeld_ && stopped && direction_ == 1) direction_ = -1;
@@ -446,9 +512,12 @@ void Driving::advance(float dt, DriveControls controls, float wetness, std::span
     const bool quiet = !riding() && !goal_ && glm::length(physics_->velocity()) < .05f;
     moved_ = quiet ? std::min(moved_+dt,10.f) : 0.f;
     if (moved_ < 2.f || glm::distance(flat(player_.feet()),flat(position())) < 30.f) {
+        using Clock = std::chrono::steady_clock;
+        const auto start = measured ? Clock::now() : Clock::time_point{};
         physics_->load(cargoMass_);
         physics_->surroundings(room_,&view_,moving);
-        physics_->advance(room_,dt,input,wetness);
+        physics_->advance(room_,dt,input,wetness,measured);
+        if (measured) measured->vehicleMs = std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         if (const float hit = physics_->takeImpact(); hit > 2.f) lastImpact_ = hit, ++impacts_;
     }
 
@@ -465,47 +534,90 @@ void Driving::advance(float dt, DriveControls controls, float wetness, std::span
 void Driving::migrateSeat() {
     if (player_.riding()) return;
     seat_ = VehicleSeat::None;
-    if (player_.seated() && glm::distance(player_.feet(),local(profile_.seat)) < 1.5f) sit(false,true);
+    if (player_.seated() && glm::distance(player_.feet(),local(profile_.seat)) < 1.5f) sit(false);
+}
+
+float Driving::seating() const {
+    if (!passage_) return 1.f;
+    const float phase = std::clamp((passage_->elapsed/doorTime-.18f)/.64f,0.f,1.f);
+    return passage_->kind == PassageKind::Leave ? 1.f-phase : phase;
 }
 
 void Driving::follow(float dt) {
-    if (!riding()) return;
-    if (!player_.riding()) { // Uma regra ou um teleporte tirou o jogador do banco.
+    if (!player_.riding()) {
+        resting_ = false;
+        restPose_ = 0.f;
+        passage_.reset();
         seat_ = VehicleSeat::None;
         latched_ = handbrake_ = true;
         return;
     }
-    boarding_ = std::min(1.f,boarding_+dt/boardTime);
+    if (!riding()) return;
     const bool passenger = seat_ == VehicleSeat::Passenger;
+    if (passage_ && passage_->kind == PassageKind::Leave && !exitClear(passage_->foot)) {
+        passage_->kind = PassageKind::Return;
+        passage_->elapsed = doorTime-passage_->elapsed;
+        doorClock_[passenger] = doorTime-doorClock_[passenger];
+        if (systems_.screen) systems_.screen->notice("A saída ficou obstruída.",4.f);
+    }
+    if (passage_) {
+        passage_->elapsed = std::min(doorTime,passage_->elapsed+dt);
+        if (passage_->elapsed >= doorTime) {
+            const Passage completed = *passage_;
+            passage_.reset();
+            if (completed.kind == PassageKind::Board) ++boardings_;
+            else if (completed.kind == PassageKind::Leave) {
+                view_.zoom = 1;
+                const auto cut = view_.cameraCut;
+                player_.put(view_,completed.foot);
+                view_.cameraCut = cut;
+                seat_ = VehicleSeat::None;
+                direction_ = 1;
+                ++exits_;
+                ++parkings_;
+                return;
+            }
+        }
+    }
+    restPose_ += std::clamp(float(resting_)-restPose_,-dt*2.f,dt*2.f);
     const vec3 seat = passenger ? profile_.passenger : profile_.seat;
     const float turn = std::remainder(yaw()-seatedYaw_,glm::two_pi<float>());
     seatedYaw_ += turn;
     // O olhar livre gira junto com o veículo.
     const vec3 forward = glm::angleAxis(-turn,up)*view_.forward;
-    const vec3 at = local(seat);
-    player_.ride(view_,at,profile_.eye.y-profile_.seat.y);
+    player_.ride(view_,passage_ ? passage_->foot : local(seat),profile_.eye.y-profile_.seat.y);
     view_.forward = glm::normalize(forward);
-    const vec3 eye = local({profile_.eye.x,profile_.eye.y,passenger ? profile_.passenger.z : profile_.eye.z});
+    const vec3 eye = local(vec3(profile_.eye.x,profile_.eye.y,passenger ? profile_.passenger.z : profile_.eye.z) +
+                           restPose_*vec3(-.08f,-.06f,0.f));
+    const auto clearCamera = [&](vec3 start, vec3 wanted) {
+        const vec3 way = wanted-start;
+        const float length = glm::length(way);
+        if (length <= 0.f) return start;
+        const float free = player_.sweep(start,way/length,length,.2f).distance;
+        return free < length ? start+way/length*std::max(0.f,free-.15f) : wanted;
+    };
     if (camera_ == VehicleCamera::Cabin) {
-        const vec3 door = local({seat.x,1.65f,profile_.center.y+(seat.z >= 0 ? 1.f : -1.f)*(profile_.half.y+.35f)});
         // Olhos firmes: sem a arfagem e a rolagem do chassi, e com a altura filtrada.
         vec3 level = position()+glm::angleAxis(-yaw(),up)*(glm::inverse(physics_->pose().rotation)*(eye-position()));
         if (dt <= 0 || std::abs(steadyHeight_-level.y) > 1.f) steadyHeight_ = level.y;
         steadyHeight_ += (level.y-steadyHeight_)*std::min(1.f,dt*3.f);
         level.y = steadyHeight_;
-        view_.eye = glm::mix(door,glm::mix(level,eye,sway_),glm::smoothstep(0.f,1.f,boarding_));
+        view_.eye = glm::mix(level,eye,sway_);
     } else if (camera_ == VehicleCamera::Shoulder) {
-        view_.eye = local({profile_.shoulder.x,profile_.shoulder.y,passenger ? -profile_.shoulder.z : profile_.shoulder.z});
+        view_.eye = clearCamera(eye,local({profile_.shoulder.x,profile_.shoulder.y,
+                                         passenger ? -profile_.shoulder.z : profile_.shoulder.z}));
     } else {
         const vec3 pivot = local({0,1.6f,0});
         vec3 wanted = pivot-view_.forward*std::abs(profile_.chase.x)+up*(profile_.chase.y-1.6f);
-        const vec3 way = wanted-pivot;
-        const float length = glm::length(way);
-        const float free = player_.sweep(pivot,way/length,length,.2f).distance;
-        if (free < length) wanted = pivot+way/length*std::max(.3f,free-.15f);
         if (const auto floor = player_.ground(wanted+up*.5f)) wanted.y = std::max(wanted.y,*floor+.3f);
-        view_.eye = wanted;
+        view_.eye = clearCamera(pivot,wanted);
     }
+    if (passage_) view_.eye = glm::mix(passage_->eye,view_.eye,glm::smoothstep(0.f,1.f,seating()));
+}
+
+float Driving::doorOpening(bool passenger) const {
+    const float clock = doorClock_[passenger];
+    return clock < doorTime ? std::sin(glm::pi<float>()*clock/doorTime) : 0.f;
 }
 
 void Driving::present(View& view) const {
@@ -519,14 +631,15 @@ void Driving::present(View& view) const {
     out.steer = (wheels[0].steer+wheels[1].steer)*.5f;
     out.steeringWheel = steering_;
     for (size_t i = 0; i < 2; ++i)
-        out.doors[i] = doorClock_[i] < doorTime ? std::sin(glm::pi<float>()*doorClock_[i]/doorTime) : 0.f;
+        out.doors[i] = doorOpening(i != 0);
     out.tailgate = tailgate_;
     out.wiper = wipers_ ? .5f-.5f*std::cos(clock_*glm::two_pi<float>()*.8f) : 0.f;
     out.speed = speed();
     out.rpm = rpm();
     const bool blink = hazard_ && std::fmod(clock_,1.f) < .5f;
     out.power = engine_ || riding() || radio_;
-    out.headlights = headlights_ || blink;
+    out.headlights = headlights_;
+    out.hazardFlash = blink;
     out.brake = blink || (riding() && (direction_ < 0 && profile_.automatic ? applied_.throttle : applied_.brake) > .1f);
     out.reverse = engine_ && direction_ < 0;
     view.vehicle = out;
@@ -539,8 +652,8 @@ void Driving::stance(Stance& pose) const {
     pose.armed = false;
     pose.aiming = false;
     pose.tool = {};
-    pose.riding = Stance::Riding{&profile_,glm::smoothstep(0.f,1.f,boarding_),seat_ == VehicleSeat::Passenger,
-                                 shifting_ < 1 ? std::sin(glm::pi<float>()*shifting_) : 0.f};
+    pose.riding = Stance::Riding{&profile_,glm::smoothstep(0.f,1.f,seating()),seat_ == VehicleSeat::Passenger,
+                                 shifting_ < 1 ? std::sin(glm::pi<float>()*shifting_) : 0.f,restPose_};
 }
 
 VehicleSound Driving::sound() const {
@@ -554,7 +667,16 @@ VehicleSound Driving::sound() const {
     out.skid = std::abs(speed()) > 3.f ? std::clamp((slip-.3f)*1.4f,0.f,1.f) : 0.f;
     out.radio = radio_ ? .35f : 0.f;
     out.horn = horn_;
-    out.cabin = riding() && camera_ != VehicleCamera::Chase;
+    out.cabin = riding() && camera_ != VehicleCamera::Chase && seating() >= .5f;
+    if (out.cabin) out.opening = doorOpening(seat_ == VehicleSeat::Passenger);
+    else if (doorClock_[0] < doorTime || doorClock_[1] < doorTime) {
+        const auto doorDistance = [&](vec3 seat) {
+            const float side = seat.z >= profile_.center.y ? 1.f : -1.f;
+            const vec3 delta = local({seat.x,1.f,profile_.center.y+side*profile_.half.y})-view_.eye;
+            return glm::dot(delta,delta);
+        };
+        out.opening = doorOpening(doorDistance(profile_.passenger) < doorDistance(profile_.seat));
+    }
     return out;
 }
 
@@ -648,14 +770,18 @@ void Driving::load(const Json& in) {
     applied_ = {};
     doorClock_ = {doorTime,doorTime};
     tailgate_ = tailgateHold_ = 0;
+    resting_ = false;
+    restPose_ = 0.f;
+    passage_.reset();
     seat_ = VehicleSeat::None;
     if (player_.riding()) player_.rise(); // A chegada embarcada não vale sobre o que foi guardado.
-    if (in.contains("assento")) sit(in.at("assento") == "passageiro",true);
+    if (in.contains("assento")) sit(in.at("assento") == "passageiro");
 }
 
 void Driving::translate(vec3 d) {
     physics_->translate(d);
     if (goal_) *goal_ += d;
+    if (passage_) passage_->foot += d, passage_->eye += d;
 }
 
 } // namespace venn

@@ -1,12 +1,12 @@
-// Sectors classifica os vértices ao carregá-los. Só blocos imóveis sem recorte e fora de fade.
-#if !defined(ACTOR) && !defined(PROBE) && !defined(BLEND)
+// Sectors classifica os lotes ao carregá-los. Só os imóveis, sem recorte e fora de fade.
+#if !defined(ACTOR) && !defined(BLEND)
 [[vk::constant_id(0)]] const int solidSector = 0;
 #else
 static const int solidSector = 0;
 #endif
 
 struct Surface {
-    float4 position : SV_Position;
+    [[vk::invariant]] float4 position : SV_Position; // Igual, bit a bit, à de depth.vert: ver Pass::Settled.
     [[vk::location(0)]] float3 world;
     [[vk::location(1)]] float3 n;
     [[vk::location(2)]] float3 tex;

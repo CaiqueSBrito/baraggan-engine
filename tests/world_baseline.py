@@ -124,7 +124,7 @@ def _without_light(bake, pixels):
             pixels.setdefault(f'{label} [{attr}]', set()).add(_hash(np.ascontiguousarray(image).tobytes()))
         return np.zeros(bake.texture_bytes(width, height), dtype=np.uint8)
 
-    def valley(width, height):
+    def valley(width, height, village=True):
         blank = np.zeros((height, width, 3), dtype=np.uint8)
         return blank, blank, blank, blank[..., 0]
 

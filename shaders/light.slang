@@ -2,8 +2,8 @@
 static const float3 torch = float3(1.,.86,.66);
 
 // Casa e setores, seguidos pelos modelos do Studio e pelo elenco.
-// Repetido em atlas.hpp (atlasLayerLimit); room.vert e room.frag usam estas constantes.
-static const int atlasLayers = 2048, studioLayers = 128;
+// Repetido em atlas.hpp (atlasLayerLimit) e studio.hpp (materialLimit); room.vert e room.frag usam estas constantes.
+static const int atlasLayers = 2048, studioLayers = 192;
 static const int modelBase = atlasLayers, castBase = modelBase + studioLayers;
 
 struct FinishMaterial {
@@ -74,11 +74,42 @@ struct Frame {
     float4 cabin;           // Palhetas: posição de 0 a 1, sentido (±1) e efeito; W: luz do painel do veículo.
     float4 wiperPivot[2];   // Pivô em repouso no pacote e comprimento da palheta (zero: sem ela).
     float4 wiperAxis[2];    // Eixo em repouso e curso em radianos.
+    float4 climateState;
+    float4 climateSlots[2];
+    float4 climateLight;
+    float4 localClimate; // Água superficial, visibilidade, índice disponível, clima simulado.
+    float4 localWind; // Vento XZ, rajada, clima simulado.
+    float4 previousLocalWind;
 };
 [[vk::binding(15)]] ConstantBuffer<Frame> frame;
 // Residência por ID lógico. X: >= 0, camada residente; < 0, -(miniatura + 1). Y: alta resolução (0: nenhuma;
 // 1..4: 2K; 5: 4K). Z: camada auxiliar + 1 que vale no lugar da do vértice. Depois de atlasLayers, o solo por região.
 [[vk::binding(40)]] StructuredBuffer<int4> atlasTable;
+[[vk::binding(43)]] StructuredBuffer<uint> weatherCover;
+
+#define WEATHER_COVER_INLINE
+#include "../src/world/weather_cover.inc"
+#undef WEATHER_COVER_INLINE
+
+bool weatherCovered(float3 p) {
+    if (frame.localClimate.z <= 0.) return false;
+    uint width = weatherCover[0], height = weatherCover[1];
+    float2 origin = float2(asfloat(weatherCover[2]),asfloat(weatherCover[3]));
+    float side = asfloat(weatherCover[4]);
+    int2 cell = int2(floor((p.xz - origin) / side));
+    if (cell.x < 0 || cell.y < 0 || cell.x >= int(width) || cell.y >= int(height)) return false;
+    uint at = 7 + uint(cell.x) + uint(cell.y) * width;
+    uint end = weatherCover[at + 1];
+    for (uint i = weatherCover[at]; i < end; ++i) {
+        uint id = weatherCover[weatherCover[5] + i];
+        uint rectAt = weatherCover[6] + id * 6;
+        float4 rect = float4(asfloat(weatherCover[rectAt]),asfloat(weatherCover[rectAt + 1]),
+                             asfloat(weatherCover[rectAt + 2]),asfloat(weatherCover[rectAt + 3]));
+        float level = asfloat(weatherCover[rectAt + 4]);
+        if (weatherCoverContains(p,rect,level,weatherCover[rectAt + 5] != 0)) return true;
+    }
+    return false;
+}
 
 // Vértices do pacote chegam deslocados pela base; a projeção local evita perder precisão longe da origem.
 float4 projectWorld(float3 p) {
@@ -118,6 +149,8 @@ float indirectGain() {
 // O clarão é uma fonte exterior: entra pelas mesmas aberturas que o céu
 // e a luz direcional. O abajur e a lanterna não mudam com o clima.
 float3 skyLight() {
+    if (frame.climateState.w > 0.)
+        return scaleSky(frame.climateLight.rgb + frame.daylight.w * float3(2.15,3.25,5.1));
     float3 sky = frame.daylight.x * skyColor(0) + frame.daylight.y * skyColor(1) + frame.daylight.z * skyColor(2);
     return scaleSky(sky * lerp(float3(1.),float3(.46,.56,.68),frame.weather.x)
                   + frame.daylight.w * float3(2.15,3.25,5.1));
@@ -126,6 +159,30 @@ float3 directLight() {
     float3 sun = frame.daylight.x * sunColor(0) + frame.daylight.y * sunColor(1) + frame.daylight.z * sunColor(2);
     sun = sun * (1. - .91 * frame.weather.x) + frame.daylight.w * float3(6.8,9.4,13.);
     return sun * solarGain();
+}
+
+float weatherFogRate() {
+    if (frame.localClimate.w <= 0. || frame.effects.w <= 0.) return 0.;
+    return max(0.,3.912 / max(frame.localClimate.y,35.) - 3.912 / 1500.);
+}
+
+float weatherFogExposure(float3 p) {
+    return weatherCovered(p) ? .22 : 1.;
+}
+
+float3 weatherFogColor() {
+    return skyLight() * float3(.31,.37,.43);
+}
+
+float3 weatherFogAlong(float3 light, float3 from, float3 to) {
+    float rate = weatherFogRate();
+    float3 segment = to - from;
+    float distance = length(segment);
+    if (rate <= 0. || distance <= .001) return light;
+    float exposureSum = 0.;
+    for (int i = 0; i < 4; ++i)
+        exposureSum += weatherFogExposure(from + segment * ((float(i) + .5) * .25));
+    return lerp(light,weatherFogColor(),1. - exp(-rate * distance * exposureSum * .25));
 }
 
 // De 0, num lugar fechado, a 1, onde o céu visível já ilumina.

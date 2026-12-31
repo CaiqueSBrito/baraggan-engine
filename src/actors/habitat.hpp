@@ -12,6 +12,7 @@ struct Inhabitant {
     float speed = 0;   // m/s
     float effort = 0;  // Fôlego gasto, de 0 a 1.
     float voice = 0;   // Quanto está falando, de 0 a 1.
+    float blood = 0;  // Quanto cheira a sangue, de 0 a 1.
     bool torch = false; // Lanterna acesa na mão.
     bool alive = true;
     std::string_view food; // Vazio: não é alimento.
@@ -47,12 +48,16 @@ public:
         std::span<const Inhabitant> inhabitants;
         std::span<const Noise> noises; // Os que começaram neste quadro.
         std::span<const uint8_t> seals = {}; // Portas de fresta vedada, por folha.
+        const WeatherConditions* weather = nullptr; // Consulta válida só durante o avanço.
+        std::span<const int> perceptionTokens{}; // Habitantes seguidos dos membros; vazio no laboratório.
     };
     struct Aim { int creature = -1, part = -1; float distance = 0; };
 
     Habitat() = default;
     explicit Habitat(std::span<const Member> members); // Lança com o id da criatura.
 
+    // Clona apenas membros nativos e caixas para restauração, sem navegação ou ruídos do habitat vivo.
+    Habitat layout(size_t count) const { Habitat copy; copy.creatures.assign(creatures.begin(), creatures.begin()+count); return copy; }
     bool empty() const { return creatures.empty(); }
     size_t size() const { return creatures.size(); }
     Creature& creature(size_t i) { return creatures[i].body; }
@@ -73,6 +78,10 @@ public:
     // Primeira criatura no raio e a parte atingida ou a mais próxima. `direction` é unitária.
     Aim aim(glm::vec3 origin, glm::vec3 direction, float limit) const;
 
+    nlohmann::json saveMember(size_t i, const OriginFrame& frame) const;
+    // Entrada autorada do catálogo, com posição e território globais; localId identifica alvos nesta cena.
+    // Insere somente após validar; não ajusta posição após a chegada nem visibilidade.
+    size_t appendMember(const Member& authored, std::string localId, const nlohmann::json& saved, const OriginFrame& frame);
     void save(nlohmann::json& out, const OriginFrame& frame) const;
     // Confere o estado salvo sem alterar nada; lança std::invalid_argument em erro.
     void check(const nlohmann::json& in, const OriginFrame& frame) const;

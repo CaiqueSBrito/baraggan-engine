@@ -1,8 +1,8 @@
 VENN_BLUEPRINT_NODE("criatura.fez", "Criatura fez", "Criaturas", event, "", "o_que:text!|saida:exec,criatura:alvo,alvo:alvo,valor:number,nome:text,ponto:alvo",
     "Começa quando uma criatura faz o que foi escolhido: vai atacar, acertou, bateu na casa, perdeu parte, mudou de forma, quer comer, deixou rastro, escapou ou morreu.")
 VENN_BLUEPRINT_PIN("criatura.fez", "o_que", "opções: vai atacar, acertou, bateu na casa, perdeu parte, mudou de forma, quer comer, deixou rastro, escapou, morreu")
-VENN_BLUEPRINT_NODE("criatura.percebeu", "Criatura percebeu", "Criaturas", event, "", "sentido:text|saida:exec,criatura:alvo,alvo:alvo,intensidade:number",
-    "Começa quando uma criatura percebe alguém por um dos sentidos da ficha.")
+VENN_BLUEPRINT_NODE("criatura.percebeu", "Criatura percebeu", "Criaturas", event, "", "sentido:text|saida:exec,criatura:alvo,alvo:alvo,intensidade:number,ponto:alvo,viu_jogador:bool",
+    "Começa quando uma criatura percebe uma pista. Ponto e alvo são o ponto copiado naquele instante; viu_jogador é verdadeiro só quando reconhece o jogador à vista.")
 VENN_BLUEPRINT_PIN("criatura.percebeu", "sentido", "opções: visao, audicao, olfato, vibracao, temperatura, campo_eletrico, respiracao, batimentos, ar, agua, memorias, emocoes, pensamentos")
 VENN_BLUEPRINT_NODE("criatura.estado", "Estado da criatura", "Criaturas", value, "", "criatura:alvo!|viva:bool,visivel:bool,vida:number,fazendo:text",
     "Informa se a criatura vive e está visível, quanta vida tem e o que faz agora. A criatura do elenco só informa viva e visível.")

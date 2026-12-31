@@ -13,6 +13,7 @@ extern "C" void* __wrap__Znwm(size_t size) {
 
 #include "../../src/actors/creature.hpp"
 #include "../../src/render/renderer.hpp"
+#include "../../src/world/weather.hpp"
 #include <nlohmann/json.hpp>
 #include <iostream>
 #include <map>
@@ -65,6 +66,11 @@ Room build(const Json& plan) {
     for (const auto& z : plan.at("zonas")) room.zones.push_back({{z[0],z[1]},{z[2],z[3]},z[4],"sala"});
     // Manchas: x, y, z, raio e slip; sem elas a sala é seca.
     for (const auto& m : plan.value("manchas",Json::array())) room.slicks.push_back({vector(m),m[3].get<float>(),m[4].get<float>()});
+    if (plan.contains("rampa")) { // O chão sobe isto por metro em X.
+        HeightGrid grid{.origin = {-16,-16},.spacing = 1,.nx = 32,.nz = 32,.heights = {},.material = "solo"};
+        for (int z = 0; z <= 32; ++z) for (int x = 0; x <= 32; ++x) grid.heights.push_back((x-16)*plan["rampa"].get<float>());
+        room.heightGrid = std::make_shared<HeightGrid>(std::move(grid));
+    }
     room.removed.assign(room.bodies.size(),0);
     return room;
 }
@@ -98,6 +104,7 @@ Json report(const Creature& c) {
     const glm::quat turn = c.orientation();
     Json out{{"pes",array(c.feet())},{"apoio",array(c.up())},{"giro",{turn.x,turn.y,turn.z,turn.w}},{"yaw",c.yaw()},
              {"centro",array(c.center())},{"decisao",d.act == Decision::Act::Conduct ? idOf(d.conduct) : label(d)},
+             {"decisao_ponto",array(d.point)},{"decisao_fonte",d.token},
              {"motivo",reason(d)},{"pose",idOf(c.pose())},{"viva",c.alive()},{"vida",c.wounds().life()},
              {"estagio",c.stage() < 0 ? "" : s.stages[c.stage()].id},{"forma",c.form() < 0 ? "" : s.forms[c.form()].id},
              {"mutacao",c.mutation() < 0 ? "" : s.mutations[c.mutation()].id},
@@ -110,8 +117,10 @@ Json report(const Creature& c) {
             {"habilidade",e.skill < 0 ? "" : s.skills[e.skill].id},{"parte",e.part < 0 ? "" : s.parts[e.part].id},
             {"estagio",e.stage < 0 ? "" : s.stages[e.stage].id},{"mutacao",e.mutation < 0 ? "" : s.mutations[e.mutation].id}});
     }
-    for (const auto& p : c.percepts()) out["percebe"].push_back({{"sentido",idOf(p.sense)},{"presenca",p.presence},{"forca",p.strength}});
-    for (const auto& m : c.memory()) out["memoria"].push_back({{"guarda",idOf(m.keep)},{"ponto",array(m.point)}});
+    for (const auto& p : c.percepts()) out["percebe"].push_back({{"sentido",idOf(p.sense)},{"presenca",p.presence},
+        {"forca",p.strength},{"fonte",p.source()},{"ponto",array(p.point)}});
+    for (const auto& m : c.memory()) out["memoria"].push_back({{"guarda",idOf(m.keep)},{"ponto",array(m.point)},
+        {"fonte",m.token},{"sentido",idOf(m.sense)}});
     for (size_t i = 0; i < s.parts.size(); ++i) if (c.wounds().usable(int(i))) out["usaveis"].push_back(s.parts[i].id);
     for (const auto& o : s.senses) out["sentidos"][idOf(o.sense)] = c.acuity(o.sense);
     for (size_t i = 0; i < s.skills.size(); ++i) out["poderes"][s.skills[i].id] = c.power(int(i));
@@ -143,6 +152,7 @@ Json run(const Json& script) {
     const bool reload = script.value("recarregar",false);
     Json frames = Json::array();
     size_t silent = 0;
+    std::vector<int> sources;
     for (const auto& step : script.at("passos")) {
         ambient.lamp = step.value("luz",.3f);
         ambient.day = step.value("sol",0.f);
@@ -157,7 +167,8 @@ Json run(const Json& script) {
             auto& emits = emissions.emplace_back();
             for (const auto& [sense,strength] : p.at("emite").items()) emits.push_back({*fromId<Sense>(sense),strength});
             foods.push_back(p.value("alimento",""));
-            presences.push_back({p.at("id"),vector(p.at("ponto")),.35f,emits,foods.back()});
+            const int id = p.at("id");
+            presences.push_back({id,vector(p.at("ponto")),.35f,emits,foods.back(),p.value("identidade",id)});
         }
         std::vector<Noise> noises;
         for (const auto& n : sounds) noises.push_back({vector(n.at("ponto")),n.at("forca")});
@@ -168,9 +179,20 @@ Json run(const Json& script) {
         navigation.updateGeometry(view);
         for (const auto& a : step.value("acoes",none)) act(*actors[a.at("criatura").get<size_t>()].creature,a);
         const int times = step.value("vezes",1);
+        std::optional<WeatherConditions> weather;
+        if (step.contains("clima")) {
+            const auto& climate = step["clima"];
+            weather.emplace(WeatherConditions{});
+            weather->windX = climate.value("ventoX",0.f);
+            weather->windZ = climate.value("ventoZ",0.f);
+            weather->precipitation = climate.value("chuva",0.f);
+            weather->visibility = climate.value("visibilidade",1500.f);
+            weather->temperature = climate.value("temperatura",14.f);
+        }
         for (int i = 0; i < times; ++i) {
             const World world{room,view,navigation,terrain,&acoustics,ambient,presences,
-                              i == 0 ? std::span<const Noise>(noises) : std::span<const Noise>()};
+                              i == 0 ? std::span<const Noise>(noises) : std::span<const Noise>(),
+                              weather ? &*weather : nullptr};
             Json frame = Json::array();
             for (auto& actor : actors) {
                 const size_t before = allocations;
@@ -181,9 +203,11 @@ Json run(const Json& script) {
                 if (!reload) continue;
                 Json saved;
                 actor.creature->save(saved,view.origin);
+                actor.creature->perceivedSources(sources);
                 const Json back = Json::parse(saved.dump());
                 actor.creature = std::make_unique<Creature>(*actor.species,actor.who);
                 actor.creature->restore(back,view.origin);
+                actor.creature->restorePerceivedSources(sources);
             }
             frames.push_back(std::move(frame));
         }

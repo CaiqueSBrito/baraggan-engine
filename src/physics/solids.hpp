@@ -2,6 +2,10 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 #include <glm/vec3.hpp>
+#include <chrono>
+#include <cstdint>
+#include <exception>
+#include <optional>
 #include <memory>
 #include <vector>
 
@@ -48,6 +52,35 @@ void terrainCells(const HeightGrid& grid, const OriginFrame& frame, const Area& 
 // fromFile true lê as alturas do descritor do pacote e só vale no worker; falha de I/O não cai em memória.
 JPH::ShapeRefC terrainShape(const HeightGrid& grid, const OriginFrame& frame, uint64_t cell, bool fromFile = false);
 std::vector<JPH::ShapeRefC> terrainShapes(const Room& room, const Area* area = nullptr);
+
+// Uma fila curta para os mundos Jolt que preparam terreno. A malha é local ao bloco; o BodyID continua de cada mundo.
+class TerrainCooker {
+public:
+    struct Geometry;
+    struct Work;
+    using Input = std::shared_ptr<const Geometry>;
+    using Ticket = std::shared_ptr<Work>;
+    struct Prepared {
+        JPH::ShapeRefC shape;
+        glm::dvec3 anchor;
+        std::exception_ptr error;
+        std::chrono::steady_clock::time_point finished;
+        double prepareMs;
+    };
+
+    static TerrainCooker& shared();
+    // Captura disposição e vias só quando a identidade/revisão muda. O worker nunca acessa a grade viva.
+    Input geometry(const std::shared_ptr<const HeightGrid>& grid);
+    // A fila não retém pedidos abandonados: mantenha o ticket enquanto o mesmo bloco for útil.
+    Ticket request(const Input& source, uint64_t cell, bool* shared = nullptr);
+    std::optional<Prepared> poll(const Ticket& ticket) const;
+    double latencySeconds() const;
+private:
+    TerrainCooker();
+    ~TerrainCooker();
+    struct State;
+    std::unique_ptr<State> state_;
+};
 
 // Colisores fixos da casa, em ordem estável. Com view, portas e móveis saem na pose exibida. Com area, só entram
 // os que tocam a área; os de fora nem contam no limite.

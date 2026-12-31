@@ -4,7 +4,7 @@
   "versao": 1,
   "titulo": "Clima por horário",
   "grupo": "Tempo",
-  "descricao": "O tempo muda em duas horas do dia, e a partida já começa com o que vale para a hora.",
+  "descricao": "O tempo da primeira hora vale desde seu início até a segunda hora, sem incluí-la; o intervalo pode cruzar a meia-noite. Fora dele vale o tempo da segunda hora.",
   "dono": "regra",
   "refs": {},
   "dados": {},
@@ -18,7 +18,7 @@
     },
     "tempo_1": {
       "titulo": "Tempo da primeira hora",
-      "descricao": "seco, chuva ou tempestade."
+      "descricao": "seco, chuva, tempestade ou natural."
     },
     "hora_2": {
       "titulo": "Segunda hora",
@@ -29,7 +29,7 @@
     },
     "tempo_2": {
       "titulo": "Tempo da segunda hora",
-      "descricao": "seco, chuva ou tempestade."
+      "descricao": "seco, chuva, tempestade ou natural."
     }
   },
   "graph": {
@@ -42,11 +42,8 @@
       {"id": "segundos_2", "type": "valor.calcular", "values": {"b": 3600}, "operacao": "vezes", "x": 292, "y": 164},
       {"id": "ler_hora_2", "type": "variavel.ler", "values": {}, "variavel": "hora_2", "x": 12, "y": 164},
       {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 572, "y": 316},
-      {"id": "entre", "type": "relogio.entre", "values": {}, "x": 572, "y": 414},
-      {"id": "se_entre", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 316},
-      {"id": "mudar_1", "type": "clima.mudar", "values": {}, "x": 1132, "y": 316},
+      {"id": "programar", "type": "clima.programar", "values": {}, "x": 1132, "y": 316},
       {"id": "ler_tempo_1", "type": "variavel.ler", "values": {}, "variavel": "tempo_1", "x": 852, "y": 438},
-      {"id": "mudar_2", "type": "clima.mudar", "values": {}, "x": 1132, "y": 438},
       {"id": "ler_tempo_2", "type": "variavel.ler", "values": {}, "variavel": "tempo_2", "x": 852, "y": 536}
     ],
     "edges": [
@@ -54,16 +51,13 @@
       ["ler_hora_1.valor", "segundos_1.a"],
       ["segundos_2.resultado", "chegou_2.hora"],
       ["ler_hora_2.valor", "segundos_2.a"],
-      ["segundos_1.resultado", "entre.de"],
-      ["segundos_2.resultado", "entre.ate"],
-      ["inicio.saida", "se_entre.entrada"],
-      ["chegou_1.saida", "se_entre.entrada"],
-      ["chegou_2.saida", "se_entre.entrada"],
-      ["entre.resultado", "se_entre.teste"],
-      ["se_entre.verdadeiro", "mudar_1.entrada"],
-      ["ler_tempo_1.valor", "mudar_1.tempo"],
-      ["se_entre.falso", "mudar_2.entrada"],
-      ["ler_tempo_2.valor", "mudar_2.tempo"]
+      ["segundos_1.resultado", "programar.de"],
+      ["segundos_2.resultado", "programar.ate"],
+      ["ler_tempo_1.valor", "programar.dentro"],
+      ["ler_tempo_2.valor", "programar.fora"],
+      ["inicio.saida", "programar.entrada"],
+      ["chegou_1.saida", "programar.entrada"],
+      ["chegou_2.saida", "programar.entrada"]
     ],
     "parameters": {},
     "variables": {

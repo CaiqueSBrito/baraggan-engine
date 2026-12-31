@@ -257,6 +257,60 @@ void refused(const char* graphs, const char* expected) {
     check(false, std::string{"aceitou: "} + graphs);
 }
 
+// Camadas autorais: peso por parâmetro com rampa, relógio próprio e as recusas.
+void camadas() {
+    const json graphs = json::parse(R"({"x":{"entry":"a","states":{"a":{"type":"auto"}},
+      "parameters":{"carga":{"type":"bool"},"dor":{"type":"float"}},
+      "layers":[
+       {"id":"fixa","clip":"sentar","mode":"override","weight":0.5,"mask":{"tronco":1,"cabeca":0}},
+       {"id":"carga","clip":"espanto","mode":"override","param":"carga","fade":0.5,"mask":{"bracos":1}},
+       {"id":"dor","clip":"sentar","mode":"additive","weight":0.8,"param":"dor","fade":0,
+        "mask":{"tronco":1},"reference":{"clip":"sentar","seconds":1}}]}})");
+    const auto definition = compile(graphs, Clips, "x");
+    const auto& mask = definition->boneLayers[0].mask;
+    check(mask[size_t(Region::Torso)] == 1.f && mask[size_t(Region::Head)] == 0.f && mask[size_t(Region::Arms)] < 0.f,
+          "máscara por região");
+    Instance instance{definition};
+    const auto layer = [&](size_t i) { return instance.boneLayers()[i]; };
+    check(layer(0).weight == .5f && layer(1).weight == 0.f && layer(2).weight == 0.f, "pesos iniciais");
+    instance.set("carga", 1.f);
+    instance.set("dor", 2.f);
+    instance.step(.25f);
+    check(near(layer(1).weight, .5f) && layer(1).seconds == 0.f, "entra em rampa, do começo do clipe");
+    check(near(layer(2).weight, .8f), "sem rampa, o peso segue o parâmetro limitado a 1");
+    instance.step(2.f);
+    check(near(layer(1).weight, 1.f) && near(layer(1).seconds, 1.f), "o clipe que não repete para no fim");
+    instance.set("carga", 0.f);
+    instance.step(.25f);
+    check(near(layer(1).weight, .5f), "sai em rampa");
+    instance.step(.25f);
+    instance.step(.25f);
+    check(layer(1).weight == 0.f, "apagada");
+    instance.set("carga", 1.f);
+    instance.step(.1f);
+    check(layer(1).seconds == 0.f, "recomeça ao reacender");
+
+    const auto one = [](const std::string& layer) {
+        return R"({"x":{"entry":"a","states":{"a":{"type":"auto"}},"parameters":{"t":{"type":"trigger"}},"layers":[)" +
+               layer + "]}}";
+    };
+    const std::string base = R"("id":"c","clip":"sentar","mode":"override","mask":{"tronco":1})";
+    const std::pair<std::string, const char*> wrong[]{
+        {one(R"({"id":"c","clip":"nada","mode":"override","mask":{"tronco":1}})"), "clipe 'nada'"},
+        {one(R"({"id":"c","clip":"sentar","mode":"override","mask":{"pernas":1}})"), "região desconhecida 'pernas'"},
+        {one(R"({"id":"c","clip":"sentar","mode":"override","mask":{"tronco":0}})"), "não alcança"},
+        {one(R"({"id":"c","clip":"sentar","mode":"additive","mask":{"tronco":1}})"), "precisa de uma pose"},
+        {one("{" + base + R"(,"reference":{"clip":"sentar"}})"), "só a camada aditiva"},
+        {one(R"({"id":"c","clip":"sentar","mode":"additive","mask":{"tronco":1},
+                 "reference":{"clip":"sentar","seconds":3}})"), "fora do clipe"},
+        {one("{" + base + R"(,"param":"t"})"), "float ou bool"},
+        {one("{" + base + R"(,"weight":2})"), "entre 0 e 1"},
+        {one("{" + base + "},{" + base + "}"), "ID repetido"},
+        {R"({"x":{"entry":"a","states":{"a":{"type":"graph","graph":"y"}}},
+             "y":{"entry":"b","states":{"b":{"type":"auto"}},"layers":[{)" + base + "}]}}", "como subgrafo"}};
+    for (const auto& [graph, why] : wrong) refused(graph.c_str(), why);
+}
+
 const json Trees = json::parse(R"({
  "reta":{"entry":"a","parameters":{"v":{"type":"float"}},"states":{"a":{"type":"blend1d","speed":"v","samples":[
    {"speed":3,"clip":"corrida"},{"speed":0,"clip":"repouso"},{"speed":1,"clip":"marcha"}]}}},
@@ -487,6 +541,393 @@ void recusas() {
     refused(R"({"x":{"entry":"a","states":{"a":{"type":"graph","graph":"y"}}},
         "y":{"entry":"b","states":{"b":{"type":"graph","graph":"x"}}}})", "subgrafo circular");
 }
+
+// Marcadores saem do relógio lógico: uma vez por execução e ciclo, e a retomada não perde nem repete.
+const json Timed = json::parse(R"({
+ "beber":{"duration":2,"loop":false,"markers":[{"id":"gole","time":1}]},
+ "passo":{"duration":1,"loop":true,"markers":[{"id":"pe","time":0.5},{"id":"virada","time":1}]},
+ "longo":{"duration":2,"loop":true,"markers":[{"id":"cedo","time":0.2},{"id":"tarde","time":1.5}]}})");
+const json Actions = json::parse(R"({
+ "sede":{"entry":"parado","parameters":{"beber":{"type":"trigger"},"parar":{"type":"trigger"},"mao":{"type":"bool"}},
+  "states":{"parado":{"type":"auto"},"bebendo":{"type":"clip","clip":"beber"}},
+  "transitions":[{"from":"parado","to":"bebendo","when":[{"param":"beber"}]},
+                 {"from":"bebendo","to":"parado","when":[{"param":"parar"}],"duration":1}],
+  "layers":[{"id":"gesto","clip":"beber","mode":"override","param":"mao","fade":0.5,"mask":{"bracos":1}}]},
+ "ronda":{"entry":"a","states":{"a":{"type":"clip","clip":"passo"}}},
+ "preso":{"entry":"a","parameters":{"ir":{"type":"trigger"}},
+  "states":{"a":{"type":"auto"},"b":{"type":"clip","clip":"beber"}},
+  "transitions":[{"from":"a","to":"b","when":[{"param":"ir"}],"duration":1,"interruptible":false}]},
+ "troca":{"entry":"a","parameters":{"ir":{"type":"trigger"}},
+  "states":{"a":{"type":"clip","clip":"passo"},"b":{"type":"clip","clip":"longo"}},
+  "transitions":[{"from":"a","to":"b","when":[{"param":"ir"}],"sync":true,"duration":1}]}
+})");
+
+// Os fatos em uma linha: o ID do marcador, "fim" ou "corte"; '*' se veio de camada.
+std::string told(const std::vector<Event>& events) {
+    std::string out;
+    for (const Event& event : events) {
+        out += event.kind == EventKind::Marker ? event.marker : event.kind == EventKind::End ? "fim" : "corte";
+        out += event.layer ? "* " : " ";
+    }
+    return out;
+}
+void heard(Instance& instance, const std::string& expected, const std::string& what) {
+    const std::string got = told(instance.take());
+    check(got == expected, what + ": esperado '" + expected + "', veio '" + got + "'");
+}
+
+void marcadores() {
+    const auto sede = compile(Actions, Timed, "sede");
+    const auto drinking = [&] {
+        Instance one{sede};
+        one.fire("beber");
+        one.step(0.f);
+        return one;
+    };
+
+    Instance exact = drinking();
+    const uint32_t first = exact.execution();
+    exact.step(.9f);
+    heard(exact, "", "antes do marcador");
+    check(exact.outcome(first) == Outcome::Running, "em curso");
+    exact.step(.1f);
+    heard(exact, "gole ", "no quadro do marcador");
+    exact.step(0.f);
+    heard(exact, "", "o mesmo instante não repete");
+    exact.step(1.f);
+    heard(exact, "fim ", "fim do clipe");
+    exact.step(5.f);
+    heard(exact, "", "parado no fim");
+    check(exact.outcome(first) == Outcome::Ended, "terminou");
+
+    Instance before = drinking();
+    const uint32_t cut = before.execution();
+    before.step(.9f);
+    before.fire("parar");
+    before.step(0.f);
+    heard(before, "corte ", "interrompido antes do marcador");
+    check(before.outcome(cut) == Outcome::Interrupted && before.sources().size() == 2, "a pose ainda sai em fade");
+    before.step(.5f);
+    heard(before, "", "a pose que sai não entrega");
+    before = Instance::restore(sede, json::parse(before.save().dump()));
+    before.step(100.f);
+    heard(before, "", "interrompido antes continua sem efeito depois de retomar");
+    check(before.outcome(cut) == Outcome::Interrupted, "o resultado sobrevive à retomada");
+
+    Instance after = drinking();
+    after.step(1.f);
+    heard(after, "gole ", "marcador antes da interrupção");
+    after.fire("parar");
+    after.step(0.f);
+    heard(after, "corte ", "interrompido depois");
+    for (int i = 0; i < 2; ++i) {
+        after = Instance::restore(sede, json::parse(after.save().dump()));
+        after.step(3.f);
+        heard(after, "", "retomar não repete");
+    }
+
+    Instance tie = drinking();
+    tie.step(.9f);
+    tie.fire("parar");
+    tie.step(.1f);
+    heard(tie, "gole corte ", "o marcador alcançado no passo sai antes do corte");
+
+    Instance half = drinking();
+    half.step(.5f);
+    Instance resumed = Instance::restore(sede, json::parse(half.save().dump()));
+    check(resumed.state() == "bebendo" && resumed.execution() == half.execution(), "mesma execução");
+    resumed.step(.5f);
+    heard(resumed, "gole ", "salvo antes do marcador, passa por ele uma vez");
+
+    Instance pending = drinking();
+    pending.step(1.f);
+    Instance kept = Instance::restore(sede, json::parse(pending.save().dump()));
+    heard(kept, "gole ", "o pendente volta junto");
+    heard(kept, "", "retirado uma vez");
+    kept.fire("parar");
+    kept.step(0.f);
+    kept.fire("beber");
+    kept.step(0.f);
+    heard(kept, "corte ", "nova execução");
+    check(kept.execution() > pending.execution(), "a execução é outra");
+    kept.step(1.f);
+    heard(kept, "gole ", "executado de novo, entrega de novo");
+
+    json moved = Timed;
+    moved["beber"]["markers"][0]["time"] = 1.8;
+    Instance eaten = drinking();
+    eaten.step(1.f);
+    heard(eaten, "gole ", "consumido");
+    Instance edited = Instance::restore(compile(Actions, moved, "sede"), eaten.save());
+    edited.step(.9f);
+    heard(edited, "", "o consumido vale pelo ID, mesmo movido para depois");
+
+    Instance late = drinking();
+    late.step(.5f);
+    moved["beber"]["markers"][0]["time"] = .2;
+    Instance advanced = Instance::restore(compile(Actions, moved, "sede"), late.save());
+    advanced.step(.9f);
+    heard(advanced, "", "adiantado para trás do progresso salvo não dispara atrasado");
+
+    Instance walk{compile(Actions, Timed, "ronda")};
+    walk.step(3.6f);
+    const auto long_ = walk.take();
+    check(told(long_) == "pe virada pe virada pe virada pe " && long_.back().cycle == 3,
+          "um passo longo entrega cada ciclo: " + told(long_));
+    Instance again = Instance::restore(walk.definition(), walk.save());
+    again.step(.4f);
+    heard(again, "virada ", "retomada no meio do ciclo");
+    Instance fine{compile(Actions, Timed, "ronda")};
+    for (int i = 0; i < 90; ++i) fine.step(1.f / 30.f);
+    heard(fine, "pe virada pe virada pe virada ", "soma de passos curtos");
+
+    Instance sync{compile(Actions, Timed, "troca")};
+    sync.step(.5f);
+    heard(sync, "pe ", "antes da troca");
+    sync.fire("ir");
+    sync.step(0.f);
+    heard(sync, "corte ", "entrada em fase não entrega o que já ficou para trás");
+    sync.step(.5f);
+    heard(sync, "tarde ", "o que está à frente sai");
+
+    Instance hand{sede};
+    hand.set("mao", 1.f);
+    hand.step(0.f);
+    hand.step(.9f);
+    heard(hand, "", "camada antes do marcador");
+    hand.set("mao", 0.f);
+    hand.step(0.f);
+    heard(hand, "corte* ", "camada interrompida");
+    hand.step(.2f);
+    heard(hand, "", "a camada que sai é muda");
+    hand.set("mao", 1.f);
+    hand.step(0.f);
+    check(hand.boneLayers()[0].seconds == 0.f, "um pedido novo recomeça a ação");
+    hand.step(1.f);
+    heard(hand, "gole* ", "camada pedida de novo");
+    Instance held = Instance::restore(sede, hand.save());
+    held.step(.5f);
+    heard(held, "", "camada retomada não repete");
+    held.step(1.f);
+    heard(held, "fim* ", "e termina");
+}
+
+// Comandos diretos: valem no step, pela mesma mistura e pelos mesmos fatos das transições, e sobrevivem à retomada.
+void comandos() {
+    const auto sede = compile(Actions, Timed, "sede");
+    Instance one{sede};
+    const json idle = one.save();
+    check(!one.request("sumiu") && !one.request("bebendo", -1.f) && !one.request("bebendo", NAN) &&
+              !one.setWeight("sumiu", 1.f) && !one.setWeight("gesto", 1.5f) && !one.setWeight("gesto", NAN) &&
+              one.save() == idle,
+          "comando recusado não muda nada");
+    check(one.request("bebendo") && one.state() == "parado", "o pedido só vale no step");
+    one.step(0.f);
+    check(one.state() == "bebendo", "estado pedido sem condição");
+    one.step(1.f);
+    heard(one, "gole ", "estado pedido entrega marcador");
+    const uint32_t first = one.execution();
+    one.request("bebendo");
+    one.step(0.f);
+    heard(one, "corte ", "pedir o corrente recomeça");
+    check(one.execution() > first && one.outcome(first) == Outcome::Interrupted, "outra execução");
+    one.step(1.f);
+    heard(one, "gole ", "a nova execução entrega de novo");
+    check(one.request("parado", 1.f, Curve::Linear), "volta ao automático");
+    one = Instance::restore(sede, json::parse(one.save().dump()));
+    one.step(0.f);
+    check(one.state() == "parado" && one.sources().size() == 2, "o pedido salvo vale depois da retomada");
+    heard(one, "corte ", "voltar ao automático corta o clipe");
+    one.step(.5f);
+    check(std::abs(one.sources()[1].alpha - .5f) < 1e-5f, "rampa pedida");
+    const uint32_t automatic = one.execution();
+    one.request("parado");
+    one.step(0.f);
+    check(one.execution() == automatic && !one.save().contains("request"), "pedir o automático corrente não recomeça");
+    heard(one, "", "nem gera fato");
+
+    Instance stuck{compile(Actions, Timed, "preso")};
+    stuck.fire("ir");
+    stuck.step(0.f);
+    stuck.request("a");
+    stuck.step(.5f);
+    check(stuck.state() == "b", "o pedido espera a mistura que não se interrompe");
+    stuck = Instance::restore(stuck.definition(), stuck.save());
+    stuck.step(.5f);
+    stuck.step(0.f);
+    check(stuck.state() == "a", "e vale quando ela termina");
+
+    Instance hand{sede};
+    check(hand.setWeight("gesto", .5f) && hand.boneLayers()[0].weight == 0.f, "o peso só anda no step");
+    hand.step(.125f);
+    check(std::abs(hand.boneLayers()[0].weight - .25f) < 1e-5f, "rampa autoral");
+    hand.step(1.f);
+    check(hand.boneLayers()[0].weight == .5f, "para no peso pedido");
+    heard(hand, "gole* ", "camada acesa pelo peso entrega");
+    hand = Instance::restore(sede, json::parse(hand.save().dump()));
+    hand.set("mao", 1.f);
+    hand.step(0.f);
+    check(hand.boneLayers()[0].weight == .5f, "o peso trocado volta e vence o parâmetro");
+    heard(hand, "", "sem repetir");
+    hand.setWeight("gesto", 0.f);
+    hand.step(0.f);
+    heard(hand, "corte* ", "peso zero interrompe com o parâmetro ligado");
+    hand.setWeight("gesto", std::nullopt);
+    hand.step(.25f);
+    check(hand.boneLayers()[0].weight == 1.f && !hand.save().contains("weights"), "o parâmetro volta a mandar");
+}
+
+#ifdef VIGILIA_DEVELOPMENT
+void inspecaoSemConsumo() {
+    const Catalog catalog = load(json{{"format", 1}, {"clips", Timed}, {"controllers", Actions}});
+    Controllers live;
+    live.bind("ana", catalog.controllers.at("sede"));
+    const Controllers& readonly = live;
+    check(readonly.find("ausente") == nullptr, "inspeção const de NPC ausente");
+    check(live.find("ana")->fire("beber") && live.find("ana")->set("mao", 1.f), "ação e camada aceitas");
+    live.step(0.f);
+    live.step(1.f);
+    const json before = live.save();
+    const json snapshot = readonly.find("ana")->inspect();
+    check(readonly.find("ana")->inspect() == snapshot && live.save() == before,
+          "inspeções repetidas não mudam o salvo");
+    check(snapshot["controller"] == "sede" && snapshot["transition"].is_null(), "controlador sem transição");
+    check(snapshot["parameters"]["mao"] == json{{"type", "bool"}, {"value", true}} &&
+              snapshot["parameters"]["beber"] == json{{"type", "trigger"}, {"value", false}},
+          "parâmetros e gatilho consumido");
+    bool drinking = false;
+    for (const auto& state : snapshot["states"])
+        if (state["id"] == "bebendo" && state["active"] == true) drinking = true;
+    check(drinking, "estado bebendo ativo");
+    check(snapshot["layers"].size() == 1 && snapshot["layers"][0]["id"] == "gesto" &&
+              snapshot["layers"][0]["weight"] == 1.f,
+          "camada gesto ligada");
+
+    const auto facts = live.take();
+    check(facts.size() == 2 && facts[0].first == "ana" && facts[1].first == "ana" &&
+              facts[0].second.kind == EventKind::Marker && facts[0].second.marker == "gole" &&
+              !facts[0].second.layer && facts[1].second.kind == EventKind::Marker &&
+              facts[1].second.marker == "gole" && facts[1].second.layer,
+          "marcadores do estado e da camada entregues em ordem");
+    check(live.take().empty(), "entrega retirada uma vez");
+    const json afterTake = live.save();
+    const json history = readonly.find("ana")->inspect();
+    check(history["events"] == json::array({describe(facts[0].second), describe(facts[1].second)}) &&
+              readonly.find("ana")->inspect() == history && live.save() == afterTake,
+          "histórico conserva a ordem sem alterar o salvo");
+
+    Controllers restored;
+    restored.bind("ana", catalog.controllers.at("sede"));
+    restored.restore(afterTake, catalog);
+    check(static_cast<const Controllers&>(restored).find("ana")->inspect()["events"].empty() &&
+              restored.take().empty(),
+          "retomada não repete entrega nem histórico");
+
+    check(live.find("ana")->fire("parar"), "parada aceita");
+    live.step(0.f);
+    const auto cut = live.take();
+    check(cut.size() == 1 && cut[0].first == "ana" && cut[0].second.kind == EventKind::Interrupted &&
+              !cut[0].second.layer,
+          "corte real entregue");
+    live.step(.25f);
+    const json blending = readonly.find("ana")->inspect();
+    const json& transition = blending["transition"];
+    check(transition["from"] == "bebendo" && transition["to"] == "parado" &&
+              transition["curve"] == "smooth" &&
+              std::abs(transition["progress"].get<float>() - .25f) < 1e-6f &&
+              std::abs(transition["weight"].get<float>() - .15625f) < 1e-6f,
+          "progresso e peso da transição suave");
+    float fromWeight = -1.f, toWeight = -1.f;
+    for (const auto& state : blending["states"]) {
+        if (state["id"] == "bebendo") fromWeight = state["weight"].get<float>();
+        if (state["id"] == "parado") toWeight = state["weight"].get<float>();
+    }
+    check(std::abs(fromWeight - .84375f) < 1e-6f && std::abs(toWeight - .15625f) < 1e-6f,
+          "pesos dos estados são complementares");
+
+    Controllers patrol;
+    patrol.bind("ana", catalog.controllers.at("ronda"));
+    std::vector<json> delivered;
+    for (int i = 0; i < 20; ++i) {
+        patrol.step(1.f);
+        for (const auto& [npc, event] : patrol.take()) {
+            check(npc == "ana", "marcador pertence à ronda");
+            delivered.push_back(describe(event));
+        }
+    }
+    check(delivered.size() == 40, "ronda entrega todos os quarenta fatos");
+    const json tail = std::vector<json>(delivered.end() - 32, delivered.end());
+    check(static_cast<const Controllers&>(patrol).find("ana")->inspect()["events"] == tail &&
+              patrol.take().empty(),
+          "histórico limitado aos últimos 32 fatos em ordem");
+    std::cout << "ok: inspeção sem consumo, transição e histórico limitado\n";
+}
+#endif
+
+void retomada() {
+    const Catalog catalog = load(json{{"format", 1}, {"clips", Timed}, {"controllers", Actions}});
+    Controllers live;
+    live.bind("ana", catalog.controllers.at("sede"));
+    live.find("ana")->fire("beber");
+    live.step(0.f);
+    live.step(.5f);
+    const json good = live.save();
+
+    live.step(.1f);
+    const json current = live.save();
+    const auto rejected = [&](const json& broken, const std::string& why) {
+        try {
+            live.restore(broken, catalog);
+        } catch (const std::invalid_argument& error) {
+            check(std::string{error.what()}.find(why) != std::string::npos, error.what());
+            check(live.save() == current, "a recusa não muda nada: " + why);
+            return;
+        }
+        check(false, "aceitou salvo sem " + why);
+    };
+    const auto broken = [&](const char* pointer, const json& value) {
+        json out = good;
+        out[json::json_pointer{pointer}] = value;
+        return out;
+    };
+    rejected(broken("/entities/ana/controller", "nada"), "'nada' não existe");
+    rejected(broken("/entities/ana/layers/0/state", "sumiu"), "'sumiu' não existe");
+    rejected(broken("/entities/ana/layers/0/clip", "outro"), "trocou de clipe");
+    rejected(broken("/format", 2), "formato");
+    rejected(broken("/entities/ana/request", json{{"state", "sumiu"}, {"duration", 0}, {"smooth", true}}),
+             "'sumiu' não existe");
+    rejected(broken("/entities/ana/weights", json{{"sumiu", 1}}), "'sumiu' não existe");
+    rejected(broken("/entities/ana/weights", json{{"gesto", 2}}), "fora da faixa");
+    rejected(broken("/entities/bia", json{{"controller", "nada"}}), "'nada'");
+
+    live.restore(nullptr, catalog);
+    check(live.find("ana")->state() == "parado", "save sem animação recomeça");
+    live.restore(good, catalog);
+    live.step(.5f);
+    const auto facts = live.take();
+    check(facts.size() == 1 && facts[0].first == "ana" && facts[0].second.marker == "gole", "retoma e entrega");
+
+    const uint32_t old = live.find("ana")->execution();
+    live.step(.1f);
+    live.bind("ana", catalog.controllers.at("ronda"));
+    const auto swapped = live.take();
+    check(swapped.size() == 1 && swapped[0].second.kind == EventKind::Interrupted &&
+              swapped[0].second.execution == old && live.find("ana")->execution() > old,
+          "trocar de controlador interrompe e segue a numeração");
+    const uint32_t changed = live.find("ana")->execution();
+    const json elsewhere = live.save();
+    live.bind("ana", catalog.controllers.at("sede"));
+    live.restore(json::parse(elsewhere.dump()), catalog);
+    check(live.find("ana")->definition()->id == "ronda" && live.find("ana")->execution() == changed,
+          "o controlador trocado volta pelo salvo");
+    live.bind("ana", catalog.controllers.at("sede"));
+    check(live.find("ana")->execution() == changed + 1, "e a numeração continua de onde estava");
+
+    Controllers unheard;
+    unheard.bind("bia", catalog.controllers.at("ronda"));
+    for (int i = 0; i < 10; ++i) unheard.step(1.f);
+    check(unheard.take().size() == 2, "sem quem retire, os fatos não acumulam");
+}
 } // namespace
 
 int main() {
@@ -503,6 +944,13 @@ int main() {
     sincronia();
     amostrasDaArvore();
     recusasDaArvore();
+    camadas();
+    marcadores();
+    comandos();
+    retomada();
+#ifdef VIGILIA_DEVELOPMENT
+    inspecaoSemConsumo();
+#endif
     std::cout << "ok: árvores 1D e 2D, emenda, continuidade dos pesos, fase comum, sync, interrupção e recusas\n";
     std::cout << "ok: dois NPCs independentes, prioridade e empate, 24 interrupções, subgrafo, vínculos, cópia, ciclo com espera, Automático sem amostras e 10 recusas\n";
 }

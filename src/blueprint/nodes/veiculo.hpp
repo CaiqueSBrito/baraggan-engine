@@ -16,6 +16,8 @@ struct VehicleControl {
     virtual bool engine() const = 0;
     virtual bool riding() const = 0;
     virtual glm::vec3 position() const = 0;
+    // Ponto local da cena: banco ocupado ou motorista quando vazio.
+    virtual glm::vec3 seatPosition() const = 0;
     virtual unsigned boardings() const = 0;
     virtual unsigned exits() const = 0;
     virtual unsigned parkings() const = 0;

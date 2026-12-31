@@ -24,6 +24,11 @@ VENN_BLUEPRINT_NODE("pessoa.carregada", "Pessoa carregada", "Pessoas", value, ""
 VENN_BLUEPRINT_NODE("npc.percebeu", "NPC percebeu", "NPCs", event, "", "sentido:text,grupo:text|saida:exec,npc:alvo,alvo:alvo,intensidade:number",
     "Começa quando um NPC vê, a até 12 m, ou ouve alguém do grupo. Só repete depois de 10 s sem perceber. A intensidade vai de 0 a 1.")
 VENN_BLUEPRINT_PIN("npc.percebeu", "sentido", "opções: visao, audicao")
+VENN_BLUEPRINT_NODE("ia.percebeu", "IA percebeu", "NPCs", event, "", "estimulo:text|saida:exec,npc:alvo,ponto:alvo,sentido:text,tipo:text,confianca:number",
+    "Sinaliza uma percepção nova; o ponto não segue a fonte e nenhuma identidade é retornada.")
+VENN_BLUEPRINT_PIN("ia.percebeu", "estimulo", "opções: pedido_ajuda, ruido")
+VENN_BLUEPRINT_NODE("ia.decidiu", "IA decidiu", "NPCs", event, "", "regra:text|saida:exec,npc:text,intencao:text",
+    "Dispara quando o NPC começa uma intenção nova, sem origem ou posição da pista.")
 VENN_BLUEPRINT_NODE("jogador.ferir", "Ferir jogador", "Jogador", action, "cena", "entrada:exec,perda:number!,gravidade:number!,sangramento:number,ponto:alvo,regiao:text|saida:exec",
     "Tira vida do jogador e abre uma ferida, de 0, leve, a 3, crítica, na região escolhida ou na mais perto do ponto.")
 VENN_BLUEPRINT_PIN("jogador.ferir", "perda", "0..100")

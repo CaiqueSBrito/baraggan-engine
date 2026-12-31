@@ -51,6 +51,8 @@ struct Targets {
     // As duas devolvem vazio quando fizeram e, quando não, a causa e o que fazer, sem mudar nada. O nó para com
     // "alvo.mostrar: <causa>" ou "alvo.mover: <causa>". O texto vale até a próxima chamada.
     virtual std::string_view show(const Target&, bool visible) = 0;
+    // O tamanho sobe até `amplitude` a mais e volta a cada `seconds`; zero para.
+    virtual std::string_view pulse(const Target&, float amplitude, float seconds) = 0;
     virtual std::string_view move(const Target&, const Target& to) = 0; // Para o piso de `to`.
 };
 

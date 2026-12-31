@@ -659,7 +659,7 @@ def validate(data, *, expected_id=None):
     label = _require_text(data['rotulo'], owner, 'rotulo')
     title = _require_text(data['titulo'], owner, 'titulo')
 
-    contract = _require_keys(data['contrato'], owner, 'contrato', CONTRACT_KEYS)
+    contract = _require_keys(data['contrato'], owner, 'contrato', CONTRACT_KEYS, optional=('moeda',))
     contractor = _require_text(contract['contratante'], owner, 'contrato.contratante')
     client = _require_text(contract['cliente'], owner, 'contrato.cliente')
     address = _require_text(contract['endereco'], owner, 'contrato.endereco')
@@ -762,7 +762,7 @@ def validate(data, *, expected_id=None):
     seen_traces = set()
     for i, item in enumerate(data['vestigios']):
         field = f'vestigios[{i}]'
-        _require_keys(item, owner, field, TRACE_KEYS)
+        _require_keys(item, owner, field, TRACE_KEYS, optional=('grupo', 'lavagem'))
         trace_id = _require_text(item['id'], owner, f'{field}.id')
         if not TRACE_RE.fullmatch(trace_id):
             raise Invalid(owner, f'{field}.id', f'id de vestígio inválido: {trace_id!r}',
@@ -771,13 +771,37 @@ def validate(data, *, expected_id=None):
             raise Invalid(owner, f'{field}.id', f'id de vestígio repetido: "{trace_id}"',
                           'Use um id único para cada vestígio.')
         seen_traces.add(trace_id)
-        traces.append({
+        trace = {
             'id': trace_id,
             'titulo': _require_text(item['titulo'], owner, f'{field}.titulo'),
             'nota': _require_text(item['nota'], owner, f'{field}.nota'),
             'posicao': _require_vec3(item['posicao'], owner, f'{field}.posicao'),
             'alcance': _require_number(item['alcance'], owner, f'{field}.alcance', positive=True),
-        })
+        }
+        if 'grupo' in item:
+            group = _require_text(item['grupo'], owner, f'{field}.grupo')
+            if not TRACE_RE.fullmatch(group):
+                raise Invalid(owner, f'{field}.grupo', f'grupo de vestígio inválido: {group!r}',
+                              'Use de 1 a 32 caracteres: letras minúsculas, dígitos ou hífen.')
+            trace['grupo'] = group
+        if 'lavagem' in item:
+            if 'grupo' not in item:
+                raise Invalid(owner, f'{field}.lavagem', 'lavagem exige grupo',
+                              'Informe um grupo para o vestígio lavável.')
+            wash = item['lavagem']
+            if isinstance(wash, bool) or not isinstance(wash, (int, float)) or not 0 < wash <= 1.e12 / 60.:
+                raise Invalid(owner, f'{field}.lavagem', 'dose de lavagem inválida',
+                              'Use um número maior que zero e menor ou igual a 1e12 / 60.')
+            trace['lavagem'] = float(wash)
+        traces.append(trace)
+
+    groups_with_dry_source = {trace['grupo'] for trace in traces
+                              if 'grupo' in trace and 'lavagem' not in trace}
+    for i, trace in enumerate(traces):
+        if 'lavagem' in trace and trace['grupo'] not in groups_with_dry_source:
+            raise Invalid(owner, f'vestigios[{i}].lavagem',
+                          'o grupo precisa de pelo menos uma alternativa não lavável',
+                          'Adicione uma fonte do mesmo grupo sem lavagem.')
 
     if cast == '' and not traces:
         raise Invalid(owner, 'vestigios', 'ocorrência sem elenco exige ao menos um vestígio',
@@ -795,6 +819,7 @@ def validate(data, *, expected_id=None):
             'pedido': request,
             'valor': payment,
             'desconto_dano': discount,
+            **({'moeda': _require_text(contract['moeda'], owner, 'contrato.moeda')} if 'moeda' in contract else {}),
         },
         'relogio': clock,
         'local': place,
@@ -998,6 +1023,7 @@ def create(
     pedido,
     valor,
     desconto=DEFAULT_DISCOUNT,
+    moeda=None,
     relogio=DEFAULT_CLOCK,
     olho=None,
     frente=None,
@@ -1104,6 +1130,7 @@ def create(
             'pedido': pedido,
             'valor': valor,
             'desconto_dano': desconto,
+            **({} if moeda is None else {'moeda': moeda}),
         },
         'relogio': relogio,
         'local': local,

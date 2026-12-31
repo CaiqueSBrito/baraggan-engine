@@ -1,5 +1,12 @@
 #include "population.hpp"
+#include "height_ray.hpp"
+#include "../actors/creature.hpp"
 #include "../render/renderer.hpp"
+#include <limits>
+#ifdef VIGILIA_DEVELOPMENT
+#include <format>
+#include <nlohmann/json.hpp>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -16,6 +23,8 @@ constexpr float kPlayerRadius = .35f, kOtherRadius = .3f, kOtherRange = 120.f;
 constexpr float kPersonTop = 1.8f, kHeadlightHeight = .62f;
 constexpr float kHeadlightDrop = .10471976f;  // 6 graus para baixo
 constexpr float kHeadlightPower = 9.f, kShotReach = 60.f;
+constexpr float kHornReach = 36.f, kAudible = .32f;
+constexpr float kBeamReach = 30.f, kBeamCos = .8660254f, kPeripheral = -.18f;
 
 const City& checkedCity(const std::shared_ptr<const City>& city) {
     if (!city) throw std::runtime_error("População sem cidade no cenário");
@@ -62,10 +71,95 @@ bool visible(const Room& room, glm::vec3 eye, glm::vec3 forward, glm::vec3 point
     });
 }
 
+bool terrainClear(const HeightGrid& grid, glm::dvec3 from, glm::vec3 direction, float reach) {
+    bool resident = true;
+    const auto hit = heightRay(grid,from,direction,reach,[&](uint32_t i, uint32_t j) {
+        if (resident)
+            if (const auto at = grid.supportVertexResident(i,j)) return *at;
+        // O resultado geométrico passa a ser descartado; um raio incerto não provoca reação.
+        resident = false;
+        return glm::dvec3(0);
+    });
+    return resident && !hit;
+}
+
 } // namespace
 
 Population::Population(const Room& room, std::span<const CharacterInfo> cast)
     : city_(room.city), room_(&room), traffic_(checkedCity(city_), room), passersby_(*city_, room, cast) {}
+
+void Population::perceive(const Scene& scene, glm::vec3 base) {
+    if (!scene.vehicle) return;
+    const StreetVehicle& vehicle = *scene.vehicle;
+    const bool horn = vehicle.hornSerial != hornSeen_;
+    hornSeen_ = vehicle.hornSerial;
+    const bool beams = vehicle.beam.has_value() && scene.view;
+    if (!(beams || (horn && scene.acoustics))) return;
+
+    const glm::vec3 source = glm::vec3(room_->frame.toLocal(GlobalPoint{vehicle.hornSource}).value);
+    const glm::vec2 offset(base.x, base.z), hornAt(source.x, source.z);
+    bool fieldReady = false;
+    Acoustics::Field direct;
+    const auto walkers = passersby_.walkers();
+    for (size_t i = 0; i < walkers.size(); ++i) {
+        const Walker& w = walkers[i];
+        if (!w.alive || w.scared || w.fleeing) continue;
+        const glm::vec2 p = w.p - offset;
+        const glm::vec2 toHorn = p - hornAt;
+        const bool canHear = horn && scene.acoustics && glm::dot(toHorn,toHorn) < kHornReach*kHornReach;
+        const bool canSee = beams && std::ranges::any_of(vehicle.beam->emitters,[&](glm::vec3 lamp) {
+            const glm::vec2 d = p - glm::vec2(lamp.x,lamp.z);
+            return glm::dot(d,d) < kBeamReach*kBeamReach;
+        });
+        if (!canHear && !canSee) continue;
+        float ground = 0.f;
+        if (room_->heightGrid) {
+            const auto sample = room_->heightGrid->sampleResident(room_->terrainXZ(p));
+            if (!sample) continue;
+            ground = sample->height;
+        }
+        const glm::vec3 head(p.x, ground + 1.48f*w.scale, p.y);
+
+        if (canSee) {
+            for (const auto emitter : vehicle.beam->emitters) {
+                const glm::vec3 d = head - emitter;
+                const float d2 = glm::dot(d,d);
+                if (d2 < .01f || d2 >= kBeamReach*kBeamReach) continue;
+                const float length = std::sqrt(d2);
+                if (glm::dot(d,vehicle.beam->direction) < kBeamCos*length) continue;
+                const glm::vec2 facing(std::sin(w.yaw),std::cos(w.yaw)), toward(-d.x,-d.z);
+                if (glm::dot(facing,toward) < kPeripheral*glm::length(toward) ||
+                    !venn::visible(*room_,*scene.view,emitter,head)) continue;
+                // Um carro entre o foco e o rosto também faz sombra. Os sólidos da frota estão em coordenadas mundiais.
+                const auto hides = [&](const Body& body) {
+                    return segmentBox({local(body,emitter+base),emitter.y+base.y},
+                                      {local(body,head+base),head.y+base.y},
+                                      {-body.half,body.bottom},{body.half,body.top},1e-4f,.9999f);
+                };
+                if (std::ranges::any_of(cars_,hides)) continue;
+                if (room_->heightGrid && !terrainClear(*room_->heightGrid,
+                    room_->frame.toGlobal(LocalPoint{emitter}).value, d/length, length)) continue;
+                passersby_.notice(i,StreetCue::Headlights,glm::vec2(emitter.x,emitter.z)+offset);
+                break;
+            }
+        }
+        if (!canHear) continue;
+        const float away = glm::distance(source,head);
+        if (away >= kHornReach*(1.f-kAudible)) continue;
+        auto sound = scene.acoustics->hear(direct,source,head);
+        if (sound.gain < 1.f) {
+            if (!fieldReady) {
+                // O som contorna obstáculos pelo mesmo campo, recíproco, para todos os ouvintes do pulso.
+                scene.acoustics->start(hornField_,source,kHornReach);
+                scene.acoustics->expand(hornField_,std::numeric_limits<int>::max());
+                fieldReady = true;
+            }
+            sound = scene.acoustics->hear(hornField_,source,head);
+        }
+        const float level = sound.gain*(.65f+.35f*sound.cutoff)*(1.f-away/kHornReach);
+        if (level >= kAudible) passersby_.notice(i,StreetCue::Horn,hornAt+offset);
+    }
+}
 
 void Population::step(float dt, const Scene& scene, bool watched) {
     // A cidade é global; a cena de entrada e a casa são locais. Converte a entrada para global e volta no fim.
@@ -90,15 +184,18 @@ void Population::step(float dt, const Scene& scene, bool watched) {
     }
 
     // O veículo de quem joga para o trânsito e desvia os pedestres.
-    if (scene.vehicle) for (Mover one : *scene.vehicle) {
+    const size_t vehicleStart = extra_.size();
+    if (scene.vehicle) for (Mover one : scene.vehicle->movers) {
         one.p += glm::vec2(base.x, base.z);
         extra_.push_back(one);
     }
+    const auto vehicle = std::span<const Mover>(extra_).subspan(vehicleStart);
 
     // Pedestres usam os carros do quadro anterior; o trânsito anda depois com os pedestres já no lugar.
     cars_.clear();
     traffic_.solids(cars_);
-    passersby_.step(dt, scene.hour, scene.rain, player, extra_, cars_, &traffic_, sees);
+    if (watched) perceive(scene,base);
+    passersby_.step(dt, scene.hour, scene.rain, player, extra_, cars_, &traffic_, sees, vehicle);
 
     movers_.clear();
     passersby_.movers(movers_);
@@ -143,6 +240,7 @@ std::span<const PlacedActor> Population::with(std::span<const PlacedActor> other
     for (std::size_t i = first; i < crowd_.size(); ++i) {
         PlacedActor& a = crowd_[i];
         a.feet -= base;
+        if (a.attention) *a.attention -= base;
         if (a.seat) a.seat->at -= base;
         if (a.reach) a.reach->point -= base;
     }
@@ -178,5 +276,27 @@ Population::Count Population::count() const {
     for (const Traffic::Car& c : traffic_.cars()) cars += c.active;
     return {people, cars, traffic_.idle()};
 }
+
+#ifdef VIGILIA_DEVELOPMENT
+nlohmann::json Population::inspect() const {
+    using Json = nlohmann::json;
+    Json cars = Json::array(), people = Json::array(), crossings = Json::array();
+    const auto fleet = traffic_.cars();
+    for (size_t i = 0; i < fleet.size(); ++i) {
+        const auto& car = fleet[i];
+        if (car.active) cars.push_back({{"slot",i},{"at",{car.p.x,car.p.y}},{"speed",car.speed},{"way",car.way},{"braking",car.braking}});
+    }
+    const auto crowd = passersby_.walkers();
+    for (size_t i = 0; i < crowd.size(); ++i) {
+        const auto& w = crowd[i];
+        if (w.alive) people.push_back({{"id",std::format("rua/{:02d}",i)},{"at",{w.p.x,w.p.y}},{"yaw",w.yaw},
+                                     {"waiting",w.act == Act::Wait},{"crossing",w.act == Act::Cross},
+                                     {"horns",w.heardHorns},{"beams",w.seenBeams}});
+    }
+    for (const auto& c : passersby_.crosswalks())
+        crossings.push_back({{"a",{c.a.x,c.a.y}},{"b",{c.b.x,c.b.y}},{"waiting",c.waiting},{"crossing",c.crossing}});
+    return {{"horn_serial",hornSeen_},{"walkers",std::move(people)},{"cars",std::move(cars)},{"crosswalks",std::move(crossings)}};
+}
+#endif
 
 } // namespace venn

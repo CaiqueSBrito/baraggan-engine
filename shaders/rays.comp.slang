@@ -75,8 +75,9 @@ Corners cornersOf(Piece piece, uint triangle, float2 at) {
 bool solid(Piece piece, uint triangle, float2 at) {
     Corners k = cornersOf(piece,triangle,at);
     float4 look = bytes(k.a,14);
-    if (piece.kind == Model) return look.b <= .5;
     float family = round(bytes(k.a,11).w*255.);
+    if (piece.kind == Model) return look.b <= .5 && (family != leafFamily ||
+        modelNormal.SampleLevel(float3(k.blend2(6),asfloat(k.a[8])),1.).a >= leafCutoff);
     if (piece.kind == Street && family == exteriorGlassFamily) return false;
     if (piece.kind == Street && family == leafFamily) {
         int layer = int(round(asfloat(k.a[8])));
@@ -181,7 +182,9 @@ float3 shadeHit(Piece piece, uint triangle, float2 at, float3x4 place, float3 p,
                                : smallColor.SampleLevel(float3(uv,float(-auxPage-1)),lod-2.).rgb;
         }
     }
-    float family = cast || model ? 0. : round(bytes(k.a,11).w*255.);
+    float family = cast ? 0. : round(bytes(k.a,11).w*255.);
+    if (model && family != leafFamily) family = 0.;
+    if (family == facadeFamily) family = 6.;
     // Como em room.vert: os instrumentos do veículo (peças, byte 200 em diante) só acendem com alimentação.
     if (piece.kind == House && family != 32. && round(bytes(k.a,13).w*255.) >= 200.) aux *= frame.cabin.w;
     bool pavementHeight = source == layer && family == concreteReliefFamily;
@@ -210,9 +213,12 @@ float3 shadeHit(Piece piece, uint triangle, float2 at, float3x4 place, float3 p,
     float size = max(dot(t,t),dot(u,u));
     if (size > 1e-18) N = normalize((slope.x*t + slope.y*u)*(rsqrt(size)*sign(dot(a,e1))) + max(slope.z,.001)*n);
     float3 V = -ray;
-    bool leaf = piece.kind == Street && family == leafFamily;
+    bool leaf = (piece.kind == Street || model) && family == leafFamily;
     if (leaf) detail.a = 0.;
-    if ((cast || leaf) && dot(n,V) < 0.) { // Verso de tecido, mecha ou folha.
+    if (leaf) {
+        n = leafFacing(n,V);
+        N = leafFacing(N,V);
+    } else if (cast && dot(n,V) < 0.) { // Verso de tecido ou mecha.
         n = -n;
         N = -N;
     }
@@ -353,11 +359,12 @@ void main(uint2 id : SV_DispatchThreadID) {
                              query.CommittedPrimitiveIndex(),query.CommittedTriangleBarycentrics(),
                              query.CommittedObjectToWorld3x4(),hit,ray.Direction,cone,pixel);
         }
+        if (frame.debug.x == 0) light = weatherFogAlong(light,ray.Origin,hit);
     } else {
         // Onde a superfície já borra a paisagem, o mesmo céu liso da sonda.
         float misty = smoothstep(.08,.30,surface.a);
-        light = misty < 1. ? landscape(valleyUV(ray.Direction,eye),float2(.002,0.),float2(0.,.002),0.) : float3(0.);
-        light = lerp(light,skyLight(),misty) *
+        light = misty < 1. ? landscape(valleyUV(ray.Direction,eye),float2(.002,0.),float2(0.,.002),0.,false) : float3(0.);
+        light = climateReflection(lerp(light,skyLight(),misty),ray.Direction,surface.a) *
                 skyReflectionScale(n,surface.a,pigments.SampleLevel(uv,0.).a);
     }
     // Um ponto muito claro não vira faísca numa superfície que o espalharia.

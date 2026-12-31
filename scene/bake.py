@@ -15,7 +15,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 from dataclasses import asdict, dataclass
-from functools import cached_property, lru_cache
+from functools import cached_property, lru_cache, wraps
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -24,6 +24,7 @@ import PIL
 from PIL import Image
 
 import acoustics
+import artifact_cache
 import architecture
 import bar_cmd_space
 import case_pickup
@@ -37,13 +38,13 @@ import project
 import scans
 import scenery
 import sectors
+import sky_pages
 import streets
 import unity_finishes
 import upholstery
 import vehicle
 import vehicle_visual
 from structure import bounds as box_bounds
-from valley import HDR_SKY, valley
 from engraving import engraving
 from grain import grain
 
@@ -51,7 +52,7 @@ from grain import grain
 SCENE_DIR = Path(__file__).resolve().parent
 # Numa engine instalada, a pasta dela pode ser só de leitura.
 BUILD_DIR = Path(os.environ.get('UMBRA_CACHE') or SCENE_DIR.parent / 'build' / 'dev')
-CACHE_DIR = BUILD_DIR / 'bake-cache'
+CACHE_DIR = None
 REPORT = BUILD_DIR / 'bake-report.json'
 LAYER_SIZE = 1024
 MAX_LAYERS = unity_finishes.ATLAS_LAYER_LIMIT
@@ -289,8 +290,81 @@ def replace(file, destination):
     os.replace(file.name, destination)
 
 
+def cache_directory():
+    if CACHE_DIR is not None:
+        return Path(CACHE_DIR)
+    if os.environ.get('UMBRA_CACHE'):
+        return Path(os.environ['UMBRA_CACHE']) / 'bake-cache'
+    return project.BUILD / 'dev' / 'bake-cache'
+
+
+def managed_cache():
+    from structure import Invalid
+    expected = project.BUILD / 'dev' / 'bake-cache'
+    directory = cache_directory()
+    if os.path.abspath(directory) != os.path.abspath(expected):
+        raise Invalid('cache', 'diretório', 'cache externo', 'Use o cache do projeto.', code='external_cache')
+    return directory
+
+
+def array_key(runtime, dependencies):
+    return digest(2, runtime, dependencies)
+
+
+def source_signature(path):
+    return stat_signature(path.stat())
+
+
+def stat_signature(stat):
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+
+
+_CACHE_HEADER_LIMIT = 8 * 1024 * 1024
+
+
+def _cache_json(file, *, line):
+    data = file.readline(_CACHE_HEADER_LIMIT + 1) if line else file.read(_CACHE_HEADER_LIMIT + 1)
+    if len(data) > _CACHE_HEADER_LIMIT or (line and not data.endswith(b'\n')):
+        raise ValueError('cabeçalho excede o limite ou está incompleto')
+    return json.loads(data)
+
+
+def array_header(file):
+    header = _cache_json(file, line=True)
+    if not isinstance(header, dict) or not isinstance(header.get('key'), str):
+        raise ValueError('cabeçalho inválido')
+    size, arrays = header.get('bytes'), header.get('arrays')
+    if type(size) is not int or size < 0 or not isinstance(arrays, list):
+        raise ValueError('índices inválidos')
+    for row in arrays:
+        if not isinstance(row, list) or len(row) != 3:
+            raise ValueError('índice inválido')
+        dtype, shape, offset = row
+        if not isinstance(dtype, str) or not isinstance(shape, list) or type(offset) is not int or offset < 0:
+            raise ValueError('índice inválido')
+        if any(type(n) is not int or n < 0 for n in shape):
+            raise ValueError('dimensão inválida')
+        dtype = np.dtype(dtype)
+        if dtype.hasobject or not dtype.itemsize or offset + math.prod(shape) * dtype.itemsize > size:
+            raise ValueError('matriz fora do arquivo')
+    if os.fstat(file.fileno()).st_size < file.tell() + size:
+        raise ValueError('arquivo incompleto')
+    return header
+
+
+def views_header(file):
+    entry = _cache_json(file, line=False)
+    if (not isinstance(entry, dict) or not isinstance(entry.get('signature'), list)
+            or len(entry['signature']) != 5 or any(type(n) is not int for n in entry['signature'])
+            or not isinstance(entry.get('views'), dict)
+            or any(not isinstance(k, str) or not isinstance(v, str) for k, v in entry['views'].items())):
+        raise ValueError('views inválidas')
+    return entry
+
+
 class Cache:
     def __init__(self):
+        self.directory = cache_directory()
         self.stats = defaultdict(Counter)
         self.rebuilt = defaultdict(set)
         self.runtime = (np.__version__, PIL.__version__, LAYER_SIZE)
@@ -306,7 +380,7 @@ class Cache:
         return digest(2, self.runtime, kind, resource, dependencies)
 
     def _path(self, kind, resource, suffix):
-        directory = CACHE_DIR / kind
+        directory = self.directory / kind
         return directory / (digest(resource) + suffix)
 
     def _miss(self, kind, label):
@@ -314,16 +388,22 @@ class Cache:
         self.rebuilt[kind].add(label)
 
     def arrays(self, kind, resource, dependencies, create, *, label=None):
+        with artifact_cache.activity(self.directory):
+            return self._arrays(kind, resource, dependencies, create, label=label)
+
+    def _arrays(self, kind, resource, dependencies, create, *, label=None):
         if kind in ('procedural', 'materials', 'sky') and self.bank is not None:
             found = self.bank.arrays(self.material_key(kind, resource, dependencies))
             if found is not None:
                 self.stats[kind]['hits'] += 1
                 return found
         path = self._path(kind, resource, '.bin')
-        key = digest(2, self.runtime, dependencies)
+        key = array_key(self.runtime, dependencies)
+        previous = None
         try:
             with path.open('rb') as file:
-                header = json.loads(file.readline())
+                header = array_header(file)
+                previous = header
                 if header['key'] == key:
                     size = header['bytes']
                     if os.name == 'posix' and size >= 1024 * 1024 and kind != 'geometry':
@@ -342,7 +422,7 @@ class Cache:
                                  for dtype, shape, offset in header['arrays'])
         except FileNotFoundError:
             pass
-        except (ValueError, KeyError) as error:
+        except (ValueError, KeyError, TypeError, OverflowError) as error:
             raise ValueError(f'cache inválido em {path}; remova a entrada e repita a preparação') from error
         self._miss(kind, resource if label is None else label)
         arrays = tuple(map(np.asarray, create()))
@@ -351,8 +431,14 @@ class Cache:
             entries.append((array.dtype.str, array.shape, end))
             end += -(-array.nbytes // 64) * 64  # Cada matriz começa alinhada.
         path.parent.mkdir(parents=True, exist_ok=True)
+        reason = ('missing' if previous is None else
+                  'runtime_changed' if 'runtime' in previous and previous['runtime'] != list(self.runtime) else
+                  'key_changed')
+        last_build = dict(reason=reason, previous_key=previous['key'] if previous is not None else None)
         with staged(path) as file:
-            file.write(encode(dict(key=key, bytes=end, arrays=entries)) + b'\n')
+            file.write(encode(dict(key=key, bytes=end, arrays=entries, owner='bake-v1', resource=resource,
+                                   label=label, runtime=self.runtime, dependency_key=digest(dependencies),
+                                   last_build=last_build)) + b'\n')
             for array in arrays:
                 if array.nbytes:
                     file.write(np.ascontiguousarray(array))
@@ -364,13 +450,86 @@ class Cache:
         return arrays
 
     def views(self, resource, signature):
-        path = self._path('glb', resource, '.json')
-        path.parent.mkdir(parents=True, exist_ok=True)
+        with artifact_cache.activity(self.directory):
+            path = self._path('glb', resource, '.json')
+            try:
+                with path.open('rb') as file:
+                    entry = views_header(file)
+                return path, entry['views'] if entry['signature'] == signature else {}
+            except FileNotFoundError:
+                return path, {}
+
+    def save_views(self, resource, signature, views):
+        with artifact_cache.activity(self.directory):
+            path = self._path('glb', resource, '.json')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with staged(path) as file:
+                file.write(encode(dict(signature=signature, views=views, owner='bake-v1', resource=resource)))
+                replace(file, path)
+
+    @staticmethod
+    def catalog_parts():
+        return {**{kind: '.bin' for kind in ('geometry', 'lighting', 'blocks', 'panorama', 'sky',
+                                              'procedural', 'materials', 'exterior')}, 'glb': '.json'}
+
+    def inspect_entry(self, file, part, filename, expected_key=None):
+        if part == 'glb' and expected_key is not None:
+            from structure import Invalid
+            raise Invalid('cache', 'chave', 'chave esperada não se aplica a views GLB',
+                          'Consulte a assinatura da fonte sem informar uma chave.', code='invalid_value')
+        corrupt = False
         try:
-            entry = house.read_json(path)
-            return path, entry['views'] if entry['signature'] == signature else {}
-        except FileNotFoundError:
-            return path, {}
+            header = views_header(file) if part == 'glb' else array_header(file)
+        except (ValueError, TypeError, KeyError, OverflowError, UnicodeError):
+            corrupt = True
+            try:
+                file.seek(0)
+                header = _cache_json(file, line=part != 'glb')
+                if not isinstance(header, dict):
+                    header = {}
+            except (ValueError, TypeError, UnicodeError):
+                header = {}
+        resource = header.get('resource')
+        try:
+            owned = (header.get('owner') == 'bake-v1' and 'resource' in header
+                     and filename == digest(resource) + self.catalog_parts()[part])
+        except (ValueError, TypeError, OverflowError):
+            owned = False
+        if part == 'glb' and (not isinstance(resource, str) or Path(resource).is_absolute()
+                              or '..' in Path(resource).parts):
+            owned = False
+
+        def valid_hash(value):
+            return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdefABCDEF' for c in value)
+
+        legacy = (not corrupt and not owned and 'owner' not in header
+                  and (all(valid_hash(value) for value in header['views'].values()) if part == 'glb'
+                       else valid_hash(header['key'])))
+        result = dict(state='corrupt' if corrupt else 'valid' if owned else 'legacy' if legacy else 'foreign',
+                      reason='invalid_format' if corrupt else None if owned else 'unowned', owned=owned)
+        if corrupt:
+            return result
+        for field in ('resource', 'label', 'dependency_key'):
+            if field in header:
+                result[field] = header[field]
+        if (owned or legacy) and 'last_build' in header:
+            result['last_build'] = header['last_build']
+        if part != 'glb':
+            result['stored_key'] = header['key']
+            if owned and header.get('runtime') != list(self.runtime):
+                result.update(state='miss', reason='runtime_changed')
+            elif owned and expected_key is not None:
+                result.update(state='hit' if header['key'] == expected_key else 'miss',
+                              reason=None if header['key'] == expected_key else 'key_changed')
+        elif owned:
+            try:
+                signature = source_signature(project.MODELS / resource)
+            except FileNotFoundError:
+                result.update(state='miss', reason='source_missing')
+            else:
+                if signature != header['signature']:
+                    result.update(state='miss', reason='source_changed')
+        return result
 
     def report(self):
         return {kind: dict(hits=counts['hits'], misses=counts['misses'],
@@ -465,7 +624,8 @@ class Glb:
             if stat.st_size < 12:
                 raise ValueError(f'{filename}: cabeçalho GLB 2 inválido')
             raw = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)
-        self.signature = [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+        self.signature = stat_signature(stat)
+        self.cache, self.resource = cache, filename
         self.view_path, self.view_keys = cache.views(filename, self.signature) if cache else (None, {})
         self.views_changed = False
         if len(raw) < 12 or struct.unpack_from('<4s2I', raw) != (b'glTF', 2, len(raw)):
@@ -498,10 +658,8 @@ class Glb:
         return self.view_keys[name]
 
     def save_views(self):
-        if self.views_changed:
-            with staged(self.view_path) as file:
-                file.write(encode(dict(signature=self.signature, views=self.view_keys)))
-                replace(file, self.view_path)
+        if self.views_changed and self.cache is not None:
+            self.cache.save_views(self.resource, self.signature, self.view_keys)
 
     def accessor_key(self, number):
         spec = self.data['accessors'][number].copy()
@@ -1083,10 +1241,15 @@ def procedural_layer(material):
     return layer
 
 
+FACADE_FAMILY = 22  # 6 + 16: tinta que só descasca onde o byte 51 ou a altura marcam desgaste.
+
+
 def grain_family(material):
     """Microdetalhe do shader: 3 madeira, 4 cal, 5 tecido, 6 cal com tinta descascada, 7 superfície acesa, 8 assoalho, 9 madeira pintada."""
     if material.get('painted'):
         return 9
+    if material.get('facade'):
+        return FACADE_FAMILY
     if material.get('peeling'):
         return 6
     if material.get('emission'):
@@ -1121,6 +1284,8 @@ def box_mesh(spec, layer, material, anchors=None):
               (1, 1, 0, 1, 2, -1), (1, -1, 0, 1, 2, 1),
               (2, 1, 0, -1, 1, -1), (2, -1, 0, 1, 1, -1))
     grids = []
+    hidden = tuple(spec.get('hidden', ()))
+    frames = tuple(frame for frame in frames if frame[:2] != hidden)
     for _, _, u_axis, _, v_axis, _ in frames:
         spacing = joinery.spacing(size[u_axis], size[v_axis])
         grids.append(joinery.grid(*(max(1, math.ceil(size[a] / spacing)) for a in (u_axis, v_axis))))
@@ -1156,7 +1321,7 @@ def box_mesh(spec, layer, material, anchors=None):
     return Mesh(vertices, indices)
 
 
-_SHAPE_FIELDS = ('size', 'grain', 'profile', 'panel', 'bevel')  # Com o centro, o que dá forma a uma caixa.
+_SHAPE_FIELDS = ('size', 'grain', 'profile', 'panel', 'bevel', 'hidden')  # Com o centro, o que dá forma a uma caixa.
 
 
 def house_box_meshes(cache, key, boxes, materials, origin=(0., 0., 0.), shapes=None):
@@ -1304,7 +1469,7 @@ def solve_light(library, mesh, yard, solved, shadow_indices, panes, lighting, la
                       vertex_mask.ctypes.data if vertex_mask is not None else None,
                       cell_mask.ctypes.data if cell_mask is not None else None, report(progress))
 
-    if groups is not None or run(library.trace_daylight, None):
+    if groups is not None or os.environ.get('BARAGGAN_BAKE_CPU') == '1' or run(library.trace_daylight, None):
         if result := run(library.bake_daylight, light_groups(mesh, yard, solved, volumes) if groups is None else groups):
             raise ValueError(f'falha na preparação de luz com Embree: {result}')
     return field
@@ -1399,6 +1564,8 @@ def prepare_light(cache, library, place, mesh, yard, solved, shadow_indices, pan
     key = digest(library.read_bytes(), source(solve_light),
                  mesh.vertices[:, :6], mesh.vertices[:, 8:10], shadow_indices,
                  panes, lighting, lamps, posts, reflectance, grid, volumes, yard, solved)
+    if os.environ.get('BARAGGAN_BAKE_CPU') == '1':
+        key = digest(key, 'cpu')
     data, field = cache.arrays('lighting', place, key, build, label='luz global')
     for columns in LIGHT_BYTES:
         vertices[:, columns] = data[:, columns.start - 36:columns.stop - 36]
@@ -1693,16 +1860,17 @@ def encoder_key():
     return digest((SCENE_DIR / 'blocks.cpp').read_bytes())
 
 
-def compress(cache, library, label, attr, pixels):
-    def create():
-        height, width = pixels.shape[:2]
-        blocks = np.empty(texture_bytes(width, height), dtype=np.uint8)
-        encode_texture = ctypes.CDLL(str(library.resolve())).compress_texture
-        encode_texture.argtypes = (ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
-        encode_texture.restype = None
-        encode_texture(pixels.ctypes.data, width, height, attr == 'base', blocks.ctypes.data)
-        return blocks,
+def _encode_blocks(library, attr, pixels):
+    height, width = pixels.shape[:2]
+    blocks = np.empty(texture_bytes(width, height), dtype=np.uint8)
+    encode_texture = ctypes.CDLL(str(library.resolve())).compress_texture
+    encode_texture.argtypes = (ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
+    encode_texture.restype = None
+    encode_texture(pixels.ctypes.data, width, height, attr == 'base', blocks.ctypes.data)
+    return blocks
 
+
+def compress(cache, library, label, attr, pixels):
     pixels = np.ascontiguousarray(pixels)
     if cache.bank is not None and cache.bank.encoder == encoder_key():
         page = cache.bank.compressed(pixels, attr)
@@ -1710,7 +1878,7 @@ def compress(cache, library, label, attr, pixels):
             cache.stats['blocks']['hits'] += 1
             return page
     key = digest(pixels, (SCENE_DIR / 'blocks.cpp').read_bytes())
-    return cache.arrays('blocks', (label, attr), key, create, label=label)[0]
+    return cache.arrays('blocks', (label, attr), key, lambda: (_encode_blocks(library, attr, pixels),), label=label)[0]
 
 
 HIGH_PAGES_HEADER = struct.Struct('<4sIQ128s')
@@ -1727,10 +1895,15 @@ def write_high_pages(out, pages, size, digest_, cache, library):
         out.write(HIGH_PAGES_ROW.pack(index,side,pos,both))
         pos += both
     for _, (side, glb, material, label) in ordered:
-        high = glb.material(material,side)
-        for attr in ('base','normal'):
-            out.write(compress(cache,library,f'{label}/{side}',attr,getattr(high,attr)))
-        del high
+        # Consulte o par BC7 antes de decodificar e filtrar as imagens 2K/4K do GLB.
+        def create():
+            high = glb.material(material, side)
+            return tuple(_encode_blocks(library, attr, np.ascontiguousarray(getattr(high, attr)))
+                         for attr in ('base', 'normal'))
+
+        key = (side, model_dependencies(glb, material), encoder_key())
+        for page in cache.arrays('blocks', (label, side), key, create, label=label):
+            out.write(page)
     if out.tell() != pos:
         raise ValueError('tamanho inesperado ao gravar páginas BC7 de alta resolução')
 
@@ -1755,7 +1928,7 @@ def write_package(out, prefix, solid, windows, layers, layer_names, resident, fi
         indices.append(unique[id(layer)])
     with ThreadPoolExecutor(max_workers=4) as pool:
         pages = list(pool.map(blocks, requests))
-    sky = sky_pages(cache, library)
+    sky = sky_pages.pages(cache, library)
     if (not 0 <= resident <= len(layers) or any(page.nbytes != LAYER_BYTES for page in pages)
             or len(sky) != 3 or any(page.nbytes != texture_bytes(*PANORAMA_SIZE) for page in sky)):
         raise ValueError('dimensões inválidas no atlas BC7')
@@ -1774,20 +1947,6 @@ def write_package(out, prefix, solid, windows, layers, layer_names, resident, fi
     if write(handle, addresses, len(layers), resident, LAYER_BYTES, THUMBNAIL_BYTES,
              field.ctypes.data, field.nbytes, (ctypes.c_void_p * 3)(*(page.ctypes.data for page in sky)), sky[0].nbytes):
         raise OSError(ctypes.get_errno(), 'falha ao gravar o atlas de materiais')
-
-
-def sky_pages(cache, library):
-    dependency = (PANORAMA_SIZE, source(inspect.getmodule(valley)), file_stamp(HDR_SKY))
-
-    def build():
-        day, dusk, night, foliage = cache.arrays('panorama', 'vale', dependency, lambda: valley(*PANORAMA_SIZE))
-        rgba = np.empty((*foliage.shape, 4), dtype=np.uint8)
-        rgba[..., 3] = foliage
-        for name, image in (('dia', day), ('entardecer', dusk), ('noite', night)):
-            rgba[..., :3] = image
-            yield compress(cache, library, f'vale: {name}', 'base', rgba)
-
-    return cache.arrays('sky', 'vale', (dependency, encoder_key()), build)
 
 
 BUILTIN_LAYERS = ('vidro', 'linho', 'atlas de evidências',
@@ -1895,14 +2054,67 @@ def material_layer(cache, materials, material):
                         lambda: procedural_layer(spec), label=material)
 
 
+_FACADE_TONES = {'paint_ochre': [166, 153, 126]}  # Ocre lavado de sol e chuva; os demais seguem a tinta.
+
+
+def facade_wear(vertices, panes, plans):
+    """Desgaste da pintura externa por vértice, de 0 a 255: sob janelas, nas quinas e sob o beiral.
+
+    A base da parede fica com o shader, que a mede pela altura."""
+    def fade(distance, near, far):
+        t = np.clip((far - distance) / (far - near), 0, 1)
+        return t * t * (3 - 2*t)
+
+    x, y, z = vertices[:, :3].T
+    wear = np.zeros(len(vertices), dtype=np.float32)
+    for center, horizontal, vertical in panes:
+        across = 0 if abs(horizontal[0]) > abs(horizontal[2]) else 2
+        half = abs(horizontal[across])
+        near = np.flatnonzero(np.abs(vertices[:, 2-across] - center[2-across]) < .3)
+        side = fade(np.abs(vertices[near, across] - center[across]), half - .1, half + .25)
+        below = center[1] - abs(vertical[1]) - y[near]
+        wear[near] = np.maximum(wear[near], .85 * side * fade(below, .1, .95) * (below > -.1))
+    for plan in plans:
+        px, _, pz = plan.building.entities[plan.building.id].components['position']
+        for level, rects in enumerate(plan.outlines):
+            floor = 3*level
+            storey = np.flatnonzero((y > floor - .1) & (y < floor + 3.1))
+            points = {(round(a, 3), round(b, 3)) for x0, z0, x1, z1 in rects for a in (x0, x1) for b in (z0, z1)}
+            for a, b in points:
+                filled = sum(any(x0 < a+dx < x1 and z0 < b+dz < z1 for x0, z0, x1, z1 in rects)
+                             for dx in (-.02, .02) for dz in (-.02, .02))
+                if filled == 1:  # Só a quina que avança para fora.
+                    wear[storey] = np.maximum(wear[storey], .7 * fade(
+                        np.hypot(x[storey] - a - px, z[storey] - b - pz), .1, .65))
+            if level + 1 == len(plan.outlines):
+                inside = np.zeros(len(storey), dtype=bool)
+                for x0, z0, x1, z1 in rects:
+                    inside |= ((x[storey] > x0+px-.3) & (x[storey] < x1+px+.3)
+                               & (z[storey] > z0+pz-.3) & (z[storey] < z1+pz+.3))
+                wear[storey] = np.maximum(wear[storey], .6 * inside * fade(floor + 3 - y[storey], .05, .45))
+    return np.rint(255*wear).astype(np.uint8)
+
+
 def material_catalog(scene=None):
     """Catálogo efetivo de materiais da cena: os da cena somados aos das peças do bairro. Sem `scene`, lê o scene.json."""
     if scene is None:
         scene = house.read_json(SCENE_DIR / 'scene.json')
-    return scans.resolve(scene['materials'] | architecture.MATERIALS | grounds.MATERIALS |
+    facades = {architecture.FACADE + color: dict(
+        color=_FACADE_TONES.get(color, scene['materials'][color]['color']), roughness=.92, metalness=0,
+        pattern='plaster', scan='tinta-fina', facade=True) for color in scenery.COLORS}
+    return scans.resolve(scene['materials'] | facades | architecture.MATERIALS | grounds.MATERIALS |
                          case_pickup.MATERIALS | scenery.MATERIALS | streets.MATERIALS, scene['scans'])
 
 
+def cache_activity(function):
+    @wraps(function)
+    def run(*args, **kwargs):
+        with artifact_cache.activity(cache_directory()):
+            return function(*args, **kwargs)
+    return run
+
+
+@cache_activity
 def bake(scene, plan, library, output, room=None, removed=(), *, concealed=frozenset(), report_path=None,
          progress=lambda stage, share: None, loaded=None, textures=None):
     """Grava o pacote. `progress(etapa, parcela)` acompanha o preparo, de 0 a 1.
@@ -2108,21 +2320,27 @@ def bake(scene, plan, library, output, room=None, removed=(), *, concealed=froze
         for material in (*house_mesh.RESERVED, *case_pickup.LAYERS):
             procedural_index(material)
     ground_layers = {key: procedural_index(key) for key in grounds.MESH_MATERIALS}
-    lots = [((0., 0., 0.), plan.outlines, plan.entrances)] if neighborhood is None else neighborhood.lots()
-    for number, (position, outlines, entrances) in enumerate(lots):
+    lots = ([((0., 0., 0.), plan.outlines, plan.entrances, plan.facade, None)] if neighborhood is None
+            else neighborhood.lots())
+    for number, (position, outlines, entrances, facade, variant) in enumerate(lots):
         if far and list(structure_plans)[number] in far:
             continue
-        key = 'grounds' if neighborhood is None else ('lote', outlines, tuple(map(tuple, entrances)))
+        key = 'grounds' if neighborhood is None else ('lote', outlines, tuple(map(tuple, entrances)), facade)
+        lot_layers = ground_layers | {grounds._PLASTER: procedural_index(facade)}
+        meters = materials[facade]['scan']['meters'] if 'scan' in materials[facade] else 1.
         if relief:
             key = 'terrain-lot', key
-            build = lambda: grounds.meshes(make_mesh, ground_layers, outlines, entrances, terrain=True)
+            build = lambda: grounds.meshes(make_mesh, lot_layers, outlines, entrances, terrain=True, meters=meters)
         else:
-            build = lambda: grounds.meshes(make_mesh, ground_layers, outlines, entrances)
-        outside = cached_meshes(cache, key, (source(grounds, make_mesh), ground_layers, outlines, entrances),
+            build = lambda: grounds.meshes(make_mesh, lot_layers, outlines, entrances, meters=meters)
+        outside = cached_meshes(cache, key, (source(grounds, make_mesh), lot_layers, meters, outlines, entrances),
                                 build, label='terreno')
         if any(position):
             for part in outside:
                 part.vertices[:, :3] += position
+        if variant is not None:
+            finished.extend((part, variant) for part in outside
+                            if len(part.vertices) and part.vertices[0, 8] == lot_layers[grounds._PLASTER])
         meshes.extend(built(outside))
         skipped.update(map(id, outside))
         if homes is not None:
@@ -2647,6 +2865,8 @@ def bake(scene, plan, library, output, room=None, removed=(), *, concealed=froze
         half = np.abs(horizontal) + np.abs(vertical)
         inside = np.all(np.abs(delta) <= half + .101, axis=1)
         damp[frames[inside]] = 255
+    walls = np.flatnonzero(detail == FACADE_FAMILY)
+    damp[walls] = facade_wear(vertices[walls], panes, structure_plans.values())
     windows = Mesh(np.empty((0, solid.vertices.shape[1]), dtype='<f4'), np.empty(0, dtype='<u4'))
     if len(panes) and homes is None:
         windows, = cached_meshes(cache, 'glazing', digest(panes, source(glazing, make_mesh, unit_vectors, join_meshes)),

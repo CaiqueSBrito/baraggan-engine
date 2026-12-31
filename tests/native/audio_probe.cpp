@@ -97,6 +97,7 @@ Json run(const Json& script) {
     size_t blocks = 0, inside = 0;
     float rain = 0;
     bool muted = false;
+    VehicleSound vehicle;
     const auto clock = [] { return std::chrono::steady_clock::now(); };
     const auto since = [&](auto start) { return std::chrono::duration<double,std::micro>(clock()-start).count(); };
     std::vector<int> loops;
@@ -165,6 +166,14 @@ Json run(const Json& script) {
         else if (op == "recomecar") audio->reset();
         else if (op == "mudo") muted = step.at("sim");
         else if (op == "chuva") rain = step.at("nivel");
+        else if (op == "cabine") {
+            vehicle.position = vector(step.at("fonte"));
+            vehicle.opening = step.at("abertura");
+            vehicle.cabin = step.at("dentro");
+            vehicle.radio = step.at("radio");
+        }
+        else if (op == "trovao") audio->thunder(step.at("atraso"),step.at("nivel"));
+        else if (op == "volume_ambiente") audio->setVolumes({.ambient = step.at("nivel")});
         else if (op == "falar") {
             speech = step.at("texto").get<std::string>();
             remaining = step.at("resta").get<float>();
@@ -181,7 +190,7 @@ Json run(const Json& script) {
             for (int i = 0; i < step.at("vezes"); ++i) {
                 const auto before = clock();
                 acoustics->update(view);
-                audio->update(view.eye,view.forward,rain,muted);
+                audio->update(view.eye,view.forward,rain,muted,vehicle);
                 thinking += since(before);
                 if (!speech.empty()) {
                     const auto shape = audio->voice(0,mouth,speech.c_str(),std::max(remaining,0.f));

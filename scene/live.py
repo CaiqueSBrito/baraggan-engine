@@ -1,6 +1,7 @@
 """Uma janela de desenvolvimento por projeto e usuário, sem porta de rede."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -22,7 +23,7 @@ WEATHER = ('dry', 'rain', 'storm')
 SECTIONS = ('residents', 'inventory', 'contract', 'evidence', 'player', 'dialogue', 'doors', 'npcs', 'creatures',
             'hint', 'message', 'clock', 'power', 'interface', 'vehicle')
 ITEM = ('take', 'store', 'equip', 'stow', 'carry')
-CASE = ('state', 'act', 'wait', 'why', 'journey')  # falha estruturada em vez de lançar
+CASE = ('state', 'act', 'wait', 'why', 'journey', 'drive')  # falha estruturada em vez de lançar
 CONTRACT_ACTIONS = ('accept', 'travel', 'mark', 'start', 'suspend', 'conclude', 'abandon')
 
 
@@ -127,6 +128,8 @@ def launch(address, log, *, validation=False, case=None, jogo=None, weather=None
         import pack
 
         pack.ensure()
+        from animation_controller_prepare import ensure
+        ensure()
         module = native_module.arguments() if project.world_path() is not None else []
         command = [BUILD / ENGINE_EXE, *module, '--packages', str(project.BUILD), '--no-hud']
     if size and not case:
@@ -256,6 +259,13 @@ def handle(args):
     if action in ('connect', 'start'):
         return start(args.validation, args.case, args.weather, jogo=args.jogo, headless=args.headless,
                      data=args.data, size=args.size)
+    if action == 'drive':
+        for name, low, high in (('seconds', 0, 30), ('throttle', 0, 1), ('brake', 0, 1), ('steer', -1, 1)):
+            value = getattr(args, name)
+            if not math.isfinite(value) or not low <= value <= high or (name == 'seconds' and value == 0):
+                raise ValueError(f'--{name} fora da faixa válida')
+        return request('drive', wait=args.seconds, seconds=args.seconds, throttle=args.throttle,
+                       brake=args.brake, steer=args.steer, handbrake=args.handbrake)
     if action in CASE:
         return play(args)
     values = {}
@@ -288,6 +298,8 @@ def handle(args):
             raise ValueError('A captura requer caminho .png')
         path.parent.mkdir(parents=True, exist_ok=True)
         values['path'] = str(path)
+    elif action == 'animation':
+        return request('animation', npc=args.npc)
     elif action == 'population':
         if args.hour is not None:
             values['hour'] = args.hour
@@ -334,6 +346,12 @@ def register(commands):
     connect.add_argument('--headless', action='store_true', help='Abrir sem servidor gráfico')
     connect.add_argument('--data', metavar='PATH', help='Pasta isolada para XDG_DATA_HOME')
     connect.add_argument('--size', metavar='WxH', help='Tamanho inicial da janela (ex.: 1280x720)')
+    drive = actions.add_parser('drive', help='Controlar o veículo durante um intervalo de simulação')
+    drive.add_argument('--seconds', type=float, required=True, help='Duração em segundos: maior que 0 e até 30')
+    drive.add_argument('--throttle', type=float, default=0, help='Acelerador entre 0 e 1')
+    drive.add_argument('--brake', type=float, default=0, help='Freio entre 0 e 1')
+    drive.add_argument('--steer', type=float, default=0, help='Direção entre -1 e 1')
+    drive.add_argument('--handbrake', action='store_true', help='Acionar o freio de mão')
     menu_cmd = actions.add_parser('menu', help='Consultar ou operar as telas de título, pausa e opções')
     menu_group = menu_cmd.add_mutually_exclusive_group()
     menu_group.add_argument('--choose', metavar='ID', help='Acionar o item pelo identificador')
@@ -353,6 +371,8 @@ def register(commands):
     population.add_argument('--hour', type=float, help='Relógio livre em horas')
     population.add_argument('--shot', type=float, nargs=2, metavar=('X', 'Z'), help='Tiro no chão, em metros')
     population.add_argument('--settle', type=float, metavar='SEGUNDOS', help='Corre a simulação antes de ver')
+    actions.add_parser('animation', help='Inspecionar a animação de um NPC em execução').add_argument(
+        '--npc', required=True, metavar='ID', help='ID da instância na cena')
     actions.add_parser('debug').add_argument('value', help='Modo de render debug, número ou off')
     capture = actions.add_parser('capture')
     capture.add_argument('path', type=Path, nargs='?')

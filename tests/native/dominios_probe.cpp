@@ -54,6 +54,8 @@ struct SceneBench final : ItemsBench, Session {
         canvas.drawn = &drawn;
         keys.adopt(room.blueprints.get());
         scene.session = this;
+        if (const auto folder = plan.find("diretorio_inteligencia"); folder != plan.end() && folder->is_string())
+            player->bindCognition(folder->get_ref<const std::string&>());
         open(domainOpeners,&dust,&package);
         targets.add([this](std::vector<Being>& out) { scene.people->beings(out); });
         targets.add([this](std::vector<Being>& out) { beastsBeings(*scene.beasts,out); });

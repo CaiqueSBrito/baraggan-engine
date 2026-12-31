@@ -32,6 +32,7 @@ enum class Op : std::uint8_t {
     ReadVariable, WriteVariable,
     NpcActivated, NpcNear, NpcArrived, NpcWalk, NpcStop, NpcFace, NpcFacePlayer,
     NpcAnimate, NpcFall, NpcMood, NpcGesture, NpcMovement, NpcSpeak, NpcDistance, NpcWalking, NpcMark, NpcUnmark,
+    AnimationPlay, AnimationStop, AnimationWait, AnimationParameter, AnimationTrigger, AnimationState, AnimationWeight, AnimationController,
     Fact, // Evento que chega por Signal: o nó ouve o que o sistema dele avisa.
     ActionAsked, ActionPass, ActionHold, Entered, AimChanged, ForEach,
     TargetValue, TargetStore, TargetDeadline, TargetPick, Calculate,
@@ -54,6 +55,7 @@ struct PinSpec {
     std::string_view name;
     PinType type = PinType::Exec;
     bool required = false;
+    bool nonempty = false;
     bool limited = false; // Só aceita de `low` a `high`.
     double low = 0, high = 0;
     std::vector<std::string_view> options; // Vazio: qualquer texto.
@@ -112,6 +114,7 @@ struct EventInfo {
     std::string_view target;
     EventId event = 0;
     int filter = -1, group = -1; // Pinos comparados com Signal::filter e Signal::about.
+    int animatedNpc = -1; // Referência opcional dos eventos de animação.
 };
 
 struct Variable {

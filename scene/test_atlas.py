@@ -18,10 +18,10 @@ def _spec(color):
     return dict(color=color, roughness=.5, metalness=0)
 
 
-def _glb(path, color):
+def _glb(path, color, side=4):
     """GLB mínimo: um triângulo de 20 cm com textura lisa."""
     image = io.BytesIO()
-    Image.new('RGB', (4, 4), color).save(image, 'PNG')
+    Image.new('RGB', (side, side), color).save(image, 'PNG')
     data = image.getvalue()
     corners = struct.pack('<9f', 0, 0, 0, .2, 0, 0, 0, .2, 0)
     binary = corners + data + bytes(-len(data) % 4)
@@ -124,6 +124,23 @@ class AtlasTests(unittest.TestCase):
         scene = (bake.SCENE_DIR / 'scene.json').resolve()
         self.assertIn('procedural: a', textures.sources()[scene])
         self.assertIn(6, textures.refresh([scene]))
+
+    def test_high_pages_reuse_and_invalidate_when_the_source_image_changes(self):
+        path = self.folder / 'placa.glb'
+        library = Path(__file__).resolve().parents[1] / 'build' / 'libdaylight.so'
+
+        def pages():
+            output = io.BytesIO()
+            bake.write_high_pages(output, {7: (2048, bake.Glb(path), 0, 'placa')},
+                                  123, 'abc', bake.Cache(), library)
+            return output.getvalue()
+
+        _glb(path, (255, 0, 0), 2048)
+        red = pages()
+        self.assertEqual(pages(), red)
+        path.unlink()
+        _glb(path, (0, 0, 255), 2048)
+        self.assertNotEqual(pages(), red)
 
     def test_unseen_model_is_appended_and_its_new_texture_keeps_the_id(self):
         _glb(self.folder / 'vaso.glb', (255, 0, 0))

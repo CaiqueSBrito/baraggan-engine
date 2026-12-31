@@ -40,7 +40,7 @@ struct WeaponGesture {
 // Como o corpo anda e espera; que estilos cada uma usa está no perfil de movimento.
 enum class Posture { Normal, Crouched, Limping, Armed };
 enum class Mood { Neutral, Fear, Anger, Joy, Pain };
-enum class Gaze { Free, Player, Ahead }; // Olha quem chega perto, segue o jogador de longe ou só à frente.
+enum class Gaze { Free, Player, Ahead, Perceived }; // Olha quem chega perto, segue o jogador de longe, só à frente ou ao ponto percebido.
 struct Face {
     Mood mood{};
     float amount = 1.f; // 0 a 1.
@@ -97,6 +97,7 @@ struct BanePose {
     std::string_view held; // Aparelho na mão dele; vazio: nada.
     std::string_view light; // Lanterna na mão dele; vazia: nada.
     std::string_view state; // Estado livre do movimento; vazio: automático.
+    animation::Playback controller{};
     std::optional<glm::vec2> wishVelocity; // m/s desejada no mundo XZ; vazio usa fallback reativo.
     std::optional<Sights> sights;          // Com modelo de vista no pacote; o corpo só aparece em sombras e reflexos.
     // Sentado num veículo: o quadril vai a `seat`, o corpo se volta com `facing` e os pés vão a `feet`, no mundo.
@@ -148,6 +149,8 @@ struct PlacedActor {
     std::optional<glm::vec2> wishVelocity; // m/s desejada no mundo XZ; vazio usa fallback reativo.
     bool concealed{}; // Camada oculta: o corpo existe para o jogo e não é desenhado.
     animation::Playback controller; // Máquina de estados de animação; vale até o próximo passo dela.
+    std::string_view held; // Aparelho do elenco preso à mão dele; vazio: nada. Só precisa durar a chamada de animate.
+    std::optional<glm::vec3> attention; // Ponto percebido local ao mundo deste quadro; só usado com Gaze::Perceived.
 };
 // Quem percorre em torno de `center` o circuito que mostra um perfil de movimento: parado, andar, curva, correr,
 // recuar, lateral e virar. Só depende do tempo, em segundos, e recomeça a cada volta.
@@ -193,7 +196,11 @@ struct MotionDebug {
     std::array<glm::vec2, 3> queryPath{}, matchedPath{};     // espaço da raiz (+X esquerda, +Z frente)
     std::array<glm::vec2, 3> queryFacing{}, matchedFacing{}; // (sin, cos)
     std::array<bool, 2> footHeld{}, footStepping{};
+    float sink{}, footing{};
+    bool poseEvaluated = true, footIk{};
+    std::array<float, 2> footContact{};
 };
+struct ResidentPoseStats { size_t evaluated{}, reused{}, ik{}, workers{}, bodies{}, controlled{}, omitted{}; };
 // Altura do piso visível sob um ponto dado na altura dos pés.
 using Ground = std::function<float(glm::vec3)>;
 // Constantes de deform.comp.slang para um corpo.
@@ -266,7 +273,8 @@ public:
     [[nodiscard]] bool dying(std::string_view id) const;
     // Um modelo de pé, parado, com os pés em `feet` e a frente em `orientation`; sem quadro desenhado. Vazio sem juntas.
     [[nodiscard]] std::optional<ragdoll::Figure> figure(std::string_view model, glm::vec3 feet,
-                                                        glm::quat orientation) const;
+                                                        glm::quat orientation,
+                                                        std::span<const std::string_view> detached = {}) const;
     [[nodiscard]] const ragdoll::Rig* rig(std::string_view model) const; // Nulo em quem não tem juntas.
     [[nodiscard]] std::span<const motion::Style> motionStyles() const;
     // Quem pode andar pela base: os personagens, o jogador e as criaturas com corpo de gente.
@@ -276,7 +284,10 @@ public:
     [[nodiscard]] nlohmann::json motionProfile(std::string_view instance, std::string_view model,
                                                const nlohmann::json& profiles) const;
     // Telemetria do movimento no último quadro: `id` vazio é o jogador; senão, o ator posicionado ou residente em cena.
-    [[nodiscard]] std::optional<MotionDebug> motionDebug(std::string_view id) const;
+    // Com `placedOnly`, não há fallback para modelo nem jogador.
+    [[nodiscard]] std::optional<MotionDebug> motionDebug(std::string_view id, bool placedOnly = false) const;
+    void setResidentPosePolicy(bool reduce, bool parallel);
+    [[nodiscard]] ResidentPoseStats residentPoseStats() const;
     // Atua o jogador, o elenco da ocorrência, se houver, os personagens postos na planta e as criaturas.
     void animate(glm::vec3 viewer, float dt, const BanePose&, std::span<const PlacedActor>, const GameState* cast = nullptr,
                  std::span<const CreaturePose> creatures = {});

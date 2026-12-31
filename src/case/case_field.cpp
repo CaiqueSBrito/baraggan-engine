@@ -144,7 +144,7 @@ std::string Case::reportTitle() const { return spec_.upperId() + " · " + spec_.
 void Case::situation(std::vector<Line>& out) const {
     using enum Line::Kind;
     out.push_back({Text, finished() ? "Inspeção concluída." : "Inspeção em andamento."});
-    out.push_back({Text, "Vestígios registrados: " + std::to_string(tracesCollected()) + " de " + std::to_string(spec_.traces.size())});
+    out.push_back({Text, "Vestígios registrados: " + std::to_string(tracesCollected()) + " de " + std::to_string(traceTotal_)});
 }
 
 std::vector<Dossier::Line> Case::reportLines() const {
@@ -152,10 +152,10 @@ std::vector<Dossier::Line> Case::reportLines() const {
     std::vector<Line> out{{Section, "Situação"}};
     situation(out);
     out.push_back({Section, "Pagamento"});
-    const auto reais = [](const char* what, int amount) { return std::string(what) + ": R$ " + std::to_string(amount) + ",00"; };
-    out.push_back({Text, reais("Valor combinado", agreedPayment)});
-    if (received() > 0) out.push_back({Text, reais("Recebido", received())});
-    else if (!spec_.hasCast() && finished()) out.push_back({Text, reais("A receber", spec_.payout(state.damaged))});
+    const auto money = [&](const char* what, int amount) { return std::string(what) + ": " + spec_.money(amount); };
+    out.push_back({Text, money("Valor combinado", agreedPayment)});
+    if (received() > 0) out.push_back({Text, money("Recebido", received())});
+    else if (!spec_.hasCast() && finished()) out.push_back({Text, money("A receber", due())});
     if (state.damaged)
         out.push_back({Quiet, "Dano material registrado: desconto único de " + std::to_string(spec_.damageDiscount) + "% sobre o valor combinado."});
     return out;

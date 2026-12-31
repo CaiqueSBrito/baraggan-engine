@@ -122,6 +122,7 @@ struct Things final : Targets, Actions, Clock {
         if (thing.stuck.empty()) thing.gone = !visible;
         return thing.stuck;
     }
+    std::string_view pulse(const Target& target, float, float) override { return list[target.index].stuck; }
     std::string_view move(const Target& target, const Target& to) override {
         Thing& thing = list[target.index];
         if (!thing.stuck.empty()) return thing.stuck;

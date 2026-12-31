@@ -1,10 +1,23 @@
 #pragma once
 
 #include "../render/renderer.hpp"
+#include <array>
 #include <cstdint>
+#include <string_view>
 #include <filesystem>
 
 namespace venn {
+
+enum class VehicleSteer : uint8_t { Left, Right };
+enum class VehiclePedal : uint8_t { Default, LeftTrigger, RightTrigger, StickUp, StickDown };
+inline constexpr std::array<std::string_view,2> vehicleSteerKeys{"leftx","rightx"};
+inline constexpr std::array<std::string_view,5> vehiclePedalKeys{"padrao","lefttrigger","righttrigger","lefty-up","lefty-down"};
+struct VehicleAxes {
+    VehicleSteer steer = VehicleSteer::Left;
+    VehiclePedal throttle = VehiclePedal::Default, brake = VehiclePedal::Default;
+    bool invertSteer = false;
+    bool operator==(const VehicleAxes&) const = default;
+};
 
 struct Settings {
     // Vídeo
@@ -26,6 +39,7 @@ struct Settings {
     float padSensitivity = 1.0f;   // [0.2f, 3.0f]
     bool invertY = false;
     bool vibration = true;
+    VehicleAxes vehicleAxes;
     float vehicleSway = 1.0f;      // [0.0f, 1.0f]: balanço da câmera na cabine
 
     // Conforto

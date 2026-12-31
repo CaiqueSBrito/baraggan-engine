@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../gameplay/driving.hpp"
 #include <SDL3/SDL_scancode.h>
 #include <glm/vec3.hpp>
 #include <nlohmann/json.hpp>
@@ -35,6 +36,7 @@ struct PlayPort {
     std::function<bool()> covered; // Um painel ou uma pergunta segura o jogador.
     std::function<const Habitat*()> creatures; // As que vivem na partida; nulo: nenhuma.
     std::function<const class Driving*()> vehicle; // O dirigível; nulo: a partida não tem.
+    std::function<bool()> canDrive;
 };
 
 // Opera a partida pelo canal local: lê o estado, age com as entradas do jogador e explica o que falta.
@@ -53,6 +55,11 @@ public:
     void translate(glm::vec3 d);
     // As entradas vêm daqui, e não da janela. Com o controle virtual, elas passam pela janela.
     bool drives() const { return busy() && job != Job::Pad; }
+    bool driving() const { return job == Job::Drive; }
+    DriveControls driveInput() const { return driveTicks_ < limit ? drive_ : DriveControls{}; }
+    void driveFrame(const Driving&);
+    void cancelDrive();
+    bool validateDrive();
     // A tecla que `act hold` segura; SDL_SCANCODE_UNKNOWN: nenhuma. Só o canal a solta.
     SDL_Scancode holding() const;
     // Entradas deste quadro, antes da simulação.
@@ -61,7 +68,8 @@ public:
     bool settle(nlohmann::json& result);
 
 private:
-    enum class Job : uint8_t { None, Press, Hold, Click, Walk, Look, Say, Wait, Pad };
+    enum class Job : uint8_t { None, Press, Hold, Click, Walk, Look, Say, Wait, Pad, Drive };
+    void startDrive(const nlohmann::json&);
     nlohmann::json state() const;
     void occurrence(nlohmann::json& state) const; // Junta o que só existe na ocorrência.
     nlohmann::json creature(const Creature& c) const;
@@ -106,6 +114,10 @@ private:
     std::optional<SayTopic> sayTopic_;
     bool spoken{};
     unsigned ticks{}, limit{}, moved{};
+    bool cabPassage_ = false;
+    DriveControls drive_{};
+    unsigned driveTicks_{};
+    nlohmann::json drivenVehicle_;
     glm::vec3 last{};               // última posição com avanço, para detectar bloqueio
 
     // Controle virtual do SDL: percorre o mesmo caminho de um aparelho ligado.

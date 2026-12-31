@@ -41,6 +41,8 @@ struct Dossier {
     virtual std::string controls() const = 0;
     virtual std::string stakes() const = 0; // O que a dificuldade escolhida muda; vazio: nada a dizer.
     virtual std::string tip() const = 0;    // Mais uma tecla do guia, no teclado; vazio: nenhuma.
+    // Permite vetar um registro antes de sua criação.
+    virtual bool allowsRecord(std::string_view /*kind*/, std::string_view /*id*/) const { return true; }
     virtual TalkStart talkOpened(std::string_view /*npcId*/) { return {}; }
     virtual bool topicAllowed(std::string_view /*npcId*/, const nlohmann::json& /*when*/) const { return true; }
     virtual bool talkSpoke(std::string_view /*npcId*/, std::string_view /*topicId*/, std::string_view /*title*/,
@@ -49,5 +51,8 @@ struct Dossier {
     virtual void talkClosed() {}
     virtual bool talkSpeaking(std::string_view /*npcId*/) const { return false; }
     virtual std::string_view talkSpeech() const { return {}; }
+    virtual bool talkSpokeInterview(std::string_view /*npcId*/, std::string_view /*lineId*/, std::string_view /*title*/,
+                                   std::string_view /*text*/, float /*seconds*/, std::uint64_t /*serial*/) { return false; }
+    virtual void talkGranted(std::string_view /*grants*/) {}
 };
 } // namespace venn

@@ -25,6 +25,10 @@ public:
     bool packaged(std::string_view id) const; // Peça da planta, com colisor no pacote.
     glm::vec3 locate(const View&, const Room&, std::string_view id) const;
     void poll(Renderer&, View&, int& period, int& sky);
+    bool driveAbandoned() const {
+        const auto it = abandonedResult.find("command");
+        return abandoned && it != abandonedResult.end() && it->is_string() && *it == "drive";
+    }
     const View& display(const View& player);
     const char* capture() const { return path.empty() ? nullptr : path.c_str(); }
     void presented(const Renderer&, const View&, const Exploration* player, const Audio* audio);

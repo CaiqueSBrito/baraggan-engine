@@ -10,14 +10,16 @@ import numpy as np
 import bake
 import library
 import project
+import stage_store
 from stage_store import StageStore
 from structure import Invalid
 
 
 _HEADER = struct.Struct('<4I')
 _RECORD = struct.Struct('<2I6f')
-_MAX_MATERIALS = 128
+_MAX_MATERIALS = 192  # Repetido em studio.hpp (materialLimit); o byte da camada auxiliar vai até 254.
 _LAYER, _OCCLUSION, _SKY = 8, 9, 10
+LEAF_FAMILY, LEAF_CUTOFF = 10, .39  # Repetidos em surface_families.slang e scene.hpp (leafFamily).
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,7 @@ class _Material:
     normal: np.ndarray
     aux: np.ndarray | None
     blend: bool
+    cutout: bool = False  # O alfa da normal guarda cobertura, não metal.
 
 
 @dataclass(frozen=True)
@@ -45,8 +48,30 @@ def _thumbnail(pixels, attr):
     return bake.thumbnail(pixels, attr)
 
 
-def _material(base, normal, aux, blend):
-    return _Material(bake.digest(base, normal, aux, blend), base, normal, aux, blend)
+def _material(base, normal, aux, blend, cutout=False):
+    return _Material(bake.digest(base, normal, aux, blend, cutout), base, normal, aux, blend, cutout)
+
+
+def _coverage(glb, index):
+    """Alfa da cor de um material MASK, com o corte levado a LEAF_CUTOFF; None se nada é recortado."""
+    material = {} if index is None else glb.data['materials'][index]
+    pbr = material.get('pbrMetallicRoughness', {})
+    texture, cutoff = pbr.get('baseColorTexture'), material.get('alphaCutoff', .5)
+    if material.get('alphaMode') != 'MASK' or texture is None or cutoff <= 0:
+        return None
+    alpha = np.asarray(glb.image(texture, 'RGBA'))[..., 3].astype(np.float32) / 255
+    alpha = alpha * pbr.get('baseColorFactor', (1, 1, 1, 1))[3]
+    if alpha.min() >= cutoff:
+        return None
+    return np.clip(bake.resize_linear_channel(alpha, bake.LAYER_SIZE) * (LEAF_CUTOFF / cutoff), 0, 1)
+
+
+def _cut(layer, coverage):
+    """Grava a cobertura e dá ao vazio a cor média da folha, para os mips não puxarem o fundo da imagem."""
+    solid = coverage >= LEAF_CUTOFF
+    if solid.any():
+        layer.base[~solid] = np.rint(layer.base[solid].mean(axis=0)).astype(np.uint8)
+    layer.normal[..., 3] = bake.unorm8(coverage)
 
 
 def _build(file, signature):
@@ -67,6 +92,9 @@ def _build(file, signature):
     parts = [None] * count
     for material_index, primitives in groups.items():
         layer = glb.material(material_index)
+        coverage = None if layer.blend else _coverage(glb, material_index)
+        if coverage is not None:
+            _cut(layer, coverage)
         material = None
         for order, primitive, world in primitives:
             mesh, uv = glb.mesh(primitive, world, layer.uv_set)
@@ -76,7 +104,7 @@ def _build(file, signature):
                 base = _thumbnail(layer.base, 'base')
                 normal = _thumbnail(layer.normal, 'normal')
                 aux = None if layer.aux is None else _thumbnail(layer.aux, 'base')
-                material = _material(base, normal, aux, layer.blend)
+                material = _material(base, normal, aux, layer.blend, coverage is not None)
             if layer.occlusion is not None:
                 mesh.vertices[:, _OCCLUSION] = bake.sample_occlusion(layer.occlusion, uv)
             mesh.vertices[:, _SKY] = 1
@@ -106,6 +134,8 @@ def _build(file, signature):
         rows = mesh.vertices[:, _LAYER] == slot
         if material.blend:
             view[rows, 58] = 255
+        if material.cutout:
+            view[rows, 47] = LEAF_FAMILY
         if slot in local_aux:
             view[rows, 59] = local_aux[slot] + 1
     if tuple(library._signature(file)) != signature:
@@ -114,7 +144,7 @@ def _build(file, signature):
 
 
 def _store():
-    return StageStore(project.BUILD / 'dev' / 'modelos', bake.source(inspect.getmodule(_build), bake))
+    return StageStore(stage_store.project_directory('model-stages'), bake.source(inspect.getmodule(_build), bake))
 
 
 def _warm(store, file):
@@ -123,7 +153,7 @@ def _warm(store, file):
     if store.load(key) is not None:
         return
     mesh, materials = _build(file, signature)
-    flags = np.asarray([(m.blend, m.aux is not None) for m in materials], dtype=np.uint8)
+    flags = np.asarray([(m.blend, m.aux is not None, m.cutout) for m in materials], dtype=np.uint8)
     maps = [page for m in materials for page in (m.base, m.normal, m.aux) if page is not None]
     store.save(key, (mesh.vertices, mesh.indices, flags, *maps))
 
@@ -140,8 +170,8 @@ def _prepare(file, signature):
         vertices, indices, flags, *maps = cached
         mesh = bake.Mesh(vertices, indices)
         pages = iter(maps)
-        materials = [_material(next(pages), next(pages), next(pages) if aux else None, bool(blend))
-                     for blend, aux in flags]
+        materials = [_material(next(pages), next(pages), next(pages) if aux else None, bool(blend), bool(cutout))
+                     for blend, aux, cutout in flags]
     positions = mesh.vertices[:, :3]
     bounds = (*positions.min(axis=0), *positions.max(axis=0))
     # As camadas são locais e numeradas pelo primeiro uso. Os mapas e a oclusão
@@ -176,16 +206,32 @@ def warm(directory, imports, resources, progress):
     store.trim()
 
 
-def _resources(path, d, root):
+def _resources(path, d, root, *, parallel=False):
     """Emite (recurso, arquivo, modelo) de cada instância de root, na ordem do pacote."""
     prefix = f'{root}/instance/'
     resources = sorted({item['resource'] for name, item in d['instances'].items() if name.startswith(prefix)})
     directory = path.resolve().parent
-    prepared = {}
-    for resource in resources:
-        file = source(directory, d['imports'], resource)
-        if file not in prepared:
-            prepared[file] = _prepare(file, tuple(library._signature(file)))
+    if not parallel:
+        prepared = {}
+        for resource in resources:
+            file = source(directory, d['imports'], resource)
+            if file not in prepared:
+                prepared[file] = _prepare(file, tuple(library._signature(file)))
+            yield resource, file, prepared[file]
+        return
+
+    sources = [(resource, source(directory, d['imports'], resource)) for resource in resources]
+    files = tuple(dict.fromkeys(file for _, file in sources))
+
+    def prepare(file):
+        return _prepare(file, tuple(library._signature(file)))
+
+    if len(files) > 1:
+        with ThreadPoolExecutor(max_workers=min(3, len(files))) as pool:
+            prepared = dict(zip(files, pool.map(prepare, files), strict=True))
+    else:
+        prepared = dict(zip(files, map(prepare, files), strict=True))
+    for resource, file in sources:
         yield resource, file, prepared[file]
 
 
@@ -215,9 +261,9 @@ def _tile(pixels, root):
     return pixels
 
 
-def pack(path, d, root, *, terrain_tiles=(), cards=()):
+def pack(path, d, root, *, terrain_tiles=(), cards=(), parallel=False):
     """Retorna os índices por recurso e o payload; pares de solo entram antes dos modelos."""
-    items = list(_resources(path, d, root))
+    items = list(_resources(path, d, root, parallel=parallel))
     tiles = tuple(terrain_tiles)
     if not items and not tiles:
         return {}, _HEADER.pack(0, 0, 0, 0)

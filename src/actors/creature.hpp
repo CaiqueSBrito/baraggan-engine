@@ -7,6 +7,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <nlohmann/json_fwd.hpp>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -17,6 +18,7 @@
 
 namespace venn {
 struct View;
+struct WeatherConditions;
 
 enum class Sense : uint8_t {
     Sight, Hearing, Smell, Vibration, Temperature, ElectricField, Breathing, Heartbeat, Air, Water,
@@ -191,8 +193,9 @@ struct Presence {
     float radius;    // Contato com um bote.
     std::span<const Emission> emits;
     std::string_view food; // Vazio: não é alimento.
+    int token = -1; // Identidade da cena; não é o slot de contato.
 };
-struct Noise { glm::vec3 point; float loudness; };
+struct Noise { glm::vec3 point; float loudness; std::size_t helpPulse = 0; };
 
 // O mundo num quadro. Navegação e acústica já acompanham `view`; `presences` não traz a própria criatura.
 struct World {
@@ -204,6 +207,7 @@ struct World {
     const Ambient& ambient;
     std::span<const Presence> presences;
     std::span<const Noise> noises;
+    const WeatherConditions* weather = nullptr;
 };
 
 // Linha de visão livre contra a geometria viva.
@@ -223,7 +227,7 @@ private:
 
 // Força com que `strength` chega ao órgão; 0 fora do alcance, do ângulo, da vista ou abaixo do limiar.
 float sensed(const Room& room, const View& view, const Acoustics* acoustics, Ear& ear, const Species::Organ& organ,
-             glm::vec3 at, float yaw, glm::vec3 source, float strength);
+             glm::vec3 at, float yaw, glm::vec3 source, float strength, const WeatherConditions* weather = nullptr);
 
 // Vida e partes de um corpo. Serve sozinho a quem conduz a criatura por fases próprias.
 class Wounds {
@@ -277,11 +281,14 @@ struct Strike {
 };
 
 struct Percept {
-    int presence = -1; // -1: ruído sem dono conhecido.
+    int presence = -1; // Slot de amostragem; pode durar entre duas escutas.
+    int source() const; // Slot reconhecido pela percepção, ou -1 para pista anônima.
     Sense sense{};
     float strength = 0, distance = 0;
     glm::vec3 point{};
     bool threat = false, food = false;
+    std::size_t helpPulse = 0; // Transitório; válido apenas no avanço corrente.
+    int token = -1;
 };
 struct Memory {
     Species::Keep keep{};
@@ -290,6 +297,7 @@ struct Memory {
     glm::vec3 point{};
     float left = 0; // Segundos até esquecer; lugares ficam.
     bool examined = false;
+    int token = -1;
 };
 struct Decision {
     enum class Act : uint8_t { Conduct, Attack, Mutate, Exposed, Fall, Dead, Count } act = Act::Conduct;
@@ -300,6 +308,7 @@ struct Decision {
     int presence = -1;
     Sense sense{};
     glm::vec3 point{}; // Aonde vai ou o que encara.
+    int token = -1;
     bool operator==(const Decision&) const = default;
 };
 const char* label(Sense sense);
@@ -369,10 +378,12 @@ public:
     // Retira um sentido, para a prova de coerência.
     void mute(Sense sense, bool muted) { muted_[size_t(sense)] = muted; }
 
-    // Todo o estado: continuar depois de restore() dá o mesmo resultado que não ter parado.
+    // O estado do corpo; os vínculos perceptivos pertencem à cena, não à cápsula.
     void save(nlohmann::json& out, const OriginFrame& frame) const;
     // Em erro, lança com a causa e não altera a criatura.
     void restore(const nlohmann::json& in, const OriginFrame& frame);
+    void perceivedSources(std::vector<int>& out) const;
+    void restorePerceivedSources(std::span<const int> values);
 
     const Species& species() const { return *species_; }
     const Wounds& wounds() const { return wounds_; }
@@ -434,16 +445,17 @@ private:
     enum class Walk { Moving, Arrived, Blocked };
     enum class Shelter { Far, Hidden, Dark };
     struct Locomotion { Traveler traveler; float speed; Climber climber; bool climbs; }; // `speed` é a do chão.
-    struct Cue { bool found = false, remembered = false; int presence = -1; Sense sense{}; glm::vec3 point{}; };
-    struct Attack { Strike strike; int skill = -1, target = -1; glm::vec3 point{}, origin{}, end{}; };
+    struct Cue { bool found = false, remembered = false; int presence = -1; Sense sense{}; glm::vec3 point{}; int token = -1; };
+    struct Attack { Strike strike; int skill = -1, target = -1; glm::vec3 point{}, origin{}, end{}; int token = -1; };
     // Andamento da conduta atual; recomeça quando a conduta muda.
-    struct Task { glm::vec3 from{}, goal{}; bool set = false; int step = 0; float timer = 0; };
+    struct Task { glm::vec3 from{}, goal{}; bool set = false; int step = 0; float timer = 0; int feedToken = -1; };
     struct Habit { glm::ivec3 cell; int count; glm::vec3 point; };
     struct Passage { int from, to, count; };
-    struct Track { int presence, habit; };
+    struct Track { int presence, habit; int token = -1; };
     struct Scheme { bool active = false, ready = false; glm::vec3 point{}; float left = 0; };
 
     template<class Self, class Archive> static void fields(Self& self, Archive& archive, const OriginFrame& frame);
+    template<class Self, class F> static void eachSource(Self& self, F visit);
 
     float height() const { return species_->model.height; }
     glm::vec3 axis() const { return upright_ ? up_ : stance_*glm::vec3(0,1,0); } // Do contato ao alto do corpo.
@@ -529,7 +541,7 @@ private:
     float stageTime_ = 0, stageHurt_ = 0, mutationTime_ = 0;
     float hurt_ = 0, deafened_ = 0, quiet_ = 0, listen_ = 0, exposed_ = 0, testRest_ = 0, planRest_ = 0;
     std::array<float,size_t(Conduct::Count)> searchRest_{};
-    int chore_ = 0, clues_ = 0, prey_ = -1;
+    int chore_ = 0, clues_ = 0, prey_ = -1, preyToken_ = -1;
     float choreTime_ = 0;
     uint32_t rng_;
     Route route_, probe_;

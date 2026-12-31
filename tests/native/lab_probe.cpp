@@ -83,10 +83,12 @@ void whisper(CreatureLab& lab, const std::string& sense) {
     if (lab.visiting() == CreatureLab::Visit::Absent) return;
     auto& c = lab.habitat_.creature(0);
     Json state;
-    c.save(state);
+    const auto& frame = lab.view().origin;
+    c.save(state,frame);
+    const auto point = frame.toGlobal(LocalPoint{lab.visitorFeet()+glm::vec3(0,.85f,0)}).value;
     state["memoria"].push_back({{"guarda","posicao"},{"sentido",sense},{"presenca",CreatureLab::visitor},
-        {"ponto",array(lab.visitorFeet()+glm::vec3(0,.85f,0))},{"resta",3},{"examinada",false}});
-    c.restore(state);
+        {"ponto",Json::array({point.x,point.y,point.z})},{"resta",3},{"examinada",false}});
+    c.restore(state,frame);
 }
 
 Json prove(const Json& sheet, const Json& options) {

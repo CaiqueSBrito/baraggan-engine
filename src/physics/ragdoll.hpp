@@ -40,6 +40,17 @@ struct Impulse {
     float force{}; // N·s.
 };
 
+struct Placement; // Uma queda pronta e ainda fora da cena.
+struct PlacementFit {
+    bool clear{};
+    std::shared_ptr<Placement> fall; // Vazio quando a própria figura não se articula.
+};
+// Põe o quadril no XZ de `feet`. Usa o rumo atual quando couber; caso contrário procura o mais próximo sem sobreposição.
+// Sem articulação suficiente, testa a figura no seu lugar e rumo originais, sem preparar uma queda.
+[[nodiscard]] PlacementFit fitPlacement(std::string_view id, const Figure&, glm::vec3 feet, const Room&, const View&);
+// Corpo sem modelo: testa a caixa física nominal apoiada em `feet`, nos mesmos sólidos da queda.
+[[nodiscard]] bool clearBodyBox(glm::vec3 feet, glm::vec3 half, glm::quat turn, const Room&, const View&);
+
 class Falls {
 public:
     Falls();
@@ -49,6 +60,8 @@ public:
     // `view` dá onde estão agora as portas e os móveis que se movem.
     bool start(std::string_view id, const Figure&, glm::vec3 velocity, const Room&, const View&,
                const std::optional<Impulse>& = {});
+    // Adota a mesma queda que passou pelo teste geométrico, uma vez, sem recriar seus contatos.
+    bool adopt(Placement&, const OriginFrame&);
     void rebase(const OriginFrame& next);
     void advance(float dt);
     // Simula o que resta da queda até assentar, de uma vez. Sem efeito em corpo já assentado ou sem queda.

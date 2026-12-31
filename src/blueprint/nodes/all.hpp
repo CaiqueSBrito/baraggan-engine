@@ -17,6 +17,9 @@
 #if __has_include("pessoas.hpp")
 #include "pessoas.hpp"
 #endif
+#if __has_include("inteligencia.hpp")
+#include "inteligencia.hpp"
+#endif
 #if __has_include("criaturas.hpp")
 #include "criaturas.hpp"
 #endif
@@ -42,6 +45,9 @@ inline constexpr std::span<const NodeEntry> (*nodeTables[])() = {
 #endif
 #if __has_include("pessoas.hpp")
     peopleNodes,
+#endif
+#if __has_include("inteligencia.hpp")
+    intelligenceNodes,
 #endif
 #if __has_include("criaturas.hpp")
     creatureNodes,

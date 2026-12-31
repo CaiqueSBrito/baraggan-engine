@@ -322,14 +322,14 @@ def _site(outlines: _Outlines, entrances) -> _Site:
                  free(5.78, 16.09, 7.52, 16.73), free(-3.27, 16.5, -2.09, 18.9))
 
 
-def build(outlines: _Outlines, entrances) -> tuple[list[_Box], list[dict]]:
-    """Devolve as caixas do lote; toda a geometria é original, sem assets."""
+def build(outlines: _Outlines, entrances, facade: str = _PLASTER) -> tuple[list[_Box], list[dict]]:
+    """Devolve as caixas do lote; toda a geometria é original, sem assets. O muro rebocado segue a cor da casa."""
     site = _site(outlines, entrances)
     boxes: list[_Box] = []
     # Laterais encostam na mureta da frente e no muro dos fundos.
     _box(boxes, _CONCRETE, _LOT_LEFT, _LOT_RIGHT, -.04, 1.72, 19.75, _BACK)
     boxes[-1]['part'] = 'boundary/back'
-    _box(boxes, _PLASTER, _LOT_LEFT, -6.76, -.04, 1.534, -6.77, 19.75)
+    _box(boxes, facade, _LOT_LEFT, -6.76, -.04, 1.534, -6.77, 19.75)
     boxes[-1]['part'] = 'boundary/left'
     _box(boxes, _CONCRETE, 11.76, _LOT_RIGHT, -.04, 1.43, -6.77, 19.75)
     boxes[-1]['part'] = 'boundary/right'
@@ -1291,11 +1291,11 @@ def _clothesline(s: _Surfaces) -> None:
 
 
 def meshes(make_mesh: _Baker[_Mesh], layers: Mapping[str, int], outlines: _Outlines, entrances, *,
-           terrain: bool = False) -> list[_Mesh]:
+           terrain: bool = False, meters: float = 1.) -> list[_Mesh]:
     """Entrega uma malha estática por material no contrato do empacotador.
 
     Com `terrain`, o chão é o relevo do mundo: não há pavimentação de lote e
-    superfícies vazias não são devolvidas.
+    superfícies vazias não são devolvidas. `meters` é a medida da trama do reboco, a mesma das paredes.
     """
     surfaces = {name: _Surface() for name in layers}
     site, roofs = _site(outlines, entrances), _all_roofs(outlines)
@@ -1315,5 +1315,6 @@ def meshes(make_mesh: _Baker[_Mesh], layers: Mapping[str, int], outlines: _Outli
         _bench(surfaces)
     if site.line:
         _clothesline(surfaces)
+    surfaces[_PLASTER].uv = [(u / meters, v / meters) for u, v in surfaces[_PLASTER].uv]
     return [make_mesh(s.positions, s.normals, s.uv, layers[name], s.ao, s.faces)
             for name, s in surfaces.items() if s.faces or not terrain]

@@ -20,8 +20,10 @@ BUILD = ENGINE / 'build'
 JOLT = BUILD / '_deps/jolt-build/libJolt.a'
 MESHOPT = BUILD / '_deps/meshoptimizer-build/libmeshoptimizer.a'
 # Fontes que a sonda usa. ragdoll.cpp e solids.cpp usam Jolt, então compilam com as flags de venn_rubble.
-SOURCES = ('src/world/navigation.cpp', 'src/gameplay/exploration.cpp', 'src/gameplay/playable.cpp', 'src/actors/actors.cpp', 'src/animation/gesture.cpp',
-           'src/animation/motion.cpp', 'src/physics/ragdoll.cpp', 'src/physics/solids.cpp', 'tests/native/ragdoll_probe.cpp')
+SOURCES = ('src/world/navigation.cpp', 'src/gameplay/exploration.cpp', 'src/gameplay/playable.cpp',
+           'src/actors/actors.cpp', 'src/actors/creature.cpp', 'src/actors/fallen.cpp', 'src/animation/gesture.cpp',
+           'src/animation/motion.cpp', 'src/animation/state_poses.cpp', 'src/physics/ragdoll.cpp',
+           'src/physics/solids.cpp', 'tests/native/ragdoll_probe.cpp')
 RAGDOLL_SOURCES = ('src/physics/ragdoll.cpp', 'src/physics/solids.cpp')
 MODELS = ('mara', 'daren', 'lia', 'nilo')
 RECUSAS = {'repetido', 'nulo', 'modelo', 'junta_a_mais', 'parte_a_menos', 'sem_campo', 'poucas_juntas', 'criatura_pulada'}
@@ -66,8 +68,8 @@ CRIATURAS = [c for c in CASES if 'bicho' in c or c['modelo'] == 'vig-001']
 
 
 def compile_probe(folder, sources=SOURCES, physics=RAGDOLL_SOURCES, flags=()):
-    """Compila a sonda em `folder`, as fontes de `physics` com as opções do Jolt, e liga com ele e o meshoptimizer.
-    Devolve o executável."""
+    """Compila a sonda em `folder` com as opções do Jolt para `RAGDOLL_SOURCES` e os extras de `physics`.
+    Liga com Jolt e meshoptimizer e devolve o executável."""
     env = probes.environment()
     missing = [source for source in sources if not (ENGINE / source).exists()]
     if missing:
@@ -75,7 +77,9 @@ def compile_probe(folder, sources=SOURCES, physics=RAGDOLL_SOURCES, flags=()):
     extra = [*map(str, flags), '-ffunction-sections', '-fdata-sections', '-w']
     main = probes.template('CMakeFiles/vigilia-engine.dir/src/app/main.cpp.o', env) + extra
     rubble = probes.template('CMakeFiles/venn_rubble.dir/src/physics/rubble.cpp.o', env) + extra
-    objects = probes.compile_all(folder, [(rubble if source in physics else main, source) for source in sources], env)
+    objects = probes.compile_all(folder, [
+        (rubble if source in physics or source in RAGDOLL_SOURCES else main, source) for source in sources
+    ], env)
     probe = folder / 'probe'
     subprocess.run([main[0], '-pthread', '-Wl,--gc-sections', *map(str, flags), *map(str, objects), str(JOLT), str(MESHOPT),
                     '-o', str(probe)],
@@ -83,16 +87,75 @@ def compile_probe(folder, sources=SOURCES, physics=RAGDOLL_SOURCES, flags=()):
     return probe
 
 
-def run_probe(probe, folder, request, *, package=None):
+def run_probe(probe, folder, request, *, package=None, species=()):
     """Roda a sonda com `request` gravado em JSON e devolve o relatório. Falha com o stderr se a sonda falhar."""
     pedido = folder / 'pedido.json'
     pedido.write_text(json.dumps(request, ensure_ascii=False), encoding='utf-8')
     package = package if package is not None else project.BUILD / 'elenco.vig'
-    found = subprocess.run([str(probe), str(package), str(pedido)], cwd=folder,
+    found = subprocess.run([str(probe), str(package), str(pedido), *map(str, species)], cwd=folder,
                            capture_output=True, text=True)
     if found.returncode:
         raise AssertionError(f'sonda saiu com {found.returncode}: {found.stderr.strip()}')
     return json.loads(found.stdout)
+
+
+class PlacementTests(unittest.TestCase):
+    def test_descarga_inicia_queda_no_apoio_escolhido_sem_deformar(self):
+        places = [([1, .4, 0], 0, .35), ([1, 1.3, 1], 1.15, -.33), ([1, -.5, -1], -1, .45)]
+        request = {'casos': [], 'folga_descarga': True,
+                   'descargas': [dict(modelo='mara', pes=p, giro=yaw, inclinacao=pitch) for p, yaw, pitch in places]}
+
+        def xz(p):
+            return p[0], p[2]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            result = run_probe(compile_probe(path), path, request,
+                               species=(project.BUILD / 'especies' / 'rasga-mato.vig',))
+        for (point, _, _), sample in zip(places, result['descargas'], strict=True):
+            with self.subTest(point=point):
+                self.assertGreater(math.dist(xz(sample['natural']), xz(point)), .12, sample)
+                self.assertLess(math.dist(xz(sample['normal']), xz(sample['natural'])), .0001)
+                self.assertAlmostEqual(sample['normal'][1], point[1], places=4)
+                self.assertLess(math.dist(sample['primeiro'], point), .0001)
+                self.assertLess(math.dist(sample['seguinte'], point), .05)
+                self.assertAlmostEqual(sample['quadril'][1], sample['natural'][1], places=4)
+                self.assertGreater(math.dist(sample['quadril'], sample['quadril_depois']), .001)
+                normal, landed = sample['ordinaria'], sample['descarga']
+                self.assertEqual(landed['id'], 'corpo')
+                self.assertEqual(landed['modelo'], 'mara')
+                self.assertEqual(landed['ossos'], normal['ossos'])
+                self.assertEqual(landed['cruzam'], normal['cruzam'])
+                self.assertEqual(landed['perdidas'], normal['perdidas'])
+                shift = [a - b for a, b in zip(landed['lugar'], normal['lugar'], strict=True)]
+                self.assertGreater(len(landed['partes']), 2)
+                for part, old in zip(landed['partes'], normal['partes'], strict=True):
+                    self.assertLess(math.dist(part[:3], [a + b for a, b in zip(old[:3], shift, strict=True)]), .0001)
+                    self.assertEqual(part[3:7], old[3:7])
+        for index, contact in enumerate(result['folga_descarga']):
+            with self.subTest(abertura=('centro', '+1 m', '-1 m')[index]):
+                support = xz(contact['apoio'])
+                self.assertLessEqual(math.dist(xz(contact['com_folga']), support), .05, contact['com_folga'])
+                original, clear, turned = (contact[k] for k in ('pose_original', 'pose_livre', 'pose_contornou'))
+                self.assertLess(math.dist(xz(turned['lugar']), support), .0001)
+                self.assertAlmostEqual(clear['lugar'][1], original['lugar'][1], places=4)
+                self.assertAlmostEqual(turned['lugar'][1], clear['lugar'][1], places=4)
+                for clear_part, old in zip(clear['partes'], original['partes'], strict=True):
+                    self.assertEqual(clear_part[3:7], old[3:7])
+                for key in ('id', 'modelo', 'ossos', 'perdidas', 'cruzam'):
+                    self.assertEqual(turned[key], clear[key], key)
+                for clear_part, turned_part in zip(clear['partes'], turned['partes'], strict=True):
+                    self.assertAlmostEqual(math.dist(clear['lugar'], clear_part[:3]),
+                                           math.dist(turned['lugar'], turned_part[:3]), places=4)
+                for key in ('recusou', 'queda_inalterada', 'figura_inalterada', 'nominal_livre', 'nominal_recusado'):
+                    self.assertTrue(contact[key], key)
+                if index == 0:
+                    self.assertGreater(math.dist(xz(contact['sem_verificar']), support), .05)
+                    self.assertTrue(contact['sem_apoio_recusou'])
+                    # Uma rotação só em Y teria componentes X e Z nulas no giro relativo ao controle.
+                    x, y, z, w = clear['partes'][0][3:7]
+                    a, b, c, d = turned['partes'][0][3:7]
+                    self.assertGreater(math.hypot(a*w - d*x - b*z + c*y,
+                                                  c*w - d*z - a*y + b*x), .01)
 
 
 class RagdollTests(unittest.TestCase):

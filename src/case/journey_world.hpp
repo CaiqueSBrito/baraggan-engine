@@ -30,6 +30,9 @@ struct Context {
     std::function<bool(std::string_view)> body, npc;
     std::span<const std::string> traces{}; // Vestígios do manifesto: o que se descobriu fora do caso vale neles.
     bool firstCase = false;
+    // A cena pode omitir um NPC conhecido pelo pacote sem apagar a memória dele.
+    std::function<bool(std::string_view)> npcResident;
+    std::function<bool(std::string_view, std::string_view)> npcRecognizesVoice;
 };
 
 // Passa para `world` e `knowledge` o que a cena tem de comum.
@@ -37,6 +40,9 @@ void harvest(Json& world, Json& knowledge, const Json& scene, const Context& con
 // Põe na cena o que é comum. `sameLayout` falso: o lugar mudou de portas, móveis ou luzes, e o que se guarda por
 // índice fica como a cena o tem.
 void overlay(Json& scene, const Json& world, const Json& knowledge, const Context& context, bool sameLayout);
+// Para trás, carga sem metadados continua local; com cápsula, guarda origem e autor e só aceita uma cápsula embarcada com esse par.
+void captureCargo(Json& vehicle, const Json& scene, std::string_view context);
+void restoreCargo(Json& vehicle, const Json& scene);
 // Os rombos têm duas formas: `mundo.casa.golpes` na cena e `caso.impactos` no documento do caso.
 void golpesFromImpacts(const Json& document, Json& scene);
 void impactsFromGolpes(Json& document);

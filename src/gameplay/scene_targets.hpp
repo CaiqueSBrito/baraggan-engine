@@ -46,7 +46,10 @@ public:
     // `room` é a casa de `player`. Os três precisam durar até `close`.
     // Os pontos da planta junto do veículo andam com ele; vazio: nenhum anda.
     void carry(std::function<glm::vec3(glm::vec3)> moved) { carry_ = std::move(moved); }
-    void open(Exploration& player, Room& room, View& view, Draw draw);
+    // `draw` é opcional e serve à apresentação; o estado da simulação não depende dele.
+    void open(Exploration& player, Room& room, View& view, Draw draw = {});
+    // Desenha o movimento contínuo, sem apagar o histórico da imagem. Vale até `close`; vazio: usa o de `open`.
+    void glide(Draw draw) { glide_ = std::move(draw); }
     // Antes de trocar o jogador ou a casa. Sem partida aberta, não faz nada.
     void close();
     // Avisa o novo quadro: a mira e a lista de `add` se refazem no próximo uso. Depois do que pode refazer a casa e antes
@@ -98,9 +101,11 @@ public:
     const Aim& aim() const override;
     const Aim& surface() const override;
     std::string_view show(const Target&, bool visible) override;
+    std::string_view pulse(const Target&, float amplitude, float seconds) override;
     std::string_view move(const Target&, const Target& to) override;
 
     std::string_view key() const override { return "alvos"; }
+    void advance(float dt) override;
     void save(nlohmann::json& out) const override;
     void check(const nlohmann::json& in) const override;
     void load(const nlohmann::json& in) override;
@@ -122,6 +127,7 @@ private:
         std::vector<int> npcs;   // Linhas dos NPCs com modelo ou gatilho; os outros não aparecem.
     };
     struct Person { glm::vec3 feet; float yaw, height; };
+    struct Pulse { float amplitude{}, seconds{}, phase{}; };
     Target ownerOf(const RayHit&) const; // A coisa do corpo em que o raio parou; vazio: parede, piso ou nada.
     // `shaped` falso: deixa de fora quem responde a golpes por conta própria.
     void meetOthers(glm::vec3 from, glm::vec3 way, float reach, bool shaped, RayHit& hit, Target& found) const;
@@ -140,9 +146,10 @@ private:
     Exploration* player_ = nullptr;
     Room* room_ = nullptr;
     View* view_ = nullptr;
-    Draw draw_;
+    Draw draw_, glide_;
     std::uint32_t revision_{}; // A de `room_` ao abrir ou no último quadro.
     std::map<std::string, Piece, std::less<>> pieces_; // Fica aqui mesmo de volta à planta.
+    std::map<std::string, Pulse, std::less<>> pulses_;
     std::set<std::string, std::less<>> led_;           // NPCs fora dos blueprints que uma regra moveu.
     struct Source { std::function<void(std::vector<Being>&)> beings; Strike strike; };
     std::vector<Source> sources_;

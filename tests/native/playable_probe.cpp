@@ -89,6 +89,7 @@ int main(int argc, char** argv) try {
             view.forward = {look[0].get<float>(),0,look[1].get<float>()};
             const Movement input{{move[0].get<float>(),move[1].get<float>()},step.value("correr",false),
                                  step.value("agachar",false)};
+            view.time += dt;
             player.advance(view,input,dt,audio);
             const glm::vec3 feet = player.feet();
             std::printf("f %a %a %a %a %a %a\n",feet.x,feet.y,feet.z,view.eye.x,view.eye.y,view.eye.z);

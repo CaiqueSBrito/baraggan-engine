@@ -51,6 +51,7 @@ public:
         std::string raysReason;
         bool hasGameSpec = false;
         bool canSave = false; // Há partida aberta, com ou sem ocorrência, e ela grava.
+        bool preparingWorld = false, retryWorld = false;
         bool unsaved = false;
         bool pauseAllowed = false;
         bool hasOccurrence = false;
@@ -75,7 +76,8 @@ public:
             OpenNotebook,
             OpenSurveillance,
             OpenGuide,
-            OpenContracts
+            OpenContracts,
+            RetryWorld
         };
         Kind kind = Kind::None;
         int occurrenceIndex = -1;
@@ -96,6 +98,7 @@ public:
 
     void openTitle(const std::filesystem::path& prefDir);
     void openPause();
+    void confirmQuit();
     void close();
     void setNotice(std::string notice) { notice_ = std::move(notice); }
     void clearNotice() { notice_.clear(); }
@@ -106,7 +109,8 @@ public:
     bool inPause() const {
         return screen_ == Screen::Pause ||
                (screen_ == Screen::Options && optionsReturn_ == Screen::Pause) ||
-               (screen_ == Screen::Confirm && confirmReturn_ == Screen::Pause);
+               (screen_ == Screen::Confirm &&
+                (confirmReturn_ == Screen::Pause || confirmReturn_ == Screen::None));
     }
     bool inTitle() const {
         return screen_ == Screen::Title || screen_ == Screen::Occurrences ||

@@ -2,7 +2,7 @@
 
 Vale para todas as ocorrências, estejam ou não no lugar aberto. Os pontos são sempre de mundo.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from copy import deepcopy
 from functools import cached_property
 from itertools import count
@@ -150,17 +150,16 @@ class _Scene:
     def __init__(self, path):
         self.path = path
         self.stamps = [_stamp(path), _stamp(SCENE / 'scene.json'), _stamp(project.CAST)]
-        data = house.read_json(path)
-        neighborhood = isinstance(data, dict) and 'buildings' in data
-        if neighborhood and isinstance(data['buildings'], list):
-            plans = {row['plan'] for row in data['buildings'] if isinstance(row, dict) and isinstance(row.get('plan'), str)}
-            self.stamps.extend(_stamp(path.parent / plan) for plan in sorted(plans))
+        neighborhood = path == project.world_path()
+        if not neighborhood:
+            data = house.read_json(path)
+            neighborhood = isinstance(data, dict) and 'buildings' in data
         self.doc = editing.Document(path, neighborhood)
         self.houses = district.homes(self.doc.buildings)
         self.layouts = {}
 
     def current(self):
-        return all(_stamp(stamp[0]) == stamp for stamp in self.stamps)
+        return self.doc._fresh() and all(_stamp(stamp[0]) == stamp for stamp in self.stamps)
 
     @cached_property
     def revision(self):
@@ -245,6 +244,10 @@ class Desk:
             scene = self.scenes[path] = _Scene(path)
         return scene
 
+    def world_document(self):
+        """Fonte do mundo em disco, comum à campanha, à abertura e à lista de ocorrências."""
+        return self._scene(project.world_path()).doc
+
     def _manifests(self):
         """Manifestos válidos, como estão no arquivo e normalizados, erros dos outros e todos os identificadores."""
         manifests, errors, ids = [], [], []
@@ -261,8 +264,10 @@ class Desk:
     def _listing(self):
         manifests, errors, ids = self._manifests()
         items = []
+        # A existência do local é individual; a publicação do mundo é uma só nesta consulta.
+        checked = {}
         for raw, manifest in manifests:
-            stale = self.stale(manifest)
+            stale = self.stale(manifest, checked)
             items.append(dict(id=manifest['id'], manifest=raw, token=token(manifest), ready=not stale, stale=stale))
         labels = [dict(id='', label='Sem elenco'),
                   *(dict(id=ident, label=cast['rotulo']) for ident, cast in casts.load().items())]
@@ -276,7 +281,11 @@ class Desk:
         for path in sorted(project.SCENES.glob('*.json')) if world is None else (world,):
             known = self.files.get(path)
             stamp = _stamp(path)
-            files[path] = known if known and known[0] == stamp else (stamp, self._place(path))
+            scene = self.scenes.get(path)
+            if scene and scene.current():
+                files[path] = stamp, dict(source=path.name, neighborhood=scene.doc.neighborhood, houses=scene.houses)
+            else:
+                files[path] = known if known and known[0] == stamp else (stamp, self._place(path))
         self.files = files
         return [place for _, place in files.values() if place]
 
@@ -325,13 +334,20 @@ class Desk:
                               'Escolha casas jogáveis do bairro.')
         return scene
 
-    def stale(self, manifest):
+    def stale(self, manifest, checked=None):
         """Por que o pacote precisa de preparo; vazio se parece atual."""
         try:
             scene = self._site(manifest, '')
         except Invalid as error:
             problem = _problem(error.detail)
             return f'{problem["text"]} {problem["fix"]}'
+        if checked is not None and project.world_path() is not None:
+            if scene not in checked:
+                checked[scene] = self._package_status(manifest, scene)
+            return checked[scene]
+        return self._package_status(manifest, scene)
+
+    def _package_status(self, manifest, scene):
         package = self._package(manifest)
         tables = package.with_suffix('.studio')
         place = manifest['local']
@@ -380,7 +396,7 @@ class Desk:
         self.problems = _notices(manifest, scene.doc)
         return manifest['id']
 
-    def _accept(self, manifest, expected, preview=False):
+    def _accept(self, manifest, expected, preview=False, *, expected_scene=None):
         """Valida e grava um manifesto. Com `preview`, confere tudo, token incluído, e não grava nada:
         o que volta é o manifesto como seria gravado, com as regras que entrariam na casa."""
         identifier = occurrence._check_id(manifest.get('id'))
@@ -389,18 +405,28 @@ class Desk:
         if isinstance(place, dict) and 'bairro' in place:
             place['revisao'] = ''
         valid = occurrence.validate(manifest, expected_id=identifier)
-        scene = self._site(valid, owner)
-        if project.world_path() is not None:
-            occurrence.check_place(valid, scene.doc, owner)
-        else:
-            occurrence._check_rules_place(valid, scene.doc, owner)
-            casa = 'A' if 'planta' in place else place['casa']
-            if casa is not None and not valid['abertura']['cabine']:
-                offset = scene.doc.buildings[casa].entities[casa].components['position'] \
-                    if scene.doc.neighborhood else (0, 0, 0)
-                occurrence._require_free_start(valid['abertura']['olho'], offset, owner)
-        self.renewed = False
-        with manifest_lock(path):
+        with ExitStack() as locks:
+            if expected_scene is not None:
+                locks.enter_context(manifest_lock(path))
+                if path.parent.resolve() != expected_scene[0].parent.resolve():
+                    locks.enter_context(manifest_lock(expected_scene[0]))
+            scene = self._site(valid, owner)
+            if expected_scene is not None and (scene.doc.path.resolve() != expected_scene[0].resolve()
+                                                or studio.revision(scene.doc) != expected_scene[1]):
+                raise Invalid(owner, 'revision', 'mundo diferente ou modificado desde a prévia',
+                              'Gere outra prévia.', code='stale_revision')
+            if project.world_path() is not None:
+                occurrence.check_place(valid, scene.doc, owner)
+            else:
+                occurrence._check_rules_place(valid, scene.doc, owner)
+                casa = 'A' if 'planta' in place else place['casa']
+                if casa is not None and not valid['abertura']['cabine']:
+                    offset = scene.doc.buildings[casa].entities[casa].components['position'] \
+                        if scene.doc.neighborhood else (0, 0, 0)
+                    occurrence._require_free_start(valid['abertura']['olho'], offset, owner)
+            self.renewed = False
+            if expected_scene is None:
+                locks.enter_context(manifest_lock(path))
             if expected is None:
                 if path.exists():
                     raise Invalid(owner, 'id', f'ocorrência "{identifier}" já existe', 'Escolha outro identificador.')
@@ -416,11 +442,11 @@ class Desk:
             else:
                 if not path.is_file():
                     raise Invalid(owner, 'arquivo', 'o manifesto foi apagado fora do editor',
-                                  'Descarte as alterações do painel e crie a ocorrência de novo.')
+                                  'Descarte as alterações do painel e crie a ocorrência de novo.', code='stale_revision')
                 stored = occurrence.load_file(path, expected_id=identifier)
                 if token(stored) != expected:
                     raise Invalid(owner, 'arquivo', 'o manifesto mudou fora do editor',
-                                  'Descarte as alterações do painel para ver a versão atual.')
+                                  'Descarte as alterações do painel para ver a versão atual.', code='stale_revision')
                 previous = stored['local']
                 if 'bairro' in place and all(place.get(field) == previous.get(field, '') for field in ('bairro', 'casa')) \
                         and place.get('casas') == previous.get('casas'):

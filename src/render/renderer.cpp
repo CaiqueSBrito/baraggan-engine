@@ -1,5 +1,8 @@
 #include "renderer.hpp"
 #include "pipeline.hpp"
+#include "climate_sky.hpp"
+#include "weather_cover.hpp"
+#include "../world/weather_exposure.hpp"
 #include "../diagnostics/profile.hpp"
 #include "../diagnostics/trace.hpp"
 #include "../actors/actors.hpp"
@@ -15,6 +18,7 @@
 #include <glm/gtc/packing.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <imgui.h>
 #include <backends/imgui_impl_vulkan.h>
@@ -114,6 +118,8 @@ DebugVertex* wireBox(DebugVertex* out, vec3 center, vec3 x, vec3 y, vec3 z, vec3
     return out;
 }
 
+constexpr uint32_t effectStamps = EffectCount+1, shadowStamps = effectStamps+2*ShadowTrace::maps;
+
 struct Frame {
     vk::CommandBuffer cmd;
     vk::UniqueSemaphore acquired;
@@ -121,7 +127,11 @@ struct Frame {
     Deform::Target characters;
     WorldMesh debris{MemoryKind::Destruction};
     vk::UniqueQueryPool timestamps;
+    ShadowTrace shadowTrace;
     Buffer uniforms{MemoryKind::Upload}, lights{MemoryKind::Upload}, plants{MemoryKind::Upload};
+    std::unique_ptr<Buffer> weatherCover;
+    size_t weatherCoverCapacity = 0;
+    uint64_t weatherCoverVersion = 0;
     vk::DescriptorSet set;
     Image beam{MemoryKind::Shadows};
     Image depth, radiance, surfaces, pigments, lit, history;
@@ -131,6 +141,7 @@ struct Frame {
     Defocus::Target defocus;
     std::unique_ptr<Buffer> centre; // Profundidade no meio da vista, para a CPU.
     bool measured = false;
+    bool detailed = false; // Marcas gravadas por passe neste quadro; a leitura espera exatamente essas.
     std::unique_ptr<Buffer> wires;
     size_t wireCapacity = 0;
     bool used = false, beamReady = false;
@@ -142,6 +153,28 @@ struct Frame {
         uniforms.create(gpu, sizeof(Uniforms), vk::BufferUsageFlagBits::eUniformBuffer, written);
         lights.create(gpu, ScreenLights::bytes, vk::BufferUsageFlagBits::eStorageBuffer, written);
         plants.create(gpu, plantLimit*sizeof(Studio::Transform), vk::BufferUsageFlagBits::eStorageBuffer, written);
+        weatherCover = std::make_unique<Buffer>(MemoryKind::Upload);
+        weatherCoverCapacity = sizeof(uint32_t);
+        weatherCover->create(gpu, weatherCoverCapacity, vk::BufferUsageFlagBits::eStorageBuffer, written);
+    }
+
+    void uploadWeatherCover(const GPU& gpu, std::span<const uint32_t> words, uint64_t version) {
+        if (words.empty() || version == weatherCoverVersion) return;
+        const size_t bytes = words.size_bytes();
+        if (bytes > weatherCoverCapacity) {
+            weatherCoverCapacity = std::max(bytes, 2 * weatherCoverCapacity);
+            auto next = std::make_unique<Buffer>(MemoryKind::Upload);
+            next->create(gpu, weatherCoverCapacity, vk::BufferUsageFlagBits::eStorageBuffer,
+                         VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+            weatherCover = std::move(next);
+            vk::DescriptorBufferInfo buffer{weatherCover->handle, 0, VK_WHOLE_SIZE};
+            vk::WriteDescriptorSet write{.dstSet = set, .dstBinding = weatherCoverBinding, .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &buffer};
+            gpu.device->updateDescriptorSets(write, {});
+        }
+        std::memcpy(weatherCover->mapped, words.data(), bytes);
+        check(vmaFlushAllocation(weatherCover->allocator, weatherCover->memory, 0, bytes));
+        weatherCoverVersion = version;
     }
 
     void resize(const GPU& gpu, vk::Extent2D extent, vk::Extent2D output, bool reconstruct) {
@@ -158,7 +191,8 @@ struct Frame {
         defocus.reset();
     }
 
-    void describe(const GPU& gpu, const Scene& scene, const Deform* deform, const Image& previous) const {
+    void describe(const GPU& gpu, const Scene& scene, const Deform* deform, const Image& previous,
+                  const ClimateSky* climate) const {
         const vk::DescriptorImageInfo images[] = {
             {*scene.surfaceSampler, *scene.albedo.view, sampled},
             {*scene.surfaceSampler, *scene.normals.view, sampled},
@@ -180,6 +214,9 @@ struct Frame {
         vk::DescriptorBufferInfo exposure{scene.exposure.handle, 0, sizeof(float)};
         vk::DescriptorImageInfo irradiance{*scene.linearSampler, *scene.irradiance.view, sampled};
         vk::DescriptorImageInfo valley{*scene.surfaceSampler, *scene.valley.view, sampled};
+        vk::DescriptorImageInfo climateImages[] = {
+            climate ? vk::DescriptorImageInfo{*climate->sampler, *climate->sky.view, sampled} : valley,
+            climate ? vk::DescriptorImageInfo{*climate->sampler, *climate->hdr.view, sampled} : valley};
         vk::DescriptorImageInfo smallColor{*scene.surfaceSampler, *scene.smallColor.view, sampled};
         vk::DescriptorImageInfo smallNormal{*scene.surfaceSampler, *scene.smallNormal.view, sampled};
         vk::DescriptorImageInfo models[] = {
@@ -201,6 +238,7 @@ struct Frame {
         vk::DescriptorImageInfo farImage{*scene.depthSampler, *scene.farShadow.view, sampled};
         vk::DescriptorBufferInfo poses{plants.handle, 0, plantLimit*sizeof(Studio::Transform)};
         vk::DescriptorBufferInfo materials{scene.stream.table.handle,0,VK_WHOLE_SIZE};
+        vk::DescriptorBufferInfo cover{weatherCover->handle,0,VK_WHOLE_SIZE};
         vk::DescriptorImageInfo high[4];
         for (size_t t = 0; t < 2; ++t) {
             const auto& color = scene.highTextures.color(t);
@@ -244,7 +282,11 @@ struct Frame {
             {.dstSet = set, .dstBinding = textureCount+21, .descriptorCount = 4,
              .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = high},
             {.dstSet = set, .dstBinding = textureCount+25, .descriptorCount = 1,
-             .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &materials}};
+             .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &materials},
+            {.dstSet = set, .dstBinding = textureCount+26, .descriptorCount = 2,
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = climateImages},
+            {.dstSet = set, .dstBinding = weatherCoverBinding, .descriptorCount = 1,
+             .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &cover}};
         gpu.device->updateDescriptorSets(writes, {});
     }
 };
@@ -253,6 +295,36 @@ struct Surface {
     vk::UniqueImageView view;
     // O semáforo de apresentação só retorna ao adquirir a mesma imagem.
     vk::UniqueSemaphore rendered;
+};
+
+// Compara o que o chamador anota com a passada anterior; o que não mudou não é copiado.
+struct Watch {
+    std::vector<std::byte> bytes;
+    size_t at = 0;
+    bool changed = false;
+    void put(const void* data, size_t size) {
+        if (!size) return;
+        if (at+size > bytes.size()) {
+            bytes.resize(at+size);
+            changed = true;
+        }
+        if (std::memcmp(bytes.data()+at,data,size) != 0) {
+            std::memcpy(bytes.data()+at,data,size);
+            changed = true;
+        }
+        at += size;
+    }
+    template<class T> void put(const T& value) { put(&value,sizeof(T)); }
+    template<class T> void put(std::span<const T> values) { put(values.data(),values.size_bytes()); }
+    // Fecha a passada e diz se algo mudou.
+    bool take() {
+        if (at != bytes.size()) {
+            bytes.resize(at);
+            changed = true;
+        }
+        at = 0;
+        return std::exchange(changed,false);
+    }
 };
 
 // Cena real renderizada fora da swapchain para a vigilância (prévia/monitor).
@@ -274,15 +346,6 @@ struct FeedTexture {
 };
 }
 
-struct Renderer::Draft {
-    struct Placement { size_t index; Studio::Transform transform; Bounds bounds; };
-    std::vector<Placement> models;
-    std::vector<uint32_t> hidden;
-    std::vector<SectorLot> lots;
-    std::shared_ptr<WorldMesh> remnants;
-    const Rubble* rubble{};
-};
-
 struct Renderer::State {
     SDL_Window* window;
     std::shared_ptr<GPU> device;
@@ -296,6 +359,8 @@ struct Renderer::State {
     void publishFracture(std::vector<uint32_t>& hidden, std::vector<SectorLot>& concealed,
                          std::shared_ptr<WorldMesh> next) noexcept;
     std::unique_ptr<Scene> active = std::make_unique<Scene>();
+    std::optional<ClimateSky> climate;
+    WeatherCover weatherCover;
     // Cada página só é guardada na primeira passagem, mesmo que o pincel volte pelo mesmo caminho.
     struct BrushPage {
         uint32_t width, depth;
@@ -304,7 +369,8 @@ struct Renderer::State {
     };
     std::map<std::pair<uint32_t,uint32_t>,BrushPage> brushPages;
     std::vector<float> brushBefore;
-    bool profiling = false;
+    const bool shadowTracing = shadowTraceEnabled();
+    bool profiling = shadowTracing, detailing = false;
 #ifdef VIGILIA_DEVELOPMENT
     fs::file_time_type packageTime;
 #endif
@@ -337,7 +403,11 @@ struct Renderer::State {
     // Último movimento das palhetas: depois que param, a água volta.
     struct Wipers { float at = 0, direction = 1; double moved = -1e9; } wipers;
     double probeTime = -1;
-    bool probeBehind{}; // A luz ou a geometria mudou depois da última captura da sonda.
+    uint32_t probePending{}; // ProbeCause: o que mudou depois da última captura da sonda.
+    Watch probeInputs;       // O que a sonda lê, como estava no último quadro.
+    struct { glm::vec3 diffuse{0.f}; uint64_t at{}; } probeSky; // Difusa e tempo de apresentação da última captura principal; o relógio do mundo pode parar.
+    // Corpos e escombros que as sombras já viram, e o olho de onde os viram.
+    struct { Watch bodies, rubble; glm::vec3 eye{FLT_MAX}; int settle{}; } stirred;
     float outdoors = 1; // Zero dentro de um cômodo; muda aos poucos na porta.
     // Luzes e acabamento no último reflexo do editor.
     struct { std::vector<glm::vec4> lights, colors, cones; FinishData finish; } probed;
@@ -408,6 +478,7 @@ struct Renderer::State {
         auto start = SDL_GetTicksNS();
         if (pump) pump();
         scene.load(gpu,packageRoom,edit,package,pump);
+        if (auto catalog = ClimateCatalog::open(scene.base)) climate.emplace(gpu,std::move(*catalog));
         auto loaded = SDL_GetTicksNS();
         if (pump) pump();
         scene.createBindings(gpu);
@@ -427,7 +498,7 @@ struct Renderer::State {
             f.cmd = gpu.allocate();
             f.acquired = gpu.device->createSemaphoreUnique({});
             f.submitted = gpu.device->createFenceUnique({});
-            f.timestamps = gpu.device->createQueryPoolUnique({.queryType = vk::QueryType::eTimestamp, .queryCount = EffectCount+1});
+            f.timestamps = gpu.device->createQueryPoolUnique({.queryType = vk::QueryType::eTimestamp, .queryCount = shadowTracing ? shadowStamps : effectStamps});
             f.createBuffers(gpu);
             f.set = gpu.device->allocateDescriptorSets({.descriptorPool = *scene.descriptors,
                 .descriptorSetCount = 1, .pSetLayouts = &*scene.sets}).front();
@@ -443,7 +514,9 @@ struct Renderer::State {
     vk::Extent2D pixelSize() const;
     bool resize(vk::Extent2D size);
     void retarget();
-    void describeFrames();
+    float surfaceBias() const { return upscale != Upscale::Off ? std::log2(float(inner.width)/shown.width) : 0.f; }
+    void describeFrames(bool prepareSampler = true);
+    void installPackage(std::unique_ptr<Scene>& next);
     // Depois de mexer nos setores: reserva, reflexos, envio, sombras e histórico. `before`: a caixa anterior.
     void refreshSectors(std::span<const int32_t> remap, const Bounds& before);
     void dress(); // Leva à GPU o elenco que entrou em cena, se ele mudou. Antes de gravar um quadro.
@@ -466,9 +539,26 @@ struct Renderer::State {
     void uploadFeeds(vk::CommandBuffer cmd);
     float sectorScale() const { return active->studio.exterior.detail*active->studio.distances.facade/Distances{}.facade; }
     void prepareReaction();
+    static void prepareReaction(const Room& room, const Scene& scene, Reaction& reaction);
     void react(vk::CommandBuffer cmd, const View& view);
     void mirrorBodies(vk::CommandBuffer cmd, Frame& frame, const Uniforms& data, const View& view, vk::Extent2D vp);
 };
+
+struct Renderer::Draft {
+    struct Placement { size_t index; Studio::Transform transform; Bounds bounds; };
+    std::vector<Placement> models;
+    std::vector<uint32_t> hidden;
+    std::vector<SectorLot> lots;
+    std::shared_ptr<WorldMesh> remnants;
+    const Rubble* rubble{};
+    State::Reaction reaction;
+    std::unique_ptr<Scene> package;
+    Renderer* source{};
+    float samplerBias{};
+};
+
+Scene& Renderer::scene() { return draft && draft->package ? *draft->package : *state->active; }
+const Scene& Renderer::scene() const { return draft && draft->package ? *draft->package : *state->active; }
 
 vk::Extent2D Renderer::State::pixelSize() const {
     int w, h;
@@ -578,12 +668,13 @@ void Renderer::State::retarget() {
     historyReady = false;
 }
 
-void Renderer::State::describeFrames() {
+void Renderer::State::describeFrames(bool prepareSampler) {
     // Com menos pixels internos, as texturas precisam da nitidez da saída.
     const bool rebuilt = upscale != Upscale::Off;
-    active->createSurfaceSampler(gpu,rebuilt ? std::log2(float(inner.width)/shown.width) : 0.f);
+    if (prepareSampler) active->createSurfaceSampler(gpu,surfaceBias());
     for (size_t i = 0; i < frames.size(); ++i)
-        frames[i].describe(gpu,*active,deform ? &*deform : nullptr,frames[rebuilt ? i : 1-i].history);
+        frames[i].describe(gpu,*active,deform ? &*deform : nullptr,frames[rebuilt ? i : 1-i].history,
+                           climate ? &*climate : nullptr);
 }
 
 // Quanto o veículo levou a câmera junto: na cabine em movimento isso não é corte.
@@ -726,6 +817,16 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
     }
     data.previousAir = continuous ? glm::vec4(earlier,gust(earlier,previous.rain),previous.rain,0)
                                   : glm::vec4(t,wind,view.rain,1);
+    if (view.climate) {
+        const auto& local = *view.climate;
+        data.localClimate = {local.surfaceWater,local.visibility,0,1};
+        data.localWind = {local.wind.x,local.wind.y,local.gust,1};
+    }
+    if (!continuous) data.previousLocalWind = data.localWind;
+    else if (previous.climate) {
+        const auto& earlierClimate = *previous.climate;
+        data.previousLocalWind = {earlierClimate.wind.x,earlierClimate.wind.y,earlierClimate.gust,1};
+    }
     data.output = {output.width,output.height,jitter};
     data.dustFeet = view.dustFeet;
     data.dustMotion = view.dustMotion;
@@ -888,9 +989,10 @@ uint32_t Renderer::State::prepareWires(Frame& frame, const View& view) {
 
 // Folhas e objetos móveis se movem e não entraram na luz pré-calculada; camadas e acabamentos sem volume, também não.
 void Renderer::State::prepareReaction() {
-    const auto& room = currentRoom();
-    const auto& scene = *active;
-    auto& r = reaction;
+    prepareReaction(currentRoom(),*active,reaction);
+}
+
+void Renderer::State::prepareReaction(const Room& room, const Scene& scene, Reaction& r) {
     r.houses.resize(scene.volumes.size());
     r.bodies.clear();
     const auto same = [](const auto& a, const auto& b) {
@@ -1142,27 +1244,16 @@ void Renderer::State::mirrorBodies(vk::CommandBuffer cmd, Frame& frame, const Un
     const auto& room = currentRoom();
     auto& scene = *active;
     const auto* mesh = scene.worldMeshes[0];
-    std::optional<Mirror> chosen;
-    bool outside = false; // Retrovisor: reflete o mundo, não só os corpos do cômodo.
+    if (!mesh) return;
+    const Mirror* chosen = nullptr;
     float nearest = FLT_MAX;
     const Frustum frustum(data.viewProjection);
-    const auto consider = [&](const Mirror& m, bool vehicle) {
+    for (const auto& m : room.mirrors) {
         const vec3 away = view.eye-m.center;
         const float distance = glm::dot(away,away);
-        if (distance >= nearest || glm::dot(m.normal,away) <= 0 || !frustum.sees({m.center,glm::abs(m.side)+glm::abs(m.up)})) return;
-        chosen = m;
-        outside = vehicle;
+        if (distance >= nearest || glm::dot(m.normal,away) <= 0 || !frustum.sees({m.center,glm::abs(m.side)+glm::abs(m.up)})) continue;
+        chosen = &m;
         nearest = distance;
-    };
-    if (mesh && view.body)
-        for (const auto& m : room.mirrors) consider(m,false);
-    // Só quem está junto do veículo paga o mundo outra vez; de longe o vidro fica com a sonda.
-    constexpr float mirrorReach = 2.5f;
-    for (const auto& [glass,slot] : room.vehicleMirrors) {
-        const RigPose& pose = scene.rig[std::min<size_t>(slot,maxRig)];
-        const glm::quat q(pose.turn.w,pose.turn.x,pose.turn.y,pose.turn.z);
-        const Mirror moved{q*glass.center+vec3(pose.at),q*glass.normal,q*glass.side,q*glass.up};
-        if (glm::distance(view.eye,moved.center) < mirrorReach) consider(moved,true);
     }
     if (!chosen) return;
     // O retângulo da tela que contém o vidro; um canto atrás do olho pede a tela toda.
@@ -1179,34 +1270,6 @@ void Renderer::State::mirrorBodies(vk::CommandBuffer cmd, Frame& frame, const Un
     const glm::vec2 full(vp.width,vp.height), from = glm::floor((low*.5f+.5f)*full), to = glm::ceil((high*.5f+.5f)*full);
     if (to.x <= from.x || to.y <= from.y) return;
     const vk::Rect2D area{{int32_t(from.x),int32_t(from.y)},{uint32_t(to.x-from.x),uint32_t(to.y-from.y)}};
-    // No retrovisor o mundo cobriria a moldura: só as linhas dentro do vidro passam no teste de profundidade.
-    std::vector<vk::ClearRect> rows;
-    if (outside) {
-        static constexpr std::array<std::array<float,2>,4> quad{{{-1,-1},{1,-1},{1,1},{-1,1}}};
-        std::array<glm::vec2,4> corners;
-        for (size_t i = 0; i < corners.size(); ++i) {
-            const glm::vec4 c = data.viewProjection*glm::vec4(chosen->center+quad[i][0]*chosen->side+quad[i][1]*chosen->up,1);
-            if (c.w < .05f) return;
-            corners[i] = (glm::vec2(c)/c.w*.5f+.5f)*full;
-        }
-        for (float row = from.y; row < to.y; ++row) {
-            float left = to.x, right = from.x;
-            for (size_t e = 0; e < corners.size(); ++e) {
-                const glm::vec2 a = corners[e], b = corners[(e+1)%corners.size()];
-                const float at = row+.5f;
-                if ((a.y <= at) == (b.y <= at)) continue;
-                const float x = a.x+(b.x-a.x)*(at-a.y)/(b.y-a.y);
-                left = std::min(left,x);
-                right = std::max(right,x);
-            }
-            left = std::clamp(std::floor(left+.5f),from.x,to.x);
-            right = std::clamp(std::floor(right+.5f),from.x,to.x);
-            if (right > left)
-                rows.push_back({.rect = {{int32_t(left),int32_t(row)},{uint32_t(right-left),1}},
-                                .baseArrayLayer = 0, .layerCount = 1});
-        }
-        if (rows.empty()) return;
-    }
     const vec3 n = glm::normalize(chosen->normal);
     const glm::vec4 plane(n,-glm::dot(n,chosen->center));
     glm::mat4 flip(1);
@@ -1224,8 +1287,8 @@ void Renderer::State::mirrorBodies(vk::CommandBuffer cmd, Frame& frame, const Un
     const Frustum cropped(crop*seen);
     // A parede não está neste passe: só entra quem está no mesmo cômodo, com folga no vão da porta.
     const Bounds home{vec3(data.probeCenter),vec3(data.probeExtent)+.3f};
-    const Bounds* within = outside || vec3(data.probeExtent) == vec3(0) ? nullptr : &home;
-    if (!outside && std::ranges::none_of(mesh->parts,[&](const auto& part) { return cropped.sees(part.bounds); })) return;
+    const Bounds* within = vec3(data.probeExtent) == vec3(0) ? nullptr : &home;
+    if (std::ranges::none_of(mesh->parts,[&](const auto& part) { return cropped.sees(part.bounds); })) return;
     if (!mirrorDepth.handle) mirrorDepth.create(gpu,vp,depthFormat,Usage::eDepthStencilAttachment);
     transition(cmd, mirrorDepth.handle, mirrorDepth.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
                depthStages, Access::eDepthStencilAttachmentWrite, depthStages, Access::eDepthStencilAttachmentWrite);
@@ -1236,17 +1299,12 @@ void Renderer::State::mirrorBodies(vk::CommandBuffer cmd, Frame& frame, const Un
         .loadOp = vk::AttachmentLoadOp::eLoad, .storeOp = vk::AttachmentStoreOp::eStore};
     vk::RenderingAttachmentInfo depth{.imageView = *mirrorDepth.view, .imageLayout = Layout::eDepthStencilAttachmentOptimal,
         .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eDontCare,
-        .clearValue = vk::ClearDepthStencilValue{outside ? 0.f : 1.f,0}};
+        .clearValue = vk::ClearDepthStencilValue{1.f,0}};
     cmd.beginRendering({.renderArea = area, .layerCount = 1, .colorAttachmentCount = 1,
                         .pColorAttachments = &color, .pDepthAttachment = &depth});
     viewport(cmd, vp);
     cmd.setScissor(0,area);
-    if (outside) {
-        const vk::ClearAttachment open{.aspectMask = Aspect::eDepth, .clearValue = vk::ClearDepthStencilValue{1.f,0}};
-        cmd.clearAttachments(open,rows);
-        scene.drawReflectedWorld(cmd,seen,vp);
-    }
-    if (mesh) scene.drawMirrored(cmd,seen,cropped,within);
+    scene.drawMirrored(cmd,seen,cropped,within);
     cmd.endRendering();
 }
 
@@ -1262,6 +1320,13 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     }
     const View& view = shifted ? *shifted : localView;
     auto& scene = *active;
+    bool coverAvailable = false;
+    if (view.climate) {
+        weatherCover.update(room);
+        const auto words = weatherCover.words();
+        coverAvailable = !words.empty();
+        frame.uploadWeatherCover(gpu, words, weatherCover.version());
+    }
     // O veículo deste quadro: poses para o desenho, os raios e a câmera, e os faróis dele.
     const VehicleProfile* drive = room.drive ? &*room.drive : nullptr;
     for (size_t i = 0; i < rigSlots; ++i) scene.rig[i] = vehiclePose(room.vehicle,drive,i,view.vehicle);
@@ -1303,10 +1368,13 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     auto cmd = frame.cmd;
     cmd.reset();
     cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-    cmd.resetQueryPool(*frame.timestamps, 0, profiling ? EffectCount+1 : stamps);
+    const bool traceShadows = shadowTracing && !feedFrame;
+    const bool detailed = frame.detailed = profiling || detailing;
+    cmd.resetQueryPool(*frame.timestamps, 0, traceShadows ? shadowStamps : detailed ? effectStamps : stamps);
+    if (traceShadows) frame.shadowTrace = {};
     auto mark = [&](Effect effect, uint32_t group = 0) {
-        if (profiling || group)
-            cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, profiling ? uint32_t(effect)+1 : group);
+        if (detailed || group)
+            cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, detailed ? uint32_t(effect)+1 : group);
     };
     cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 0);
     if (edit && !edit->uploads.empty()) uploadEdits(cmd);
@@ -1315,10 +1383,42 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         if (deform) deform->record(gpu,cmd,*actors,frame.characters,base);
         scene.movingTurn = uint32_t(serial%3);
         if (rubble) frame.debris.upload(gpu,rubble->vertices(),rubble->indices(),Rubble::maxVertices,Rubble::maxIndices,base);
-        for (auto i : {0,1}) scene.dirty(scene.worldMeshes[i],i == 0 ? &view.eye : nullptr);
-        scene.worldMeshes[0] = deform ? &frame.characters.mesh : nullptr;
-        scene.worldMeshes[1] = rubble ? &frame.debris : nullptr;
-        for (auto i : {0,1}) scene.dirty(scene.worldMeshes[i],i == 0 ? &view.eye : nullptr);
+        const WorldMesh* next[] = {deform ? &frame.characters.mesh : nullptr, rubble ? &frame.debris : nullptr};
+        // Sombras e sonda só se refazem pelo que mudou. O feed olha de outro ponto e sempre suja.
+        bool stir[] = {true,true};
+        if (!feedFrame) {
+            if (deform) {
+                auto& seen = stirred.bodies;
+                seen.put(base);
+                seen.put(actors->indexRevision());
+                for (const auto& body : actors->bodies()) {
+                    seen.put(body.deformation);
+                    seen.put(body.bands);
+                    seen.put(body.bounds);
+                    seen.put(body.unseen);
+                    seen.put(body.own);
+                }
+                seen.put(actors->palette());
+            }
+            if (rubble) {
+                stirred.rubble.put(base);
+                stirred.rubble.put(rubble->vertices());
+            }
+            // Uma malha que acaba de entrar conta como mudança, mesmo com os mesmos dados.
+            const bool posed = stirred.bodies.take() || (!scene.worldMeshes[0] && next[0]);
+            const bool fallen = stirred.rubble.take() || (!scene.worldMeshes[1] && next[1]);
+            if (posed || fallen) probePending |= ProbeBodies;
+            // O mapa de 72 m só aceita quem se move num quadro em cada três: três quadros cobrem a vez de todos.
+            if (posed || view.eye != stirred.eye) stirred.settle = 3;
+            stirred.eye = view.eye;
+            stir[0] = stirred.settle > 0;
+            if (stir[0]) --stirred.settle;
+            stir[1] = fallen;
+        }
+        for (auto i : {0,1}) if (stir[i]) scene.dirty(scene.worldMeshes[i],i == 0 ? &view.eye : nullptr);
+        scene.worldMeshes[0] = next[0];
+        scene.worldMeshes[1] = next[1];
+        for (auto i : {0,1}) if (stir[i]) scene.dirty(scene.worldMeshes[i],i == 0 ? &view.eye : nullptr);
     }
     mark(Characters);
     frame.bloom.prepare(cmd);
@@ -1382,19 +1482,54 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
             scene.dirtyLamp(box);
             scene.dirtyFixed(box);
         }
-        probeBehind |= !scene.sectors.changed.empty();
+        if (!scene.sectors.changed.empty()) probePending |= ProbeSectors;
         scene.sectors.changed.clear();
     }
-    probeBehind |= direction != scene.sun.direction;
-    if (direction != scene.sun.direction || scene.sectors.active() ||
-        (view.shadows && (moving || !previous.shadows || stale(scene.sunTime,60))))
-        probeBehind |= scene.castSun(cmd, direction, view.eye, view.time, jumped && !feedFrame);
+    mark(SectorStreaming);
+    const auto stampMap = [&](uint32_t map, uint32_t pixels) {
+        if (!traceShadows) return;
+        if (pixels) frame.shadowTrace.pixels[map] = pixels;
+        cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, effectStamps+2*map+uint32_t(pixels == 0));
+    };
+#ifdef VIGILIA_DEVELOPMENT
+    static const bool exactSun = [] {
+        const char* value = std::getenv("VIGILIA_SOMBRAS_SOL_EXATAS");
+        const bool exact = value && std::strcmp(value,"1") == 0;
+        if (exact || shadowTraceEnabled())
+            std::fprintf(stderr,"[sombras solares] política: %s\n",exact ? "exata (controle)" : "meio texel");
+        return exact;
+    }();
+#else
+    constexpr bool exactSun = false;
+#endif
+    const bool lightMoved = exactSun ? direction != scene.sun.direction : scene.sun.lightMoved(direction);
+    if (exactSun && lightMoved) probePending |= ProbeShadows;
+    if (scene.sectors.active() || lightMoved ||
+        (view.shadows && (moving || !previous.shadows || stale(scene.sunTime,60)))) {
+        if (scene.castSun(cmd, direction, view.eye, view.time, jumped && !feedFrame,exactSun,stampMap))
+            probePending |= ProbeShadows;
+    }
+    if (traceShadows) for (uint32_t map = 0; map < ShadowTrace::maps; ++map)
+        if (!frame.shadowTrace.pixels[map]) {
+            cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, effectStamps+2*map);
+            cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, effectStamps+2*map+1);
+        }
     mark(Sun);
     if (!feedFrame) {
         const float outside = room.zone(localView.eye) ? 0.f : 1.f, step = dt/1.2f;
         outdoors = jumped ? outside : std::clamp(outside,outdoors-step,outdoors+step);
     }
     auto data = camera(view, dt, area);
+    if (view.climate) data.localClimate.z = coverAvailable;
+    if (climate) {
+        if (!feedFrame) climate->record(gpu,cmd,view,dt,serial,uint32_t(frames.size()));
+        const auto sample = climate->sample();
+        data.climateState = sample.state;
+        data.climateSlots = sample.slots;
+        data.climateLight = sample.light;
+        data.climateLight.w = view.climate ? view.climate->moonLight : 0.f;
+    }
+    data.sun = {direction,float(view.shadows)}; // A luz é contínua; só os mapas têm tolerância de meio texel.
     float ground = FLT_MAX;
     if (const auto& grid = room.heightGrid; grid && scene.sectors.active() && scene.camera.horizon.enabled) {
         const glm::dvec2 under(view.eye.x,view.eye.z);
@@ -1430,13 +1565,12 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     if (scene.lampTime < 0 || (data.lamp.w > 0 && view.shadows &&
         (moving || view.bulbOffset != scene.cachedBulb || stale(scene.lampTime,30))))
         scene.castLamp(cmd, view.bulbOffset, view.time);
+    mark(MainLamp);
     const bool traced = rays && view.rays && view.reflections && !feedFrame && !countOverdraw;
-    if (view.shadows)
-        probeBehind |= scene.castFixed(cmd, room, view.eye, data.viewProjection, dt, !feedFrame, jumped, traced);
+    if (view.shadows && scene.castFixed(cmd, room, view.eye, data.viewProjection, dt, !feedFrame, jumped, traced))
+        probePending |= ProbeShadows;
     scene.lights.write(room,view.eye,scene.cubeOf,scene.cubeStrength,view.shadows,frame.lights);
     data.lightGrid = scene.lights.grid();
-    std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
-    check(vmaFlushAllocation(frame.uniforms.allocator, frame.uniforms.memory, 0, sizeof(data)));
     mark(Lamp);
     if (view.flashlight && view.shadows && (frame.cachedBeam != data.flashVP || stale(frame.beamTime,60))) {
         frame.cachedBeam = data.flashVP;
@@ -1453,11 +1587,13 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     }
     frame.beamReady = true;
     mark(Beam);
-    // A sonda não inclui a lanterna. Amostrar vento e transições a 8 Hz,
-    // sem atrasar as trocas de efeitos nem o ataque de um relâmpago.
+    // A sonda não inclui a lanterna. O que muda aos poucos entra uma face por quadro, a 8 Hz com movimento por perto e a
+    // 2 Hz na rua parada; trocas de efeito, de cômodo e o ataque de um relâmpago refazem as seis na hora.
     bool flash = view.lightning != previous.lightning;
-    bool changedRoom = glm::vec3(data.probeExtent) != glm::vec3(0) ?
-        glm::vec3(data.probeCenter) != scene.probeCenter : glm::distance(view.eye,scene.probeCenter) > 1.f;
+    const bool indoors = glm::vec3(data.probeExtent) != glm::vec3(0);
+    const float travelled = indoors ? 0.f : glm::distance(view.eye,scene.probeCenter);
+    bool changedRoom = indoors != scene.probeIndoors || travelled > 10.f ||
+        (indoors && glm::vec3(data.probeCenter) != scene.probeCenter);
     // No editor o relógio fica parado: corte de hora ou clima e edição de luz ou acabamento refazem o reflexo.
     bool cut = !view.sameHistory(previous) || glm::distance(view.daylight,previous.daylight) > .1f || std::abs(view.rain-previous.rain) > .1f;
     if (edit && (room.lights != probed.lights || room.lightColors != probed.colors || room.lightCones != probed.cones ||
@@ -1465,19 +1601,82 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         probed = {room.lights,room.lightColors,room.lightCones,data.finish};
         cut = true;
     }
-    if (probeTime < 0 || (view.reflections && (changedRoom || cut || !previous.reflections || view.lamp != previous.lamp ||
-        view.circuits != previous.circuits || view.shadows != previous.shadows || view.indirect != previous.indirect || view.ao != previous.ao ||
-        (view.lamp && view.bulbOffset != previous.bulbOffset) || stale(probeTime,moving ? 16 : 8) ||
-        (probeBehind && !feedFrame && view.time == previous.time) || // Com o relógio parado, nenhuma captura periódica corrige.
-        (flash && (view.lightning == 0 || stale(probeTime,30)))))) {
-        probeTime = view.time;
-        probeBehind = false;
-        scene.probeCenter = glm::vec3(data.probeCenter);
-        auto sky = weights.x*skyColor(0) + weights.y*skyColor(1) + weights.z*skyColor(2);
-        const auto gain = data.finish.flags.w ? data.finish.exterior.x : 1.f;
-        scene.reflectRoom(cmd,gain * (sky * glm::mix(vec3(1),vec3(.46,.56,.68),view.rain)
-                          + view.lightning * vec3(2.15,3.25,5.1)));
+    // Com o relógio parado, nenhuma captura periódica corrige: o que a sonda lê e mudou pede a sua.
+    if (!feedFrame) {
+        auto& seen = probeInputs;
+        seen.put(data.lamp);
+        seen.put(data.sun);
+        seen.put(data.effects);
+        seen.put(data.air.x); // Tempo e rajada; o resto de `air` é a lente.
+        seen.put(data.air.w);
+        seen.put(data.daylight);
+        seen.put(data.climateState.w);
+        seen.put(data.localClimate.x);
+        seen.put(data.localWind);
+        seen.put(view.climate ? weatherCover.version() : uint64_t{0});
+        seen.put(glm::vec3(data.weather.x,data.weather.y,data.weather.w));
+        seen.put(data.motion);
+        for (const auto& pose : scene.rig) { seen.put(pose.turn); seen.put(pose.at); }
+        seen.put(data.exterior);
+        seen.put(data.debug);
+        seen.put(data.finish);
+        seen.put(data.lampColor);
+        seen.put(data.bounce);
+        seen.put(data.volumeLight.data(),scene.volumes.size()*sizeof(data.volumeLight[0]));
+        for (const auto& item : scene.lights.lit()) {
+            seen.put(item.power);
+            seen.put(room.lights[item.light]);
+            seen.put(room.lightColors[item.light]);
+            seen.put(room.lightCones[item.light]);
+        }
+        seen.put(scene.stream.uploads);
+        seen.put(scene.stream.evictions);
+        seen.put(scene.highTextures.uploads);
+        seen.put(scene.highTextures.evictions);
+        if (seen.take()) probePending |= ProbeInputs;
     }
+    uint32_t cause = probeTime < 0 ? uint32_t(ProbeForced) : 0u;
+    if (view.reflections) {
+        if (changedRoom || cut || !previous.reflections || view.lamp != previous.lamp ||
+            view.circuits != previous.circuits || view.shadows != previous.shadows || view.indirect != previous.indirect ||
+            view.ao != previous.ao || (view.lamp && view.bulbOffset != previous.bulbOffset)) cause |= ProbeState;
+        if (travelled > 3.f) cause |= ProbeTravel;
+        if (stale(probeTime,moving ? 16 : indoors || scene.livelyAround(view.eye) ? 8 : 2)) cause |= ProbeCadence;
+        if (flash && (view.lightning == 0 || stale(probeTime,30))) cause |= ProbeLightning;
+        if (!feedFrame && view.time == previous.time) {
+            cause |= probePending;
+            // A difusa varia com o calendário parado; comparar com a última captura, não com o quadro anterior.
+            if (data.climateState.w != 0.f && glm::vec3(data.climateLight) != probeSky.diffuse) {
+                if (data.climateState.x == data.climateState.y) cause |= ProbeInputs;
+                else if (now - probeSky.at >= SDL_NS_PER_SECOND / (moving ? 16u : 8u)) cause |= ProbeCadence;
+            }
+        }
+    }
+    // Com o relógio parado, só o deslocamento da vista pode esperar as seis faces.
+    const bool whole = feedFrame || (cause & (ProbeForced | ProbeState | ProbeLightning)) ||
+                       (view.time == previous.time && cause != ProbeTravel);
+    auto& probing = scene.capture;
+    if (!view.reflections && !cause) probing.face = 6;
+    if (!whole && probing.face < 6) cause = 0; // A captura em curso termina antes de outra começar.
+    // As faces desenhadas em quadros seguidos partem do mesmo ponto.
+    if (!cause && !feedFrame && probing.face < 6 && !indoors) data.probeCenter = {probing.center,data.probeCenter.w};
+    std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
+    check(vmaFlushAllocation(frame.uniforms.allocator, frame.uniforms.memory, 0, sizeof(data)));
+    if (cause) {
+        probeTime = view.time;
+        // A imagem da interface usa a mesma reserva: a captura interrompida recomeça no próximo quadro.
+        probePending = feedFrame ? probePending | (probing.face < 6 ? ProbeInputs : 0u) : 0u;
+        if (traceShadows) frame.shadowTrace.probeCause = cause;
+        const auto sky = data.climateState.w != 0.f ? glm::vec3(data.climateLight) :
+            (weights.x*skyColor(0) + weights.y*skyColor(1) + weights.z*skyColor(2)) *
+                glm::mix(vec3(1),vec3(.46,.56,.68),view.rain);
+        const auto gain = data.finish.flags.w ? data.finish.exterior.x : 1.f;
+        const vec3 center(data.probeCenter), open = gain * (sky + view.lightning * vec3(2.15,3.25,5.1));
+        if (whole) scene.reflectRoom(cmd,center,open,indoors);
+        else probing = {center,open,0,indoors};
+        if (!feedFrame) probeSky = {glm::vec3(data.climateLight),now};
+    }
+    if (!feedFrame && probing.face < 6) scene.reflectFace(cmd);
     mark(Probe,1);
 
     transition(cmd, frame.depth.handle, frame.depth.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
@@ -1492,7 +1691,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     if (!countOverdraw) {
         cmd.beginRendering({.renderArea = info.renderArea, .layerCount = 1, .pDepthAttachment = &depth});
         viewport(cmd, vp);
-        scene.drawDepth(cmd, data.viewProjection);
+        scene.drawDepth(cmd, data.viewProjection, frame.plants);
         cmd.endRendering();
         vk::MemoryBarrier2 near{.srcStageMask = depthStages, .srcAccessMask = Access::eDepthStencilAttachmentWrite,
             .dstStageMask = depthStages,
@@ -1515,7 +1714,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     mark(Materials);
     const bool foggy = view.debug == 0 && view.atmosphere, paned = scene.header.indices > scene.header.opaqueIndices,
         glazed = paned || (scene.sectors.active() && scene.sectors.panesVisible());
-    if (foggy && glazed) fog->keepOpaque(cmd,frame.depth,frame.fog,vp);
+    if (view.debug == 0 && glazed) fog->keepOpaque(cmd,frame.depth,frame.fog,vp);
     // O vidro altera a profundidade e o material, preservando a radiância do fundo.
     if (!countOverdraw && glazed) {
         vk::MemoryBarrier2 keep{.srcStageMask = depthStages | render,
@@ -1544,7 +1743,10 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         const bool continues = !feedFrame && historyReady && view.sameHistory(previous) && data.meter.w > 0 && view.lamp == previous.lamp &&
             view.mains == previous.mains && view.circuits == previous.circuits && view.shadows == previous.shadows &&
             view.flashlight == previous.flashlight && glm::distance(view.eye-carried,previous.eye) < .45f &&
-            glm::dot(view.forward,previous.forward) > .95f;
+            glm::dot(view.forward,previous.forward) > .95f &&
+            bool(view.climate) == bool(previous.climate) &&
+            (!view.climate || (std::abs(view.climate->visibility-previous.climate->visibility) <= 25.f &&
+                weatherExposed(room,localView.eye) == weatherExposed(room,previous.eye-base)));
         fog->record(cmd,frame.set,data,frame.fog,continues ? &frames[(serial+1)%2].fog : nullptr,serial,glazed,feedFrame);
     }
     mark(FogPass);
@@ -1569,7 +1771,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         cmd.draw(3,1,0,0);
     }
     cmd.endRendering();
-    if ((view.body || !room.vehicleMirrors.empty()) && view.reflections && view.debug == 0 && !traced &&
+    if (view.body && !room.mirrors.empty() && view.reflections && view.debug == 0 && !traced &&
         !countOverdraw && !feedFrame) {
         mirrorBodies(cmd,frame,data,view,vp);
         cmd.pushConstants(*scene.layout,vk::ShaderStageFlagBits::eVertex,0,sizeof(placement),placement.data());
@@ -1777,7 +1979,38 @@ Renderer::Renderer(Renderer& source, const Room& authored)
         if (thing.placed) placeModel(thing.id,thing.at,thing.yaw,thing.scale);
 }
 
+Renderer::Renderer(Renderer& source, const char* package)
+    : state(source.state), draft(std::make_shared<Draft>()), residence(std::make_shared<Room>()) {
+    draft->source = &source;
+    draft->package = std::make_unique<Scene>();
+    draft->package->load(state->gpu,*residence,nullptr,package);
+    draft->samplerBias = state->surfaceBias();
+    if (draft->samplerBias != 0.f) draft->package->createSurfaceSampler(state->gpu,draft->samplerBias);
+    State::prepareReaction(*residence,*draft->package,draft->reaction);
+    const auto& data = draft->package->header;
+    initial = {data.eye, glm::normalize(data.target-data.eye)};
+    initial.motion.fill({1,0,0,0});
+    metrics.triangles = data.indices/3;
+}
+
+void Renderer::preparePublication() {
+    if (!draft || !draft->package) return;
+    state->gpu.device->waitIdle();
+    const float bias = state->surfaceBias();
+    if (bias != draft->samplerBias) {
+        draft->package->createSurfaceSampler(state->gpu,bias);
+        draft->samplerBias = bias;
+    }
+}
+
 void Renderer::publishWorld() noexcept {
+    const bool package = bool(draft->package);
+    if (package) {
+        state->installPackage(draft->package);
+        state->reaction = std::move(draft->reaction);
+        draft->source->initial = initial;
+        draft->source->metrics.triangles = metrics.triangles;
+    }
     auto& scene = *state->active;
     state->residence = residence;
     for (const auto& model : draft->models) {
@@ -1788,6 +2021,7 @@ void Renderer::publishWorld() noexcept {
     state->rubble = draft->rubble;
     scene.worldMeshes[1] = nullptr;
     state->publishFracture(draft->hidden,draft->lots,std::move(draft->remnants));
+    if (package) state->describeFrames(false);
     draft.reset();
 }
 
@@ -1795,8 +2029,8 @@ const std::string& Renderer::upscaleUnavailable() const { return state->upscaler
 const std::string& Renderer::raysUnavailable() const { return state->raysReason; }
 
 const Room& Renderer::room() const { return residence ? *residence : state->currentRoom(); }
-std::span<const RoomAir> Renderer::ambients() const { return state->active->studio.ambients; }
-float Renderer::outdoorEcho() const { return state->active->studio.echo; }
+std::span<const RoomAir> Renderer::ambients() const { return scene().studio.ambients; }
+float Renderer::outdoorEcho() const { return scene().studio.echo; }
 
 Room& Renderer::world() { return residence ? *residence : state->currentRoom(); }
 
@@ -1831,7 +2065,7 @@ void Renderer::apply(const WorldDelta& delta) {
         if (delta.palette) grid.repalette(*delta.palette);
         for (const auto& rect : delta.heights) grid.patch(rect);
         syncSoil();
-        if (delta.roads) grid.roads = *delta.roads;
+        if (delta.roads) grid.replaceRoads(*delta.roads);
         if (delta.waters) grid.waters = *delta.waters;
     }
     applyRoom(room,scene.studio.baseBodies,delta);
@@ -1937,7 +2171,7 @@ void Renderer::State::refreshSectors(std::span<const int32_t> remap, const Bound
     // A profundidade do sol acompanha a caixa do exterior.
     if (before.center != sectors.bounds.center || before.half != sectors.bounds.half) scene.resun();
     for (auto& f : frames) f.beamTime = -1;
-    probeBehind = true;
+    probePending |= ProbeSectors;
     previous.temporal = false;
     edited = true;
 }
@@ -1945,12 +2179,16 @@ void Renderer::State::refreshSectors(std::span<const int32_t> remap, const Bound
 void Renderer::dynamics(const Rubble* rubble) {
     if (draft) { draft->rubble = rubble; return; }
     state->rubble = rubble;
-    if (!rubble) state->active->worldMeshes[1] = nullptr;
+    if (!rubble && state->active->worldMeshes[1]) {
+        state->active->dirty(state->active->worldMeshes[1]);
+        state->active->worldMeshes[1] = nullptr;
+        state->probePending |= ProbeBodies;
+    }
 }
 
 void Renderer::placeModel(std::string_view id, vec3 position, float yaw, float scale) {
     auto& s = *state;
-    auto& scene = *s.active;
+    auto& scene = this->scene();
     auto& studio = scene.studio;
     position += vec3(room().frame.global());
     const auto item = std::ranges::find(studio.instances,id,&Studio::Instance::id);
@@ -1986,6 +2224,7 @@ void Renderer::slideModel(std::string_view id, vec3 position, float yaw, float s
         scene.dirtyLamp(box);
     }
     for (auto& f : state->frames) f.beamTime = -1;
+    state->probePending |= ProbeBodies;
 }
 
 // Caixa de uma peça girada: centro no ponto girado e meia-medida pelas colunas da matriz de rotação.
@@ -2022,6 +2261,7 @@ void Renderer::fleet(std::span<const ModelPose> poses) {
                 scene.dirtyMoving(pieceBounds(model,glm::vec3(b.positionScale),old),eye);
             }
             scene.dirtyMoving(bounds,eye);
+            s.probePending |= ProbeBodies;
         }
         piece.now = now;
         piece.bounds = bounds;
@@ -2032,6 +2272,7 @@ void Renderer::fleet(std::span<const ModelPose> poses) {
         auto& piece = studio.fleet[i];
         if (seen[i] || !piece.shown) continue;
         scene.dirtyMoving(piece.bounds,eye,true);
+        s.probePending |= ProbeBodies;
         piece.shown = false;
         piece.moved = false;
     }
@@ -2047,7 +2288,7 @@ void Renderer::headlight(int vehicle, glm::vec3 position, glm::vec3 direction, f
 
 void Renderer::fracture(const Breach& breach) {
     auto& s = *state;
-    auto& scene = *s.active;
+    auto& scene = this->scene();
     // Toda validação e alocação precedem a troca; a geometria fixa continua em uso.
     // Com as casas em setores, a caixa partida é um lote da família dela e não da malha residente.
     const auto& pieces = room().housePieces;
@@ -2109,6 +2350,8 @@ void Renderer::enableProfile() {
     state->active->work.resize(state->active->batches.size());
 }
 
+void Renderer::detailPasses(bool on) { state->detailing = on; }
+
 void Renderer::resetWork() {
     std::ranges::fill(state->active->work, BatchWork{});
 }
@@ -2131,7 +2374,7 @@ Feed& Renderer::State::prepareFeed(vk::Extent2D size) {
     vk::DescriptorPoolSize sizes[] = {
         {vk::DescriptorType::eCombinedImageSampler, samplerCount},
         {vk::DescriptorType::eUniformBuffer, 1},
-        {vk::DescriptorType::eStorageBuffer, 5}};
+        {vk::DescriptorType::eStorageBuffer, storageCount}};
     f.descriptors = gpu.device->createDescriptorPoolUnique(
         {.maxSets = 1, .poolSizeCount = uint32_t(std::size(sizes)), .pPoolSizes = sizes});
     f.frame.set = gpu.device->allocateDescriptorSets({.descriptorPool = *f.descriptors,
@@ -2147,7 +2390,7 @@ Feed& Renderer::State::prepareFeed(vk::Extent2D size) {
     return f;
 }
 
-float Renderer::baseFov() const { return state->active->header.fov; }
+float Renderer::baseFov() const { return scene().header.fov; }
 void Renderer::State::uploadFeeds(vk::CommandBuffer cmd) {
     for (auto& t : uiFeed) {
         if (!t.pending) continue;
@@ -2211,7 +2454,8 @@ bool Renderer::requestFeed(const View& view, std::uint32_t width, std::uint32_t 
                     std::tan(glm::radians(verticalFovDegrees) * .5f);
     // Sem histórico temporal, o resolve recebe no lugar dele uma imagem que já está legível;
     // o próprio histórico é o alvo desse passe.
-    f.frame.describe(gpu, *s.active, s.deform ? &*s.deform : nullptr, f.frame.lit);
+    f.frame.describe(gpu, *s.active, s.deform ? &*s.deform : nullptr, f.frame.lit,
+                     s.climate ? &*s.climate : nullptr);
     s.encode(f.frame, f.color.handle, *f.color.view, feedView, false, &f.readback, f.extent, false, true);
     gpu.device->resetFences(*f.frame.submitted);
     gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &f.frame.cmd}, *f.frame.submitted);
@@ -2307,8 +2551,8 @@ Resources Renderer::resources() const {
     r.thumbnails = bytes(scene.smallColor) + bytes(scene.smallNormal);
     r.panorama = bytes(scene.valley);
     r.indirect = bytes(scene.irradiance) + bytes(scene.bounce[0]) + bytes(scene.bounce[1]);
-    r.shadows = bytes(scene.shadow) + bytes(scene.lampShadow) + bytes(scene.fixedShadow) + bytes(scene.farShadow);
-    r.probes = bytes(scene.probe) + bytes(scene.probeDepth);
+    r.shadows = bytes(scene.shadow) + bytes(scene.sunStill.image) + bytes(scene.midStill.image) + bytes(scene.lampShadow) + bytes(scene.fixedShadow) + bytes(scene.farShadow);
+    r.probes = bytes(scene.probe) + bytes(scene.probeNext) + bytes(scene.probeDepth);
     if (s.mirrorDepth.handle) r.probes += bytes(s.mirrorDepth);
     for (const auto& f : s.frames) {
         r.frames += bytes(f.depth) + bytes(f.radiance) + bytes(f.surfaces) + bytes(f.pigments)
@@ -2355,6 +2599,8 @@ Resources Renderer::resources() const {
 }
 
 #ifdef VIGILIA_DEVELOPMENT
+const Sectors& Renderer::sectors() const { return state->active->sectors; }
+
 void Renderer::reloadShaders() {
     auto& s = *state;
     s.gpu.device->waitIdle();
@@ -2383,6 +2629,25 @@ bool Renderer::reloadScene() {
 }
 #endif
 
+void Renderer::State::installPackage(std::unique_ptr<Scene>& next) {
+    // O layout original sobrevive aos pipelines que o usam.
+    next->sets = std::move(active->sets);
+    next->descriptors = std::move(active->descriptors);
+    next->layout = std::move(active->layout);
+    next->pipelines = std::move(active->pipelines);
+    rays.reset();
+    active.swap(next);
+    streamedFrom = vec3(FLT_MAX);
+    fractured.clear();
+    lots.clear();
+    lotsChanged = false;
+    for (auto& f : frames) f.beamTime = -1;
+    historyReady = false;
+    previous = {};
+    probeTime = -1;
+    structurePath.clear();
+}
+
 bool Renderer::loadPackage(const char* path) {
     auto& s = *state;
     Room room;
@@ -2393,32 +2658,17 @@ bool Renderer::loadPackage(const char* path) {
         room.bodies.size() != old.bodies.size() || room.slabs != old.slabs || room.flights != old.flights ||
         room.stairs != old.stairs || room.clues != old.clues || room.removed != old.removed ||
         std::memcmp(room.bodies.data(),old.bodies.data(),room.bodies.size()*sizeof(Body)) != 0;
-    // load drenou a fila. Sem maintenance4, o layout original deve sobreviver
-    // a todos os pipelines que o usam. Os dois conjuntos podem ser reescritos.
-    next->sets = std::move(s.active->sets);
-    next->descriptors = std::move(s.active->descriptors);
-    next->layout = std::move(s.active->layout);
-    next->pipelines = std::move(s.active->pipelines);
-    s.rays.reset(); // Guarda endereços do pacote que sai; o próximo quadro o refaz.
-    s.active.swap(next);
+    // load drenou a fila; os conjuntos podem ser reescritos.
+    s.installPackage(next);
     s.currentRoom() = std::move(room);
     s.reaction = {};
-    s.streamedFrom = vec3(FLT_MAX);
     if (s.edit) s.edit->room = &s.currentRoom();
     else s.prepareReaction();
-    s.fractured.clear();
-    s.lots.clear();
-    s.lotsChanged = false;
-    for (auto& f : s.frames) f.beamTime = -1;
     s.describeFrames();
     const auto& h = s.active->header;
     initial.eye = h.eye;
     initial.forward = glm::normalize(h.target-h.eye);
     metrics.triangles = h.indices/3;
-    s.historyReady = false;
-    s.previous = {};
-    s.probeTime = -1;
-    s.structurePath.clear();
     return reset;
 }
 
@@ -2520,6 +2770,8 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     metrics.innerHeight = s.inner.height;
     s.dress();
     if (s.actors) metrics.cast = s.actors->usage();
+    metrics.materials = s.active->header.layers+s.active->studio.materials;
+    metrics.shaders = uint32_t(std::ranges::count_if(s.active->pipelines.values,[](const auto& pipeline) { return bool(pipeline); }));
     auto& frame = s.frames[s.serial % s.frames.size()];
     auto wait = [&] {
         if (gpu.device->waitForFences(*frame.submitted, true, UINT64_MAX) != vk::Result::eSuccess)
@@ -2533,14 +2785,16 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         }
         // A cerca cobre tudo o que entrou na fila antes dela, inclusive capturas de feed.
         std::erase_if(s.retired, [&](const auto& item) { return s.serial - item.first >= s.frames.size(); });
-        uint64_t ticks[EffectCount+1];
-        const uint32_t count = s.profiling ? EffectCount+1 : stamps;
-        check(vkGetQueryPoolResults(*gpu.device, *frame.timestamps, 0, count, sizeof(ticks), ticks, sizeof(uint64_t),
+        uint64_t ticks[shadowStamps];
+        const uint32_t count = frame.detailed ? effectStamps : stamps;
+        const uint32_t queries = s.shadowTracing ? shadowStamps : count;
+        check(vkGetQueryPoolResults(*gpu.device, *frame.timestamps, 0, queries, sizeof(ticks), ticks, sizeof(uint64_t),
                                     VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
         auto mask = UINT64_MAX >> (64 - gpu.timestampBits);
         const double ms = gpu.properties.limits.timestampPeriod * 1e-6;
         auto span = [&](int a,int b) { return double((ticks[b]-ticks[a]) & mask)*ms; };
-        if (s.profiling) {
+        metrics.detailed = frame.detailed;
+        if (frame.detailed) {
             for (int i = 0; i < EffectCount; ++i) metrics.effects[i] = span(i,i+1);
             metrics.shadowsMs = span(0,Probe+1);
             metrics.surfacesMs = span(Probe+1,Glass+1);
@@ -2551,6 +2805,11 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
             metrics.surfacesMs = span(1,2);
             metrics.lightingMs = span(2,3);
             metrics.resolveMs = span(3,4);
+        }
+        if (s.shadowTracing) {
+            metrics.shadowTrace = frame.shadowTrace;
+            for (uint32_t i = 0; i < ShadowTrace::maps; ++i)
+                if (frame.shadowTrace.pixels[i]) metrics.shadowTrace.ms[i] = float(span(effectStamps+2*i,effectStamps+2*i+1));
         }
         metrics.gpuMs = span(0,count-1);
         metrics.gpuFrame = s.serial-uint32_t(s.frames.size());
@@ -2660,6 +2919,17 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     metrics.sectorEvictions = s.active->sectors.evictions;
     metrics.sectorMissing = s.active->sectors.missing;
     metrics.sectorBytes = s.active->sectors.used();
+    if (s.climate) {
+        const auto* from = s.climate->from();
+        const auto* to = s.climate->to();
+        metrics.climateFrom = from ? std::string_view(from->id) : std::string_view{};
+        metrics.climateTo = to ? std::string_view(to->id) : std::string_view{};
+        metrics.climateWeight = s.climate->blend();
+        metrics.climateResident = s.climate->residentIds();
+        metrics.climateBytes = s.climate->residentBytes();
+        metrics.climateUploads = s.climate->uploads;
+        metrics.climateReadMs = s.climate->readMs;
+    }
     metrics.highTextureBytes = s.active->highTextures.used();
     metrics.highTextureUploads = s.active->highTextures.uploads;
     metrics.highTextureEvictions = s.active->highTextures.evictions;

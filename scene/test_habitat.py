@@ -92,6 +92,16 @@ class HabitatTests(unittest.TestCase):
         self.assertGreater(talking, walking)
         self.assertEqual(heard(velocidade=3.5, viva=False), 0)
 
+    def test_blood_is_smelled_from_farther_than_a_clean_body(self):
+        self.publish(hound(sentidos=[sense('olfato', threshold=.01), sense('visao', reach=.1)]))
+
+        def smelled(blood):
+            run = self.play([being('cao')], [dict(vezes=3, pessoas=[person(0, 0, sangue=blood)])])
+            return max([p['forca'] for p in run['quadros'][-1]['cao-1']['percebe'] if p['sentido'] == 'olfato'], default=0)
+        clean, wounded = smelled(0), smelled(1)
+        self.assertGreater(clean, 0)
+        self.assertGreater(wounded, 1.5 * clean)
+
     def test_the_torch_dispels_only_where_it_points(self):
         self.publish(whisper())
         start = dict(vezes=45, luz=.1)
@@ -237,6 +247,25 @@ class HabitatTests(unittest.TestCase):
         self.publish(changed)
         with self.assertRaisesRegex(ValueError, 'a espécie "cao" mudou depois deste salvamento'):
             self.play([being('cao')], [dict()], restaurar=saved)
+
+    def test_transport_member_keeps_identity_and_refuses_changed_species(self):
+        self.publish(hound())
+        out = self.play([being('cao', (2, 0, -3))], [], transporte=True)
+        native, carried = out['destino']['lista']
+        self.assertEqual([native['id'], carried['id']], ['cao-1', 'origem/cao-1'])
+        self.assertEqual(carried['estado']['individuo'], 'cao-1')
+        self.assertEqual(carried['estado']['pes'], [2, 0, -3])
+        self.assertEqual(carried['estado']['corpo'], out['carga']['estado']['corpo'])
+        self.assertNotEqual(carried['estado']['corpo'], native['estado']['corpo'])
+        self.assertGreater(carried['estado']['exposta'], 0)
+        self.assertEqual(out['reaberto'], out['destino'])
+        self.assertEqual(len(out['recusas']), 3)
+        for refusal, reason in zip(out['recusas'], ('publicada ou disponível',
+                                                     'mudou depois deste salvamento',
+                                                     'identificador repetido')):
+            with self.subTest(reason=reason):
+                self.assertIn(reason, refusal['motivo'])
+                self.assertTrue(refusal['intacto'])
 
     def test_only_a_published_species_can_be_played(self):
         with self.assertRaisesRegex(ValueError, r'criaturas\[0\].especie: a espécie "cao" não existe'):

@@ -111,6 +111,12 @@ void mostrar(NodeCall& call) {
     call.go();
 }
 
+void pulsar(NodeCall& call) {
+    const auto cause = call.systems.targets->pulse(call.target(0), float(call.number(1)), float(call.number(2)));
+    if (!cause.empty()) return call.stop("alvo.pulsar: " + std::string(cause));
+    call.go();
+}
+
 void mover(NodeCall& call) {
     if (call.systems.teleport && same(call.target(0), call.systems.targets->player()))
         return call.systems.teleport(call, call.target(1), "alvo.mover");
@@ -167,7 +173,7 @@ void dica(NodeCall& call) {
     call.go();
 }
 
-constexpr std::array<NodeEntry, 15> kEntries{{
+constexpr std::array<NodeEntry, 16> kEntries{{
     {"evento.emitir", emitir},
     {"mira.alvo", miraAlvo},
     {"mira.superficie", miraSuperficie},
@@ -179,6 +185,7 @@ constexpr std::array<NodeEntry, 15> kEntries{{
     {"alvo.distancia", distancia},
     {"alvo.ve", ve},
     {"alvo.mostrar", mostrar},
+    {"alvo.pulsar", pulsar},
     {"alvo.mover", mover},
     {"alvo.dono", dono},
     {"valor.texto", montar},

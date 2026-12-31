@@ -1,8 +1,12 @@
 #include "exploration.hpp"
 
 #include "../blueprint/domain.hpp"
+#if __has_include("../blueprint/domains/inteligencia.hpp")
+#include "../blueprint/domains/inteligencia.hpp"
+#endif
 #include "../blueprint/blueprint.hpp"
 #include "../blueprint/nodes/itens.hpp"
+#include "../intelligence/intelligence.hpp"
 #include "../world/navigation.hpp"
 #include "../world/height_ray.hpp"
 #include "../audio/audio.hpp"
@@ -27,6 +31,14 @@ constexpr float pi = std::numbers::pi_v<float>;
 constexpr float stepUp = .17f, stepDown = .07f;
 constexpr float rainSlip = .2f; // Piso externo encharcado.
 constexpr float bottomless = -.12f; // `surface` sem piso nenhum.
+
+// parseNpcs percorre as chaves do objeto JSON em ordem; a carga restaura as mesmas linhas.
+const NpcState* npcState(const Machine* machine, std::string_view id) {
+    if (!machine) return nullptr;
+    const auto states = machine->npcs();
+    const auto at = std::ranges::lower_bound(states, id, {}, &NpcState::id);
+    return at != states.end() && at->id == id ? &*at : nullptr;
+}
 
 bool contains(vec2 p, vec2 low, vec2 high) {
     return glm::all(glm::greaterThanEqual(p,low)) && glm::all(glm::lessThanEqual(p,high));
@@ -108,6 +120,24 @@ struct Exploration::Lights final : Host {
     std::optional<vec3> player() override { return house.feet(); }
     Navigator* navigator() override { return house.navigation.get(); }
     bool npcBusy(std::string_view id) override { return house.claimed(id); }
+    glm::vec3 npcCognitionLocal(GlobalPoint point) const override { return house.room.frame.toLocal(point).value; }
+    bool npcCognitionReady(vec3 local) override {
+        const auto& grid = house.room.heightGrid;
+        if (!grid) return true; // Navegação ainda verifica o apoio construído.
+        const auto global = house.room.terrainXZ(xz(local));
+        return std::isfinite(global.x) && std::isfinite(global.y) &&
+               detail::cellCoord(global.x, grid->origin.x, grid->spacing, grid->nx) &&
+               detail::cellCoord(global.y, grid->origin.y, grid->spacing, grid->nz) &&
+               grid->availability(global) == HeightGrid::Availability::Ready;
+    }
+    void cutNpcSpeech(std::string_view id) override {
+        if (house.speaker != id) return;
+        house.speaker.clear();
+        house.speakerMouth = {};
+        if (!house.sound || !house.animationOps) return;
+        if (const auto* npc = npcState(house.machine.get(), id); npc && npc->voice)
+            house.animationOps->cutVoice(*house.sound, *npc->voice);
+    }
     float speechSeconds(int voice, std::string_view text, float estimate) override {
         const float real = house.sound ? house.sound->seconds(voice,text) : 0.f;
         return real > 0.f ? real : estimate;
@@ -119,6 +149,15 @@ struct Exploration::Lights final : Host {
     void connect(uint32_t) override {}
     void door(int i) override { house.open(i); }
     Systems* systems() override { return house.systems; }
+    AnimationReply animation(const AnimationOrder& order) override {
+        return house.animationOps ? house.animationOps->command(house, order) : Host::animation(order);
+    }
+    AnimationOutcome animationOutcome(std::string_view npc, std::uint32_t execution) override {
+        return house.animationOps ? house.animationOps->outcome(house, npc, execution) : AnimationOutcome::Unknown;
+    }
+    std::optional<glm::vec2> npcRoot(std::string_view npc, float dt) override {
+        return house.animationOps ? house.animationOps->root(house, npc, dt) : std::nullopt;
+    }
 };
 
 const Zone* RoomGeometry::zone(vec3 eye) const {
@@ -233,10 +272,14 @@ float RoomLights::lit(const View& view, int light) const {
     return light == mainLight ? view.lamp : view.circuits[light] || !controlled[light];
 }
 
-Exploration::Exploration(const Room& scene, const View& start, Playable playable, std::vector<std::string> rules)
+Exploration::Exploration(const Room& scene, const View& start, Playable playable, std::vector<std::string> rules, bool freePlay)
     : room(scene), who_(std::move(playable)), moving(scene.bodies.begin(),scene.bodies.begin()+scene.movingEnd()),
       position(xz(start.eye)), doors(scene.doors), states(scene.lights.size()),
       cited(std::move(rules)) {
+    if (freePlay && room.blueprints && room.blueprints->contains("rules")) {
+        for (const auto& [id, rule] : room.blueprints->at("rules").items())
+            if (rule.value("free", false) && !std::ranges::contains(cited, id)) cited.push_back(id);
+    }
     room.reindex(); // O editor pode ter arrastado móveis desde a abertura.
     if (const auto* zone = scene.zone(start.eye)) floor = zone->floor;
     else if (scene.heightGrid) {
@@ -395,6 +438,30 @@ void Exploration::sit(View& view, vec3 at, float eyes) {
     aim(view);
 }
 
+void Exploration::bindCognition(const std::filesystem::path& folder) {
+    const auto path = folder / "inteligencia.vig";
+    auto approved = std::filesystem::exists(path)
+        ? std::make_shared<const intelligence::Package>(intelligence::Package::load(path)) : nullptr;
+    bindCognition(std::move(approved));
+}
+
+void Exploration::bindCognition(std::shared_ptr<const intelligence::Package> approved) {
+    if (machine && approved) machine->bindIntelligence(approved);
+    cognitivePackage = std::move(approved);
+}
+
+bool Exploration::observeNpc(std::string_view npc, intelligence::Observation observed) {
+    if (!machine || !machine->observeNpc(npc, std::move(observed))) return false;
+#if __has_include("../blueprint/domains/inteligencia.hpp")
+    if (systems) {
+        const auto* sanitized = machine->lastObservation(npc);
+        if (sanitized && sanitized->stimulus == intelligence::Stimulus::Help && !sanitized->source.empty())
+            if (auto* domain = intelligenceDomain(*systems)) domain->memory().observe(npc, *sanitized);
+    }
+#endif
+    return true;
+}
+
 void Exploration::restart() {
     tow.reset();
     study.reset();
@@ -405,7 +472,10 @@ void Exploration::restart() {
             throw std::runtime_error("a regra \"" + rule + "\" não existe neste lugar ou não tem blueprint. "
                                      "Prepare a ocorrência ou tire a regra dela.");
     machine = room.blueprints ? std::make_shared<Machine>(*room.blueprints,room.lightIds,cited) : nullptr;
-    if (machine && machine->empty()) machine.reset(); // Só há regras desligadas, e ninguém as citou.
+    if (machine && cognitivePackage) machine->bindIntelligence(cognitivePackage);
+    if (machine && machine->empty() && !machine->hasIntelligence() &&
+        std::ranges::none_of(machine->npcs(), [&](const auto& npc) { return rootRigs.contains(npc.id); }))
+        machine.reset();
     bind();
     navigation.reset();
     loose.clear();
@@ -478,9 +548,7 @@ void Exploration::open(int door) {
 }
 
 std::span<const Mark> Exploration::marks(const PlacedActor& placed) const {
-    if (machine)
-        for (const auto& state : machine->npcs())
-            if (state.id == placed.id) return state.marks;
+    if (const auto* state = npcState(machine.get(), placed.id)) return state->marks;
     return placed.marks;
 }
 
@@ -489,19 +557,24 @@ std::span<const PlacedActor> Exploration::npcs() {
     for (const auto& placed : room.npcs) {
         if (claimed(placed.id) || hidden(placed.id)) continue;
         auto& actor = bodies.emplace_back(placed);
-        actor.marks = marks(placed);
+        const auto* state = npcState(machine.get(), placed.id);
+        if (state) actor.marks = state->marks;
         if (placed.id == speaker) actor.mouth = speakerMouth;
         if (const auto* instance = controllers.find(placed.id))
-            if (const auto at = bank->models.find(placed.modelId); at != bank->models.end())
-                actor.controller = {instance->sources(), &at->second};
+            if (const auto at = bank->models.find(placed.modelId); at != bank->models.end()) {
+                actor.controller = {instance->sources(), &at->second, instance->boneLayers()};
+                if (navigation && rootRigs.contains(placed.id)) {
+                    actor.controller.rootGroundContext = navigation.get();
+                    actor.controller.rootGround = [](const void* world, glm::vec3 p) {
+                        return static_cast<const Navigator*>(world)->rootFootGround(p);
+                    };
+                }
+            }
         if (const auto at = loose.find(placed.id); at != loose.end()) {
             actor.feet = at->second;
             actor.seat.reset();
         }
-        if (!machine) continue;
-        const auto states = machine->npcs();
-        const auto state = std::ranges::find(states,placed.id,&NpcState::id);
-        if (state == states.end()) continue;
+        if (!state) continue;
         actor.feet = state->feet;
         // O assento vale só enquanto o NPC está no ponto da planta.
         if (glm::distance(state->feet, placed.feet) > .05f) actor.seat.reset();
@@ -520,6 +593,14 @@ std::span<const PlacedActor> Exploration::npcs() {
         if (!state->movement.empty()) actor.state = state->movement;
         if (state->door >= 0) actor.reach = knob(state->door,state->feet+glm::vec3{0,1,0});
         if (const auto mood = moodNamed(state->mood)) actor.face.mood = *mood;
+        if (const auto acting = machine->npcActing(std::size_t(state - machine->npcs().data()))) {
+            if (!actor.wishVelocity && acting->wishVelocity) actor.wishVelocity = acting->wishVelocity;
+            if (actor.face.gaze == Gaze::Free) {
+                actor.face.gaze = Gaze::Perceived;
+                if (acting->attention) actor.attention = room.frame.toLocal(*acting->attention).value;
+                else actor.attention.reset();
+            }
+        }
     }
     return bodies;
 }
@@ -542,8 +623,7 @@ std::vector<Downed> downedIn(std::span<const PlacedActor> npcs) {
 std::vector<Downed> Exploration::downed() { return downedIn(npcs()); }
 
 void Exploration::lay(std::string_view id, vec3 feet) {
-    const auto states = machine ? machine->npcs() : std::span<const NpcState>{};
-    if (std::ranges::find(states, id, &NpcState::id) != states.end()) machine->lay(id, feet);
+    if (npcState(machine.get(), id)) machine->lay(id, feet);
     else loose[std::string(id)] = feet;
 }
 
@@ -564,9 +644,7 @@ void Exploration::show(std::string_view id, bool visible) {
 }
 
 Exploration::Spot Exploration::spot(const Thing& npc) const {
-    if (machine)
-        for (const auto& state : machine->npcs())
-            if (state.id == npc.id) return {state.feet,state.yaw};
+    if (const auto* state = npcState(machine.get(), npc.id)) return {state->feet,state->yaw};
     const auto at = loose.find(npc.id);
     return {at == loose.end() ? npc.at : at->second,glm::radians(npc.yaw)};
 }
@@ -585,9 +663,7 @@ uint32_t Exploration::instance(const Room::Trigger& trigger) const {
 
 const NpcState* Exploration::npc(const Room::Trigger& trigger) const {
     if (instance(trigger) == Machine::kNoInstance) return nullptr;
-    const auto npcs = machine->npcs();
-    const auto found = std::ranges::find(npcs,trigger.object,&NpcState::id);
-    return found == npcs.end() ? nullptr : &*found;
+    return npcState(machine.get(), trigger.object);
 }
 
 Body Exploration::volume(const Room::Trigger& trigger) const {
@@ -597,9 +673,7 @@ Body Exploration::volume(const Room::Trigger& trigger) const {
 }
 
 Body Exploration::volume(const Thing& npc) const {
-    if (machine)
-        for (const auto& state : machine->npcs())
-            if (state.id == npc.id) return volume(*npc.box,state);
+    if (const auto* state = npcState(machine.get(), npc.id)) return volume(*npc.box,*state);
     Body box = *npc.box;
     const vec3 feet = spot(npc).feet;
     box.center = xz(feet);
@@ -701,6 +775,31 @@ void Exploration::returned(View& view) {
     if (!machine) return;
     Lights host(*this);
     machine->emit({.event = eventNamed("partida.carregou"), .out = {}, .filter = {}, .about = {}},host);
+}
+
+void Exploration::checkAnimationWaits() {
+    if (!machine) return;
+    Lights host(*this);
+    machine->checkAnimationWaits(host);
+}
+
+void Exploration::animationFacts(std::span<const std::pair<std::string, animation::Event>> facts) {
+    if (!machine || facts.empty()) return;
+    static const EventId marker = eventNamed("animacao.marcador"), end = eventNamed("animacao.terminou"),
+                         interrupted = eventNamed("animacao.interrompida");
+    Lights host(*this);
+    for (const auto& [id, fact] : facts) {
+        const bool marked = fact.kind == animation::EventKind::Marker;
+        const EventId event = marked ? marker : fact.kind == animation::EventKind::End ? end : interrupted;
+        const std::string_view detail = marked ? fact.marker : fact.clip;
+        Signal signal{.event = event, .out = {}, .filter = marked ? detail : std::string_view(fact.source), .about = {}};
+        signal.out[0].text = id;
+        signal.out[1].text = detail;
+        signal.out[2].text = fact.source;
+        signal.out[3].number = fact.execution;
+        signal.out[4].number = fact.cycle;
+        machine->emit(signal, host);
+    }
 }
 
 void Exploration::hear() {
@@ -1086,7 +1185,7 @@ void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
         if (grounded) audio.step({foot.x,floor,foot.y},soft,strength);
     }
     vec2 head = position + right*(.024f*effort*std::sin(pi*gait)*who_.sway);
-    float y = floor + who_.eye - who_.stoop*glm::smoothstep(0.f,1.f,lowered) + .004f*std::sin(1.64f*float(view.time))
+    float y = floor + who_.eye - who_.stoop*glm::smoothstep(0.f,1.f,lowered) + .004f*std::sin(1.64f*float(view.time))*who_.sway
               - .024f*effort*std::cos(2*pi*gait)*who_.sway;
     view.eye = seat ? seat->at+vec3(0,seat->eyes,0) : vec3(head.x,y,head.y);
     if (focused()) {

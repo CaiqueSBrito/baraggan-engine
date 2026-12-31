@@ -4,6 +4,7 @@
 // alvos, eventos e propriedades, blueprint_save.cpp grava e lê.
 #include "blueprint_program.hpp"
 #include "../world/navigation.hpp"
+#include "../intelligence/intelligence.hpp"
 
 #include <array>
 #include <map>
@@ -48,6 +49,8 @@ constexpr std::size_t kQueue = 8;
 constexpr const char* kClockLost =
     "este blueprint espera pelo relógio, e esta cena não tem relógio. Desligue pelo_relogio ou abra uma cena com relógio.";
 
+struct AnimationWait { std::string npc; std::uint32_t execution; };
+
 struct Wire {
     std::vector<std::uint32_t> stack;
     double remaining = 0;
@@ -59,6 +62,7 @@ struct Wire {
     bool offered = false; // Ação pedida que ainda pode ser passada adiante.
     bool passed = false;
     std::uint32_t ticket = 0; // Do nó no topo da pilha, que espera um sistema; zero: nenhum.
+    std::optional<AnimationWait> animation; // Do nó Aguardar no topo; só o resultado desta execução libera o fio.
     bool holding = false;     // O nó no topo da pilha é acao.segurar, em curso.
     ActionId action{};
     Target held;
@@ -97,6 +101,24 @@ struct Instance {
     void reset(); // Como no começo da partida, com os espaços reservados.
 };
 
+struct HelpRequest {
+    intelligence::Observation observation;
+    double age{};
+    bool fulfilled{};
+};
+struct NpcPerception {
+    std::optional<intelligence::Observation> latest;
+    std::optional<HelpRequest> help;
+};
+
+struct CognitionPulse {
+    double next{};
+    std::uint64_t phase{};
+    std::uint8_t level{255};
+    intelligence::Reason owner{intelligence::Reason::Eligible};
+    bool dirty{};
+};
+
 struct NpcRuntime {
     Route route;
     glm::vec3 destination{};
@@ -106,6 +128,13 @@ struct NpcRuntime {
     float pace = 1;    // Vezes a velocidade do NPC.
     float failTime = 0;
     bool controlled = false;
+    std::unique_ptr<NpcPerception> perception;
+    intelligence::Execution cognition;
+    intelligence::Reason cognitionReason{intelligence::Reason::Eligible};
+    std::uint64_t interview{};
+    bool explicitOrder{};
+    bool reconsiderCompleted{};
+    bool retryRoute{};
 };
 
 // Números gravados nos alvos: nome → ID → valor. Zero não ocupa lugar.
@@ -153,6 +182,12 @@ struct Machine::Impl {
     std::vector<LugarDef> lugarDefs;
     std::vector<NpcState> npcViews;
     std::vector<NpcRuntime> npcRuntime;
+    std::shared_ptr<const intelligence::Package> intelligencePackage;
+    std::vector<const intelligence::Profile*> intelligenceProfiles;
+    intelligence::Monitor intelligenceMonitor{};
+    std::vector<CognitionPulse> intelligencePulses;
+    double intelligenceTime{};
+    std::vector<std::size_t> intelligenceArrivals;
     std::vector<std::string> commonNames; // Variáveis de partida.
     std::vector<PinType> commonTypes;
     std::vector<Slot> commonInitial, common;
@@ -195,10 +230,20 @@ struct Machine::Impl {
     bool callNode(Instance& instance, std::uint32_t nodeIndex, NodeCall::Frame& frame);
     void evaluate(Instance& instance, std::uint32_t nodeIndex);
     bool pushOut(Instance& instance, Wire& wire, const Node& node, std::uint8_t output);
-    bool npcCommand(Instance& instance, std::uint32_t npc, Host& host);
+    bool npcCommand(Instance& instance, std::uint32_t npc, Host& host, bool take = true);
+    void takeNpc(std::uint32_t npc, Host& host);
     void endWalk(std::size_t npc);
+    bool beginWalk(std::size_t, glm::vec3, std::string_view id, float pace, std::uint32_t owner, std::uint32_t node, Navigator&, bool waitForPath = false);
+    void beginSpeech(std::size_t, const NpcLine&, float, Host&, std::uint64_t interview = 0);
+    void stepIntelligence(std::size_t npc, Host& host, double seconds, std::optional<glm::vec3> observer);
+    bool finishIntelligence(std::size_t, std::uint64_t, intelligence::Phase, Host*,
+                            intelligence::Reason reason = intelligence::Reason::Eligible);
+    void reportIntelligenceController(std::size_t npc, intelligence::Reason owner, std::optional<glm::vec3> destination) const;
+    bool cognitiveWalk(std::size_t) const;
+    bool cognitiveSpeech(std::size_t) const;
     void runWire(Instance& instance, std::uint32_t wireIndex, Host& host);
     void runNode(Instance& instance, std::uint32_t wireIndex, std::uint32_t nodeIndex, bool continues, Host& host);
+    void finishAnimation(std::string_view npc, std::uint32_t execution, bool ended, Host&);
     // Roda o fio e, quando ele termina, os fatos que esperavam por ele.
     void run(Instance& instance, std::uint32_t wireIndex, Host& host);
     bool begin(Instance& instance, std::uint32_t wireIndex, std::span<const Value> data);

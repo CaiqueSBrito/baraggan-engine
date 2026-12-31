@@ -30,6 +30,7 @@
 #include "../world/weather.hpp"
 #include "../render/dust.hpp"
 #include "../ui/overlay.hpp"
+#include "../ui/pass_graph.hpp"
 #include "../ui/theme.hpp"
 #include "../ui/game_art.hpp"
 #include "packages.hpp"
@@ -44,12 +45,17 @@
 #include "../blueprint/systems.hpp"
 #include "../blueprint/nodes/casa.hpp"
 #include "../blueprint/nodes/caso.hpp"
+#include "../blueprint/nodes/criaturas.hpp"
 #include "../blueprint/nodes/energia.hpp"
 #include "../blueprint/nodes/tela.hpp"
 #include "../blueprint/nodes/pessoas.hpp"
 #include <filesystem>
 #ifdef VIGILIA_DEVELOPMENT
 #include "../diagnostics/live.hpp"
+#include "../diagnostics/driving_benchmark.hpp"
+#include "../diagnostics/intelligence_tool.hpp"
+#include <iostream>
+#include "../editor/animation_panel.hpp"
 #include "../case/case_control.hpp"
 #endif
 #include <SDL3/SDL.h>
@@ -69,6 +75,7 @@
 #include <span>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -96,7 +103,7 @@ struct Options {
     bool benchmark{}, validation{}, panel = true, hud = true, flashlight{}, blackout{}, bloom{}, headless{}, cast{};
     int period = 0, sky = 1;
     bool periodSet{}, skySet{}; // Escolhidos por quem rodou; valem mais que os da cena.
-    int editorFd = -1, liveFd = -1, debug = 0;
+    int editorFd = -1, liveFd = -1, progressiveFd = -1, debug = 0;
     const char* packages = nullptr;
     const char* package = nullptr;
     const char* rescue = nullptr;
@@ -216,6 +223,8 @@ Options parse(int argc, char** argv) {
             opts.routePath = argv[++i];
         } else if (arg == "--editor-fd" && i+1 < argc) {
             opts.editorFd = ipc::channelArgument(argv[++i], arg);
+        } else if (arg == "--progressive-fd" && i+1 < argc) {
+            opts.progressiveFd = ipc::channelArgument(argv[++i], arg);
 #ifdef VIGILIA_DEVELOPMENT
         } else if (arg == "--live-fd" && i+1 < argc) {
 #ifdef _WIN32
@@ -264,6 +273,13 @@ Options parse(int argc, char** argv) {
                                       "[--weather dry|rain|storm] [--time segundos] [--modulo ARQUIVO] "
                                       "[--dados PASTA] [--continuar | --inicio X Z GRAUS]");
     }
+    if (opts.progressiveFd >= 0 && (!opts.package || !opts.packages || opts.editorFd >= 0 || opts.resume ||
+        opts.game || opts.occurrence || opts.benchmark || opts.capture || !opts.routeMode.empty() || opts.rescue))
+        throw std::runtime_error("--progressive-fd requer partida nova com --package e --packages");
+#ifdef _WIN32
+    if (opts.progressiveFd >= 0 && (opts.editorFd >= 0 || opts.liveFd >= 0))
+        throw std::runtime_error("Só um canal pode usar o bootstrap pela entrada padrão");
+#endif
     if (opts.game && (opts.benchmark || opts.capture || !opts.routeMode.empty() ||
         opts.editorFd >= 0 || opts.package || opts.occurrence || opts.rescue))
         throw std::runtime_error("--jogo é incompatível com --benchmark, --capture, percursos, editor, caso e --package");
@@ -324,10 +340,13 @@ struct Camera {
     glm::vec3 origin{};
     float progress = 1;
     Weather weather;
+    bool simulatedWeather = false;
+    std::optional<WeatherPreset> forcedWeather;
     StormThunder thunder;
 
     Camera(const View& initial, const Options& opts)
         : view(initial), period(opts.period), sky(opts.sky), destination(period) {
+        forcedWeather = opts.skySet ? std::optional{WeatherPreset(opts.sky)} : std::nullopt;
         view.daylight = glm::vec3(0);
         view.daylight[period] = 1;
         view.rain = view.wetness = intensity[sky];
@@ -342,9 +361,51 @@ struct Camera {
         view.overlay = opts.overlay;
     }
 
+    void applyWeather() {
+        if (!simulatedWeather) {
+            view.climate.reset();
+            return;
+        }
+        const auto conditions = weather.conditions();
+        const auto calendar = weather.calendar();
+        view.rain = conditions.precipitation;
+        view.wetness = weather.groundMoisture();
+        view.climate = ViewWeather{.wind = {conditions.windX,conditions.windZ},
+            .gust = conditions.gust, .cloud = conditions.cloud, .visibility = conditions.visibility,
+            .temperature = conditions.temperature, .electrical = conditions.electrical,
+            .surfaceWater = weather.surfaceWater(), .moonLight = calendar.moonLight,
+            .hour = calendar.hour, .month = calendar.month, .day = calendar.day, .period = calendar.period};
+        const float hour = calendar.hour;
+        const glm::vec3 day{1,0,0}, dusk{0,1,0}, night{0,0,1};
+        const auto blend = [hour](glm::vec3 a, glm::vec3 b, float start, float end) {
+            return glm::mix(a,b,glm::smoothstep(start,end,hour));
+        };
+        if (hour < 4) view.daylight = night;
+        else if (hour < 6) view.daylight = blend(night,dusk,4,6);
+        else if (hour < 8) view.daylight = blend(dusk,day,6,8);
+        else if (hour < 17) view.daylight = day;
+        else if (hour < 18) view.daylight = blend(day,dusk,17,18);
+        else if (hour < 20) view.daylight = blend(dusk,night,18,20);
+        else view.daylight = night;
+    }
+
     void advance(double seconds) {
         const double previousTime = view.time;
         view.time += seconds;
+        if (simulatedWeather) {
+            applyWeather();
+            const float electrical = weather.conditions().electrical;
+            if (flashes && electrical > .15f) {
+                const auto storm = weather.evaluate(previousTime,view.time,1.f);
+                view.lightning = storm.lightning * electrical;
+                thunder = storm.thunder;
+                thunder.volume *= electrical;
+            } else {
+                view.lightning = 0;
+                thunder = {};
+            }
+            return;
+        }
         if (destination != period) {
             destination = period;
             origin = view.daylight; // Trocar de ideia no meio do crepúsculo não corta a luz.
@@ -371,7 +432,12 @@ struct Camera {
         case SDL_SCANCODE_F1: panel = !panel; break;
         case SDL_SCANCODE_F: if (!inCase) view.flashlight = !view.flashlight; break;
         case SDL_SCANCODE_T: if (!inCase) period = (period + 1) % 3; break;
-        case SDL_SCANCODE_C: if (!inCase) sky = (sky + 1) % 3; break;
+        case SDL_SCANCODE_C:
+            if (!inCase) {
+                sky = (sky + 1) % 3;
+                if (simulatedWeather) weather.setOverride(WeatherOverride::Explicit,WeatherPreset(sky));
+            }
+            break;
         default: break;
         }
     }
@@ -444,9 +510,11 @@ double onePercentLow(const std::vector<double>& sorted) {
 
 struct Monitor {
     std::vector<double> times;
+    PassGraph passes;
     double elapsed = 0, fps = 0, low = 0, rss = 0;
 
     void sample(double ms, Renderer& renderer) {
+        passes.push(ms,renderer.metrics);
         times.push_back(ms);
         elapsed += ms;
         if (elapsed < 1000.) return;
@@ -573,14 +641,12 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
         ImGui::Text("%u x %u    %u / %u triângulos", m.width, m.height, m.visibleTriangles, m.triangles);
         if (m.innerWidth != m.width) ImGui::Text("Cena em %u x %u", m.innerWidth, m.innerHeight);
         ImGui::TextDisabled("%u lotes ocultos   Páginas: %u entradas, %u saídas", m.occluded, m.uploads, m.evictions);
+        ImGui::Text("%u materiais    %u shaders", m.materials, m.shaders);
     };
     const auto details = [&] {
-        ImGui::TextDisabled("Sombras %.2f ms    Materiais %.2f ms", m.shadowsMs, m.surfacesMs);
-        ImGui::TextDisabled("Luz     %.2f ms    Saída     %.2f ms", m.lightingMs, m.resolveMs);
         ImGui::TextDisabled("Espera GPU %.2f   Imagem %.2f   Apresentar %.2f ms", m.fenceMs, m.acquireMs, m.presentMs);
-        if (stats.rss > 0.) ImGui::Text("RAM do processo  %.1f MiB", stats.rss);
-        else ImGui::TextDisabled("RAM do processo  indisponível");
-        ImGui::Text("Alocações VMA locais  %.1f MiB", m.allocated / 1048576.);
+        if (stats.rss > 0.) ImGui::Text("RAM %.0f MiB    Alocações VMA locais %.0f MiB", stats.rss, m.allocated / 1048576.);
+        else ImGui::Text("RAM indisponível    Alocações VMA locais %.0f MiB", m.allocated / 1048576.);
     };
     const auto heap = [&](const char* label) {
         ImGui::Text("%s  %.0f / %.0f MiB", label, m.localUsage / 1048576., m.localBudget / 1048576.);
@@ -591,11 +657,9 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
             ImGui::TextColored(skin::accent,"%.1f FPS    %.2f ms",stats.fps,1000./stats.fps);
             ImGui::PopFont();
         } else ImGui::TextDisabled("Aquecendo...");
-        auto recent = std::span<const double>(stats.times).last(std::min<size_t>(30,stats.times.size()));
-        const auto sample = [](void* data, int index) { return float((*static_cast<std::span<const double>*>(data))[index]); };
-        ImGui::PlotHistogram("##tempos",sample,&recent,int(recent.size()),0,nullptr,0.f,recent.empty() ? 1.f : FLT_MAX,{-FLT_MIN,ui::px(54)});
         ImGui::Text("CPU (envio)  %.2f ms",m.cpuMs);
         ImGui::Text("GPU  %.2f ms",m.gpuMs);
+        stats.passes.draw(ImGui::GetContentRegionAvail().x,ui::px(72));
         ImGui::Separator();
         if (m.driverBudget) {
             heap("Memória de vídeo");
@@ -624,6 +688,7 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
             ImGui::Text("%.1f FPS   %.2f ms   1%% low %.1f FPS", stats.fps, 1000./stats.fps, stats.low);
         else ImGui::TextUnformatted("Aquecendo...");
         ImGui::Text("Envio CPU  %.2f ms     GPU  %.2f ms", m.cpuMs, m.gpuMs);
+        stats.passes.draw(370,104);
         details();
         if (m.driverBudget) heap("Heap local");
     }
@@ -797,6 +862,18 @@ struct Place final : Power, Screen, Clock, Domain, Session {
     double played() const override { return game ? game->played() : seconds; }
     // Segundos desde a meia-noite do primeiro dia do mundo; a ocorrência conta por cima do ponto em que começou.
     double worldTime() const { return game ? anchor+game->seconds() : first+seconds; }
+    bool migrateWeather = false;
+    void syncWeather(bool alignCase = false) {
+        if (!camera.simulatedWeather) return;
+        const double at = worldTime();
+        if (migrateWeather) {
+            camera.weather.begin(std::max(0.,at));
+            if (camera.forcedWeather) camera.weather.setOverride(WeatherOverride::Explicit,camera.forcedWeather);
+            migrateWeather = false;
+        } else camera.weather.advanceTo(at);
+        camera.applyWeather();
+        if (game) game->sampleRain(camera.weather.precipitationMinutes(),alignCase);
+    }
     double pace() const override { return times; }
     // Hora do dia, de 0 a 24.
     float hour() const { return game ? game->hours() : float(std::fmod((first+seconds)/3600,24)); }
@@ -807,6 +884,13 @@ struct Place final : Power, Screen, Clock, Domain, Session {
         hurry(1,never);
         asked.clear();
         clockPeriod = camera.period;
+        systems.weather = camera.simulatedWeather ? &camera.weather : nullptr;
+        if (camera.simulatedWeather) {
+            camera.weather.begin(daySecond);
+            if (camera.forcedWeather) camera.weather.setOverride(WeatherOverride::Explicit,camera.forcedWeather);
+            migrateWeather = false;
+            camera.applyWeather();
+        }
     }
     // Acerta a hora do dia sem mexer no tempo que já correu: nenhum prazo vence por isso.
     void adjust(double daySecond) {
@@ -814,7 +898,16 @@ struct Place final : Power, Screen, Clock, Domain, Session {
         clockPeriod = camera.period;
     }
     // Trocar o período fora da ocorrência acerta o relógio.
-    void follow() { if (!game && camera.period != clockPeriod) adjust(opening[camera.period]); }
+    void follow() {
+        if (!game && camera.period != clockPeriod) {
+            double at = opening[camera.period];
+            if (camera.simulatedWeather) {
+                at += 86400*std::floor(worldTime()/86400);
+                if (at < worldTime()) at += 86400;
+            }
+            adjust(at);
+        }
+    }
     void advance(float dt) override {
         if (game) return; // `Case` conta o tempo dela.
         left = std::max(0.f,left-dt);
@@ -831,18 +924,41 @@ struct Place final : Power, Screen, Clock, Domain, Session {
         until = target;
     }
     void skip(double passed) override {
-        if (game) return game->skip(passed);
+        if (game) {
+            game->skip(passed);
+            if (game->tracksRain()) syncWeather();
+            return;
+        }
         seconds += passed;
         skipped += passed;
         if (seconds >= until) hurry(1,never); // Senão `advance` voltaria o relógio para `until`.
     }
-    void sky(int index) override { camera.sky = index; }
+    void sky(int index) override {
+        camera.sky = index;
+        if (camera.simulatedWeather) {
+            syncWeather();
+            camera.weather.setOverride(WeatherOverride::Rule,index == 3 ? std::nullopt : std::optional{WeatherPreset(index)});
+            camera.applyWeather();
+        }
+    }
+    bool dailySky(int startSecond, int endSecond, int inside, int outside) override {
+        if (!camera.simulatedWeather) return false;
+        syncWeather();
+        const auto preset = [](int index) -> std::optional<WeatherPreset> {
+            return index == 3 ? std::nullopt : std::optional{WeatherPreset(index)};
+        };
+        WeatherDailyRule rule{startSecond,endSecond,preset(inside),preset(outside)};
+        camera.weather.setDailyRule(rule.inside || rule.outside ? std::optional{rule} : std::nullopt);
+        camera.applyWeather();
+        return true;
+    }
     void store(const Ticket& ticket, bool saving) override {
         if (game) game->store(ticket,saving);
         else asked.push_back({ticket,saving});
     }
     std::filesystem::path file() const override { return saved ? saved() : std::filesystem::path(); }
     bool pay(std::string_view id, std::string_view receipt, double value) override {
+        if (provisional && *provisional) return false;
         if (game) return game->recordPayment(int(value));
         return journey ? journey->receipt(id,receipt,value) : payReceipt(file(),id,receipt,value);
     }
@@ -858,6 +974,13 @@ struct Place final : Power, Screen, Clock, Domain, Session {
         out["energia"] = on();
         // A troca de contrato lê este JSON em memória, sem o parser converter os índices para unsigned.
         out["ceu"] = unsigned(camera.sky);
+        if (camera.simulatedWeather) {
+            if (worldTime() > camera.weather.worldTime()) {
+                Weather current = camera.weather;
+                current.advanceTo(worldTime());
+                out["clima"] = current.save();
+            } else out["clima"] = camera.weather.save();
+        }
         if (game && !journey) return; // Na campanha o relógio é do mundo, também durante a ocorrência.
         out["inicio"] = first;
         out["segundos"] = worldTime()-first;
@@ -868,13 +991,18 @@ struct Place final : Power, Screen, Clock, Domain, Session {
             if (!right) throw std::invalid_argument("a parte \"lugar\" do arquivo está errada");
         };
         need(in.is_object());
+        if (camera.simulatedWeather && in.contains("clima")) {
+            Weather checked = camera.weather;
+            checked.load(in["clima"]);
+        }
         if (const auto shown = in.find("dicas"); shown != in.end()) {
             need(shown->is_array());
             for (const auto& one : *shown) need(one.is_array() && one.size() == 2 && one[0].is_string() && one[1].is_string());
         }
         need(in.contains("energia") && in["energia"].is_boolean());
         // A partida de ocorrência anterior ao campo segue com o céu de agora.
-        need(in.contains("ceu") ? in["ceu"].is_number_unsigned() && in["ceu"] < std::size(skies) : game != nullptr);
+        need(in.contains("ceu") ? in["ceu"].is_number_unsigned() &&
+             (in["ceu"] < std::size(skies) || (camera.simulatedWeather && in["ceu"] == 3)) : game != nullptr);
         if (game) {
             if (in.contains("inicio"))
                 need(in["inicio"].is_number() && in.contains("segundos") && in["segundos"].is_number() && in["segundos"] >= 0);
@@ -895,6 +1023,14 @@ struct Place final : Power, Screen, Clock, Domain, Session {
         }
         camera.view.mains = in.is_null() || in["energia"].get<bool>();
         if (in.contains("ceu")) camera.sky = in["ceu"];
+        if (camera.simulatedWeather) {
+            if (in.contains("clima")) {
+                camera.weather.load(in["clima"]);
+                if (camera.forcedWeather) camera.weather.setOverride(WeatherOverride::Explicit,camera.forcedWeather);
+                migrateWeather = false;
+                camera.applyWeather();
+            } else migrateWeather = true;
+        }
         if (game) {
             if (journey && in.contains("inicio")) first = in["inicio"], seconds = in["segundos"], clockPeriod = camera.period;
             return;
@@ -924,6 +1060,7 @@ struct Place final : Power, Screen, Clock, Domain, Session {
     int clockPeriod = 0;           // O período que acertou o relógio.
     double anchor = 0;             // Hora do mundo em que a ocorrência começaria, se nunca tivesse parado.
     Journey* journey = nullptr;    // A campanha desta partida; nula sem ela.
+    const bool* provisional = nullptr;
     double times = 1, until = never; // Marcha do relógio e quando ela volta a uma vez.
     struct Asked { Ticket ticket; bool saving; };
     std::vector<Asked> asked; // Pedidos dos blueprints para o fim do quadro.
@@ -983,7 +1120,11 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
                glm::vec2 reticle, bool aiming, Gamepad& gamepad,
                TitleMenu& menu, Settings& active, Settings& persisted, bool usePrefs, bool& panelDirty,
                const TitleMenu::MenuCaps& menuCaps, Domains& domains, const View& seen,
-               const std::function<void()>& campaign) {
+               const std::function<void()>& campaign
+#ifdef VIGILIA_DEVELOPMENT
+               , const Exploration* animationPlayer, const Actors* animationActors
+#endif
+               ) {
     if (menu.open()) {
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
@@ -1015,6 +1156,13 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
     }
     else if (show) panel(renderer,limit,camera,stats,nullptr,usePrefs ? &active : nullptr,usePrefs ? &persisted : nullptr,usePrefs ? &panelDirty : nullptr);
     domains.draw(seen);
+#ifdef VIGILIA_DEVELOPMENT
+    if (animationPlayer && ((editor && editor->mode != Editor::Editing && editor->statistics) || (!editor && show))) {
+        const float top = editor ? editor->workspace.bar.at.y + editor->workspace.bar.size.y + ui::px(24) : 18.f;
+        const float bottom = editor ? editor->workspace.status.at.y - ui::px(24) : ImGui::GetIO().DisplaySize.y - 18.f;
+        drawAnimationInspection(*animationPlayer, animationActors, renderer.room().npcs, editor != nullptr, top, bottom);
+    }
+#endif
     if (campaign) campaign();
     // As janelas de ação e de fala empilham sobre as legendas do caso.
     const float subtitleScale = float(active.subtitleScale) / 100.f;
@@ -1239,6 +1387,7 @@ struct Runtime {
     const std::shared_ptr<const CampaignSpec>& campaign; // Nula: este lugar não tem campanha.
     Renderer& renderer;
     fs::path& loadedPackage;
+    ipc::Socket& progressive;
     std::optional<Profile>& profile;
 #ifdef VIGILIA_DEVELOPMENT
     std::optional<Live>& live;
@@ -1258,6 +1407,8 @@ struct Runtime {
         if (before.ambientVolume != after.ambientVolume) persisted.ambientVolume = after.ambientVolume;
         if (before.mouseSensitivity != after.mouseSensitivity) persisted.mouseSensitivity = after.mouseSensitivity;
         if (before.padSensitivity != after.padSensitivity) persisted.padSensitivity = after.padSensitivity;
+        if (before.vehicleSway != after.vehicleSway) persisted.vehicleSway = after.vehicleSway;
+        if (before.vehicleAxes != after.vehicleAxes) persisted.vehicleAxes = after.vehicleAxes;
         if (before.invertY != after.invertY) persisted.invertY = after.invertY;
         if (before.vibration != after.vibration) persisted.vibration = after.vibration;
         if (before.subtitleScale != after.subtitleScale) persisted.subtitleScale = after.subtitleScale;
@@ -1284,7 +1435,8 @@ struct Frame {
     uint64_t frameStart;
     size_t previousImpacts;
     ReplayInput controls{};
-    bool paused{}, single{}, driven{}, pauseAllowed{}, muted{}, running{}, overlay{};
+    bool paused{}, single{}, driven{}, pauseAllowed{}, muted{}, running{}, overlay{}, presented{};
+    bool driveSuppressed{};
     double dt{};
 };
 
@@ -1294,7 +1446,10 @@ enum class InputResult { Ready, Skip, Stop };
 // A ordem inversa fecha controle e incidente antes dos domínios e dos alvos.
 struct PlayWorld {
     // Nasce antes de todos os empréstimos à sala e sai por último.
-    std::optional<Renderer> stage;
+    std::unique_ptr<Renderer> stage;
+    // O recorte e a oferta têm estruturas próprias. Os domínios conservam a referência
+    // mesmo depois de descartar a mensagem de oferta; o save usa a identidade canônica.
+    fs::path privatePackage;
     Camera camera;
     std::optional<Fallen> fallen;
     std::optional<Exploration> player;
@@ -1333,7 +1488,7 @@ class PlaySession : private Runtime {
     std::string refused_;            // Por que o arquivo da campanha não foi aceito; vazio: foi.
     bool wheelPad_ = false;          // O controle está com os botões de quem dirige.
     std::unique_ptr<PlayWorld> match_ = std::make_unique<PlayWorld>(start(),ambient(opts,renderer.room()),actors ? &*actors : nullptr);
-    std::optional<Room> authored;
+    std::unique_ptr<Room> authored;
     std::pair<std::optional<float>,std::optional<int>> seenSky{renderer.room().hour,renderer.room().precipitation};
     std::optional<Camera> workbench; // A do editor, guardada durante o teste.
     std::optional<Camera> opening;   // A do começo do teste, para onde R volta.
@@ -1351,13 +1506,25 @@ class PlaySession : private Runtime {
     std::optional<FrameTrace> trace;
     uint64_t previous{};
     double dtMs = 0;
+    bool away = false; // O editor está sem foco e sem trabalho em curso.
     bool npcVoice = false;
     bool castShown = false; // O elenco desta partida já passou por um quadro.
     bool editorShown = false;
+    int stirred = 120; // Quadros que o editor sem foco ainda desenha; os primeiros trazem as texturas da cena.
     bool asked = opts.upscale != Upscale::Off;
     bool askedRays = opts.rays;
     bool unsaved = false, hadSession = false, loadingShown = false, quitRequested = false;
     double initialElapsed{}; // Relógio da partida no último começo ou carregamento.
+    bool localMap = bool(progressive), progressiveStarted = false, progressiveFailed = false;
+    std::string progressiveInput;
+    struct ProgressiveOffer {
+        uint64_t id;
+        fs::path path;
+        std::unique_ptr<Renderer> stage;
+        bool asked = false;
+        double gpuMs = 0;
+    };
+    std::optional<ProgressiveOffer> offer_;
     uint64_t lastSaveRev{};
     uint64_t lastLoadRev{};
     TitleMenu::MenuCaps menuCaps;
@@ -1371,6 +1538,7 @@ class PlaySession : private Runtime {
     std::optional<std::string> journeyReply_;    // Vazio: feito; senão a recusa.
     // Gente da rua pelo canal live: relógio livre, tiro no chão e assentamento.
     bool streetAsked = false;
+    std::optional<std::string> animationAsked;
     bool menuAsked = false;
 #endif
 
@@ -1380,7 +1548,9 @@ class PlaySession : private Runtime {
         scene.rain = world.camera.view.rain;
         scene.eye = world.camera.view.eye;
         scene.forward = world.camera.view.forward;
-        if (world.car) scene.vehicle = world.car->movers();
+        if (world.car) scene.vehicle = world.car->streetVehicle();
+        scene.view = &world.camera.view;
+        if (world.acoustics) scene.acoustics = &*world.acoustics;
         if (!world.car || !world.car->riding()) scene.player = world.player->feet();
         scene.others = others;
         return scene;
@@ -1402,6 +1572,13 @@ class PlaySession : private Runtime {
                     models.push_back(one.id);
         } else if (room.creatures) for (const auto& [id,species] : room.creatures->at("species").items())
             models.push_back(id);
+        if (match_->place.systems.beasts) {
+            const auto& habitat = *beastsHabitat(*match_->place.systems.beasts);
+            for (size_t i = 0; i < habitat.size(); ++i) {
+                const auto& id = habitat.creature(i).species().id;
+                if (!std::ranges::contains(models,id)) models.push_back(id);
+            }
+        }
         actors->stage(models);
         castShown = false;
     }
@@ -1475,6 +1652,9 @@ class PlaySession : private Runtime {
             [target = &stage.renderer](std::string_view id, glm::vec3 at, float yaw, float scale) {
                 target->placeModel(id,at,yaw,scale);
             });
+        stage.targets.glide([target = &stage.renderer](std::string_view id, glm::vec3 at, float yaw, float scale) {
+            target->slideModel(id,at,yaw,scale);
+        });
     }
 
     static void bindDomains(const SceneStage& stage, Domains& owned, bool occurrence) {
@@ -1505,34 +1685,52 @@ class PlaySession : private Runtime {
         world.targets.carry([car = &*world.car](glm::vec3 at) { return car->carried(at); });
     }
 
+    static void bindFreeDepot(PlayWorld& world) {
+        if (!world.car) return;
+        world.targets.add([car = &*world.car](std::vector<Being>& out) {
+            if (car->riding() || car->transitioning()) return;
+            const glm::vec3 position = car->cargoPosition();
+            out.push_back({.id = "deposito",.name = "Depósito",.kind = Target::Kind::Placed,.index = 0x40000000u,
+                           .feet = position,.group = Items::depot,.grip = position});
+        });
+    }
+
     std::span<const WorldRegion> regions() const {
         return campaign ? std::span<const WorldRegion>(campaign->regions) : std::span<const WorldRegion>{};
     }
 
+    const fs::path& stagePackage(const PlayWorld& world) const {
+        return world.privatePackage.empty() ? loadedPackage : world.privatePackage;
+    }
+
     SceneStage stageForPlay() {
-        return {match_->place.systems,*match_->player,renderer,*match_->acoustics,*match_->audio,match_->camera.view,match_->dust,loadedPackage,
+        return {match_->place.systems,*match_->player,renderer,*match_->acoustics,*match_->audio,match_->camera.view,match_->dust,stagePackage(*match_),
                 match_->targets,actors ? &*actors : nullptr,occurrenceSpec ? &occurrenceSpec->creatures : nullptr,
-                match_->car ? &*match_->car : nullptr,regions()};
+                match_->car ? &*match_->car : nullptr,regions(),
+                occurrenceSpec ? std::string_view(occurrenceSpec->id) : std::string_view{}};
     }
 
     void enter() {
         if (actors && occurrenceSpec) includeSpecies(*actors,*occurrenceSpec);
         leave();
-        if (!editor && !authored) authored.emplace(renderer.room());
+        if (!editor && !authored) authored = std::make_unique<Room>(renderer.room());
         match_->actions.clear();
         match_->actions.adopt(occurrenceSpec ? nullptr : renderer.room().blueprints.get());
         match_->place.systems.session = &match_->place;
+        match_->camera.simulatedWeather = !editor && !opts.capture && !opts.benchmark && opts.routeMode.empty();
         match_->place.begin(occurrenceSpec ? double(occurrenceSpec->clock) : Place::begins(renderer.room(),match_->camera.period));
         const auto& profiles = renderer.room().profiles;
         if (actors) actors->setMotion(profiles ? *profiles : nlohmann::json{});
         if (match_->fallen) match_->fallen->clear();
         match_->player.emplace(renderer.room(),match_->camera.view,Case::playerIn(renderer.room(),occurrenceSpec ? std::string_view(occurrenceSpec->player) : std::string_view{}),
-                       occurrenceSpec ? occurrenceSpec->rules : std::vector<std::string>{});
+                       occurrenceSpec ? occurrenceSpec->rules : std::vector<std::string>{},!occurrenceSpec);
+        match_->player->bindAnimations(packagesDir());
         if (editor && editor->playHere) match_->player->stand(match_->camera.view);
         else if (!occurrenceSpec) match_->player->clearStart(match_->camera.view);
         buildCar(*match_,renderer.room());
         const auto stage = stageForPlay();
         bindTargets(stage);
+        if (!occurrenceSpec) bindFreeDepot(*match_);
         stageCast();
         populate();
         bindDomains(stage,match_->domains,occurrenceSpec.has_value());
@@ -1581,6 +1779,7 @@ class PlaySession : private Runtime {
                                                   glm::radians(occurrenceSpec->parking->degrees)); !why.empty())
                 match_->place.notice(why,6.f);
         match_->player->circuits(match_->camera.view,0); // Apenas no começo; uma restauração já traz as regras em andamento.
+        match_->place.syncWeather(true);
     }
 
     auto padMap() {
@@ -1658,39 +1857,86 @@ class PlaySession : private Runtime {
 #endif
     }
 
+    std::optional<Habitat::Member> transportMember(std::string_view origin, std::string_view id) {
+        std::optional<Habitat::Member> member;
+        if (origin.empty()) {
+            if (!authored || !authored->creatures) return std::nullopt;
+            const auto& bundle = *authored->creatures;
+            const auto& authoredMembers = bundle.at("creatures");
+            auto found = authoredMembers.find(id);
+            if (found == authoredMembers.end()) return std::nullopt;
+            auto descriptor = *found;
+            if (!descriptor.contains("id")) descriptor["id"] = id;
+            const auto& species = bundle.at("species");
+            const auto record = species.find(descriptor.at("especie").get_ref<const std::string&>());
+            if (record == species.end()) return std::nullopt;
+            member.emplace(Habitat::Member{std::make_shared<Species>(Species::parse(*record)),Individual::parse(descriptor)});
+        } else {
+            const OccurrenceSpec* from = campaign ? campaign->find(origin) : nullptr;
+            if (!from) return std::nullopt;
+            const auto found = std::ranges::find_if(from->creatures,[&](const Habitat::Member& one) { return one.who.id == id; });
+            if (found == from->creatures.end()) return std::nullopt;
+            member = *found;
+        }
+        if (member->species->published.empty() || !actors) return std::nullopt;
+        const auto& model = member->species->id;
+        const auto path = packagesDir() / "especies" / (model+".vig");
+        if (!fs::is_regular_file(path)) return std::nullopt;
+        actors->includeSpecies(path);
+        if (actors->partBounds(model).empty()) return std::nullopt;
+        return member;
+    }
+
+    void shapeCargoCandidates(PlayWorld& world) {
+        if (actors && world.place.systems.beasts)
+            shapeCreatures(*beastsHabitat(*world.place.systems.beasts),*actors);
+    }
+
     // Uma partida nova sobre a casa autorada, no mesmo pacote e na mesma GPU, ainda não publicada e com a base na origem
     // do mundo. `spec`: a ocorrência dela; nula, o mundo livre. Deve durar mais que a partida.
-    std::unique_ptr<PlayWorld> candidate(const OccurrenceSpec* spec) {
-        if (actors && spec) includeSpecies(*actors,*spec);
+    std::unique_ptr<PlayWorld> candidate(const OccurrenceSpec* spec, std::unique_ptr<Renderer> prepared = {},
+                                         const fs::path* package = nullptr) {
+        if (actors && spec && (!occurrenceSpec || spec->id != occurrenceSpec->id)) includeSpecies(*actors,*spec);
         auto next = std::make_unique<PlayWorld>(match_->camera.view,opts,actors ? &*actors : nullptr);
         next->place.systems.published = false;
         next->camera = match_->camera;
-        next->camera.view.shiftPoints(glm::vec3(next->camera.view.origin.global()), authored->doors);
+        next->stage = prepared ? std::move(prepared) : std::make_unique<Renderer>(renderer,*authored);
+        auto& stage = *next->stage;
+        next->camera.view.shiftPoints(glm::vec3(next->camera.view.origin.global()), stage.room().doors);
         next->camera.view.origin = {};
         next->place.saved = match_->place.saved;
         next->place.journey = match_->place.journey;
-        auto& stage = next->stage.emplace(renderer,*authored);
+        next->place.provisional = &localMap;
         const Room& room = stage.room();
         auto& view = next->camera.view;
         auto& sound = next->acoustics.emplace(room);
-        for (size_t i = 0; i < renderer.ambients().size(); ++i)
-            sound.setReverb(int(i),renderer.ambients()[i].reverb);
-        sound.setReverb(Acoustics::outside,renderer.outdoorEcho());
+        for (size_t i = 0; i < stage.ambients().size(); ++i)
+            sound.setReverb(int(i),stage.ambients()[i].reverb);
+        sound.setReverb(Acoustics::outside,stage.outdoorEcho());
         auto& audio = next->audio.emplace(Audio::Prepare{},*match_->audio);
         audio.setRoom(room,sound);
         next->actions.adopt(spec ? nullptr : room.blueprints.get());
         next->place.systems.session = &next->place;
+        next->camera.simulatedWeather = match_->camera.simulatedWeather;
+        next->camera.forcedWeather = match_->camera.forcedWeather;
         next->place.begin(spec ? double(spec->clock) : Place::begins(room,next->camera.period));
         auto& player = next->player.emplace(room,view,Case::playerIn(room,spec ? std::string_view(spec->player) : std::string_view{}),
-                                           spec ? spec->rules : std::vector<std::string>{});
+                                           spec ? spec->rules : std::vector<std::string>{},spec == nullptr);
+        player.bindAnimations(packagesDir());
         buildCar(*next,room);
-        const SceneStage scene{next->place.systems,player,stage,sound,audio,view,next->dust,loadedPackage,
+        next->privatePackage = package ? *package : match_->privatePackage;
+        const SceneStage scene{next->place.systems,player,stage,sound,audio,view,next->dust,stagePackage(*next),
                                next->targets,actors ? &*actors : nullptr,spec ? &spec->creatures : nullptr,
                                next->car ? &*next->car : nullptr,regions()};
         bindTargets(scene);
+        if (!spec) bindFreeDepot(*next);
         bindDomains(scene,next->domains,spec != nullptr);
+        if (auto* beasts = next->place.systems.beasts)
+            beasts->transportCatalog([this](std::string_view origin, std::string_view id) {
+                return transportMember(origin,id);
+            });
         if (spec) {
-            auto& incident = next->incident.emplace(loadedPackage,stage,sound,audio,*spec);
+            auto& incident = next->incident.emplace(scene.package,stage,sound,audio,*spec);
             next->game = &incident.game;
             next->caseId = spec->id;
             next->place.anchor = spec->clock;
@@ -1754,6 +2000,8 @@ class PlaySession : private Runtime {
                 player.returned(view);
                 audio.reset();
             }
+            next->place.syncWeather(true);
+            shapeCargoCandidates(*next);
             seat(*next,pose);
             const auto bindings = ticket ? casePad : next->actions.pad(freePad);
             publish(std::move(next),bindings);
@@ -1781,11 +2029,232 @@ class PlaySession : private Runtime {
         lastLoadRev = match_->game ? match_->game->loadRevision : 0;
     }
 
+    static bool capturePending(const PlayWorld& world) noexcept {
+        return (world.game && world.game->capturePending()) ||
+               (world.player && world.player->blueprintMachine() && world.place.systems.signals.pending());
+    }
+
+    void closeProgressive() {
+        progressive.reset();
+        progressiveInput.clear();
+        offer_.reset();
+    }
+
+    bool sendProgressive(const nlohmann::json& message) {
+        if (!progressive) return false;
+        try {
+            progressive.writeAll(message.dump() + "\n");
+            return true;
+        } catch (const std::exception&) {
+            closeProgressive();
+            return false;
+        }
+    }
+
+    void progressiveNotice(const std::string& text) {
+        match_->place.notice(text,10.f);
+        menu.setNotice(text);
+    }
+
+    void progressiveResult(uint64_t id, const char* state, const std::string& cause = {}) {
+        nlohmann::json result{{"op","resultado"},{"id",id},{"estado",state}};
+        if (!cause.empty()) result["causa"] = cause;
+        sendProgressive(result);
+    }
+
+    bool retryProgressive() {
+        if (!localMap || !progressive || !progressiveFailed) return false;
+        progressiveFailed = false;
+        sendProgressive({{"op","jogando"}});
+        return true;
+    }
+
+    bool progressiveReady() const {
+        if (!match_->player || capturePending(*match_) || !match_->place.asked.empty() ||
+            match_->stance.carrying || (match_->car && match_->car->transitioning())) return false;
+        return match_->car && match_->car->riding() ? match_->car->transportSupported() : match_->player->onGround();
+    }
+
+    // Retorna vazio enquanto as páginas ainda estão chegando; uma causa indica recusa.
+    std::optional<std::string> progressiveTerrain() {
+        const auto& grid = offer_->stage->room().heightGrid;
+        if (!grid) return std::string{};
+        const auto& origin = match_->camera.view.origin;
+        const auto check = [&](glm::vec3 local) -> std::optional<std::string> {
+            const auto point = origin.toGlobal(LocalXZ{{local.x,local.z}}).value;
+            grid->prefetch(point);
+            const auto state = grid->availability(point);
+            if (state == HeightGrid::Availability::Pending) return std::nullopt;
+            if (state != HeightGrid::Availability::Ready || !grid->sample(point))
+                return "O terreno da partida não está disponível no mapa completo.";
+            return std::string{};
+        };
+        auto feet = check(match_->player->feet());
+        if (!feet || !feet->empty()) return feet;
+        if (match_->car) return check(match_->car->position());
+        return std::string{};
+    }
+
+    void promoteProgressive() {
+        if (!offer_) return;
+        const uint64_t id = offer_->id;
+        if (!progressiveReady()) {
+            offer_->asked = false;
+            progressiveResult(id,"adiado");
+            return;
+        }
+        const auto terrain = progressiveTerrain();
+        if (!terrain) {
+            offer_->asked = false;
+            progressiveResult(id,"adiado");
+            return;
+        }
+        if (!terrain->empty()) {
+            const auto cause = *terrain;
+            offer_.reset();
+            progressiveResult(id,"falha",cause);
+            return;
+        }
+        const uint64_t start = SDL_GetTicksNS();
+        const double gpuMs = offer_->gpuMs;
+        try {
+            Journey draft = *journey_;
+            if (auto why = draft.capture(journeyScene(*match_)); !why.empty()) throw std::runtime_error(why);
+            const double worldTime = match_->place.worldTime();
+            const Driving* sourceCar = match_->car ? &*match_->car : nullptr;
+            const auto sourceSeat = sourceCar ? sourceCar->seat() : VehicleSeat::None;
+            const std::string sourceCargo = sourceCar ? sourceCar->cargo() : std::string{};
+            auto nextAuthored = std::make_unique<Room>(offer_->stage->room());
+            auto next = candidate(occurrenceSpec ? &*occurrenceSpec : nullptr,std::move(offer_->stage),&offer_->path);
+            next->place.journey = &draft;
+            if (next->game) next->game->campaign(draft);
+            if (sourceCar && (!next->car || next->car->profile().id != sourceCar->profile().id))
+                throw std::runtime_error("O veículo não está disponível no mapa completo.");
+            RestorePose pose{};
+            if (auto why = draft.restore(journeyScene(*next),&pose); !why.empty()) throw std::runtime_error(why);
+            shapeCargoCandidates(*next);
+            seat(*next,pose);
+            if (sourceCar && (next->car->seat() != sourceSeat || next->car->cargo() != sourceCargo ||
+                              !next->car->transportSupported()))
+                throw std::runtime_error("O veículo ou sua carga não têm apoio no mapa completo.");
+            if (sourceSeat == VehicleSeat::None) {
+                const auto feet = next->player->feet();
+                const auto ground = next->player->ground(feet);
+                if (!ground || !next->player->canStand(feet) || std::abs(*ground-feet.y) > .07f)
+                    throw std::runtime_error("O jogador não tem apoio no mapa completo.");
+            }
+            next->place.times = match_->place.times;
+            next->place.until = match_->place.until;
+            next->place.stepped = match_->place.stepped;
+            next->place.skipped = match_->place.skipped;
+            if (next->game) next->place.anchor = worldTime-next->game->seconds();
+            else next->place.adjust(worldTime);
+            const View restored = next->camera.view;
+            next->camera = match_->camera;
+            next->camera.view = restored;
+            next->place.syncWeather(true);
+            if (next->incident) next->incident->restored(*next->player,next->camera.view,*next->audio);
+            const auto bindings = next->game ? casePad : next->actions.pad(freePad);
+            next->stage->preparePublication();
+            next->place.journey = &*journey_;
+            if (next->game) next->game->campaign(*journey_);
+            static_assert(std::is_nothrow_move_assignable_v<Journey>);
+            *journey_ = std::move(draft);
+            authored.swap(nextAuthored);
+            publish(std::move(next),bindings);
+        } catch (const std::exception& error) {
+            const std::string cause = error.what();
+            offer_.reset();
+            progressiveResult(id,"falha",cause);
+            progressiveNotice(cause + " F10 para tentar novamente.");
+            return;
+        }
+        localMap = false;
+        offer_.reset();
+        progressiveResult(id,"feito");
+        std::fprintf(stderr,"[carga] promovido GPU %.2f ms, confirmação %.2f ms\n",
+                     gpuMs,double(SDL_GetTicksNS()-start)*1e-6);
+        progressiveNotice("Mapa concluído. Agora você pode salvar.");
+    }
+
+    void progressiveMessage(const nlohmann::json& message) {
+        const std::string op = message.at("op").get<std::string>();
+        if (op == "falha") {
+            progressiveFailed = true;
+            progressiveNotice(message.value("causa",std::string("Falha ao preparar o mapa.")) + " F10 para tentar novamente.");
+        } else if (op == "oferta") {
+            if (offer_) return;
+            const auto id = message.at("id").get<uint64_t>();
+            const fs::path path = message.at("pacote").get<std::string>();
+            try {
+                const uint64_t start = SDL_GetTicksNS();
+                auto stage = std::make_unique<Renderer>(renderer,path.string().c_str());
+                const double gpuMs = double(SDL_GetTicksNS()-start)*1e-6;
+                offer_.emplace(ProgressiveOffer{id,path,std::move(stage),false,gpuMs});
+            } catch (const std::exception& error) {
+                progressiveResult(id,"falha",error.what());
+            }
+        } else if (op == "descartar" || op == "promover") {
+            const auto id = message.at("id").get<uint64_t>();
+            if (!offer_ || offer_->id != id) return;
+            if (op == "descartar") {
+                offer_.reset();
+                progressiveResult(id,"descartado");
+            } else promoteProgressive();
+        }
+    }
+
+    void progressiveTick() {
+        if (!localMap || !progressive) return;
+        const bool supported = match_->player &&
+            (match_->car && match_->car->riding() ? match_->car->transportSupported() : match_->player->onGround());
+        if (!progressiveStarted && supported) {
+            progressiveStarted = true;
+            std::fprintf(stderr,"[carga] jogável %llu ms\n",static_cast<unsigned long long>(SDL_GetTicks()));
+            if (!sendProgressive({{"op","jogando"}})) return;
+        }
+        char buffer[4096];
+        while (progressive) {
+            const auto received = progressive.receive(buffer,sizeof(buffer));
+            if (received.state == ipc::State::Interrupted) continue;
+            if (received.state == ipc::State::WouldBlock) break;
+            if (received.state != ipc::State::Data) { closeProgressive(); return; }
+            progressiveInput.append(buffer,received.bytes);
+            for (;;) {
+                const auto end = progressiveInput.find('\n');
+                if (end == std::string::npos) break;
+                if (end > 65536) { closeProgressive(); return; }
+                const std::string line = progressiveInput.substr(0,end);
+                progressiveInput.erase(0,end+1);
+                try {
+                    progressiveMessage(nlohmann::json::parse(line));
+                } catch (const std::exception&) {
+                    closeProgressive();
+                    return;
+                }
+                if (!progressive || !localMap) return;
+            }
+            if (progressiveInput.size() > 65536) { closeProgressive(); return; }
+        }
+        if (!offer_ || offer_->asked || !progressiveReady()) return;
+        const auto terrain = progressiveTerrain();
+        if (!terrain) return;
+        const uint64_t id = offer_->id;
+        if (!terrain->empty()) {
+            const auto cause = *terrain;
+            offer_.reset();
+            progressiveResult(id,"falha",cause);
+            return;
+        }
+        offer_->asked = true;
+        sendProgressive({{"op","pronto"},{"id",id}});
+    }
+
     // Por que o jogador não pode sair de onde está; vazio se pode.
-    std::string immobile() const {
+    std::string immobile(bool switching = false) const {
         if (!match_->player) return "Não há partida aberta.";
         if (match_->stance.carrying) return "Você está carregando alguém. Acomode a pessoa antes.";
-        if (match_->car && !match_->car->cargo().empty()) return "Descarregue a criatura do veículo antes.";
+        if (!switching && match_->car && !match_->car->cargo().empty()) return "Descarregue a criatura do veículo antes.";
         if (const People* bodies = match_->place.systems.people; bodies && bodies->pinned())
             return "Você está preso e não consegue sair daqui.";
         return {};
@@ -1794,21 +2263,40 @@ class PlaySession : private Runtime {
     // Troca a partida no mesmo mundo: guarda a de agora, monta a da ocorrência `spec` (nula: o mundo livre), aplica o que o
     // mundo guardou, com o jogador onde está, e só então muda o contrato e publica. Falha: nada muda.
     std::string switchWorld(const OccurrenceSpec* spec, std::string_view contract, ContractState to) {
-        if (auto why = immobile(); !why.empty()) return why;
+        if (auto why = immobile(true); !why.empty()) return why;
+        const Driving* sourceCar = match_->car ? &*match_->car : nullptr;
+        const bool carrying = sourceCar && !sourceCar->cargo().empty();
+        if (carrying && (capturePending(*match_) || sourceCar->transitioning()))
+            return "Aguarde a ação em curso terminar e tente de novo.";
+        if (carrying && !sourceCar->transportSupported())
+            return "Aguarde o terreno do veículo ficar disponível e tente de novo.";
         const auto& seen = match_->camera.view;
         const double now = match_->place.worldTime();
         const auto feet = seen.origin.toGlobal(LocalPoint{match_->player->feet()});
         const glm::vec3 forward = seen.forward;
         const bool torch = seen.flashlight;
         const ContractState before = spec ? journey_->state(spec->id) : ContractState::Unknown;
-        if (auto why = captureJourney(); !why.empty()) return why;
         try {
+            std::optional<Journey> draft;
+            if (carrying) {
+                draft.emplace(*journey_);
+                if (auto why = draft->capture(journeyScene(*match_)); !why.empty()) return why;
+            } else if (auto why = captureJourney(); !why.empty()) return why;
+            Journey& transfer = draft ? *draft : *journey_;
             auto next = candidate(spec);
+            next->place.journey = &transfer;
+            if (next->game) next->game->campaign(transfer);
+            if (carrying && (!next->car || next->car->profile().id != sourceCar->profile().id))
+                return "O veículo da carga não está disponível no destino.";
             auto& player = *next->player;
             auto& view = next->camera.view;
-            if (next->game && before == ContractState::Accepted) player.circuits(view,0);
+            if (!carrying && next->game && before == ContractState::Accepted) player.circuits(view,0);
             RestorePose pose{};
-            if (auto why = journey_->transfer(journeyScene(*next),&pose,feet); !why.empty()) return why;
+            if (auto why = transfer.transfer(journeyScene(*next),&pose,feet); !why.empty()) return why;
+            if (carrying && next->car->cargo().empty())
+                return "A carga não corresponde ao veículo no destino.";
+            if (carrying && !next->car->transportSupported())
+                return "Aguarde o terreno do veículo ficar disponível e tente de novo.";
             double time = now;
             if (Case* game = next->game) {
                 const double hour = std::fmod(now,86400);
@@ -1821,20 +2309,31 @@ class PlaySession : private Runtime {
             }
             next->place.adjust(time);
             if (next->game) next->place.anchor = time-next->game->seconds();
+            if (next->camera.simulatedWeather)
+                next->camera.weather.setOverride(WeatherOverride::Rule,std::nullopt);
+            next->place.syncWeather(true);
             view.forward = forward;
             view.flashlight = torch;
             if (next->incident) next->incident->restored(player,view,*next->audio);
-            player.returned(view);
+            if (!carrying) player.returned(view);
+            shapeCargoCandidates(*next);
             seat(*next,pose);
-            if (auto why = journey_->move(contract,to); !why.empty()) return why;
             const auto bindings = next->game ? casePad : next->actions.pad(freePad);
+            if (auto why = transfer.move(contract,to); !why.empty()) return why;
+            if (draft) {
+                static_assert(std::is_nothrow_move_assignable_v<Journey>);
+                *journey_ = std::move(*draft);
+                next->place.journey = &*journey_;
+                if (next->game) next->game->campaign(*journey_);
+            }
             publish(std::move(next),bindings);
-            adopted(spec);
-            unsaved = true;
-            return {};
         } catch (const std::exception& error) {
             return std::string("Não foi possível trocar a partida: ")+error.what();
         }
+        if (carrying) match_->player->returned(match_->camera.view);
+        adopted(spec);
+        unsaved = true;
+        return {};
     }
 
     // O mundo de agora na campanha em memória.
@@ -1845,6 +2344,7 @@ class PlaySession : private Runtime {
     }
 
     std::string saveJourney() {
+        if (localMap) return "Aguarde a conclusão do mapa para salvar.";
         if (journey_->file().empty()) return refused_.empty() ? "Não há onde salvar neste sistema." : refused_;
         if (auto why = captureJourney(); !why.empty()) return why;
         auto problem = journey_->save();
@@ -1854,6 +2354,7 @@ class PlaySession : private Runtime {
 
     // O arquivo vale inteiro ou nada: a campanha em memória só muda quando a partida dele está pronta.
     std::string loadJourney(const Ticket& ticket) {
+        if (localMap) return "Aguarde a conclusão do mapa para carregar.";
         if (!refused_.empty()) return refused_;
         Journey read = *journey_;
         if (auto why = read.reload(); !why.empty()) return why;
@@ -1875,6 +2376,8 @@ class PlaySession : private Runtime {
                 player.returned(view);
                 audio.reset();
             }
+            next->place.syncWeather(true);
+            shapeCargoCandidates(*next);
             seat(*next,pose);
             const auto bindings = next->game ? casePad : next->actions.pad(freePad);
             *journey_ = std::move(read);
@@ -1913,6 +2416,7 @@ class PlaySession : private Runtime {
             std::fprintf(stderr,"%s\n",refused_.c_str());
         }
         match_->place.journey = &*journey_;
+        match_->place.provisional = &localMap;
         if (match_->game) match_->game->campaign(*journey_);
         if (!refused_.empty()) match_->place.notice(refused_,10.f);
     }
@@ -1962,7 +2466,7 @@ class PlaySession : private Runtime {
         for (const auto& spec : campaign->occurrences) {
             const glm::vec3 site{arrival(spec)};
             entries_.push_back({.id = spec.id,.title = spec.title,.contractor = spec.contractor,.address = spec.address,
-                .request = spec.request,.payment = spec.payment,
+                .request = spec.request,.payment = spec.money(spec.payment),
                 .status = ContractEntry::Status(journey_->state(spec.id)),.site = site,.area = spec.area,
                 .distance = glm::distance(glm::vec2(feet.x,feet.z),glm::vec2(site.x,site.z)),
                 .here = spec.covers(feet,25.f),
@@ -2052,7 +2556,7 @@ class PlaySession : private Runtime {
             const auto at = glm::vec3(view.origin.toGlobal(LocalPoint{match_->player->feet()}).value);
             if (contractsOpen_) {
                 bool open = true;
-                chosen_ = drawContracts({list,campaign->regions,at,view.forward,contractNotice_},selected_,open);
+                chosen_ = drawContracts({list,campaign->regions,at,view.forward,contractNotice_,match_->place.systems.weather},selected_,open);
                 if (!open) showContracts(false);
                 return;
             }
@@ -2105,6 +2609,17 @@ class PlaySession : private Runtime {
         out["player"] = {feet.x,feet.y,feet.z};
         out["time"] = match_->place.worldTime();
         out["file"] = journey_->file().string();
+        if (match_->camera.simulatedWeather) {
+            const auto& weather = match_->camera.weather;
+            const auto conditions = weather.conditions();
+            auto forecast = nlohmann::json::array();
+            for (const auto& entry : weather.forecast())
+                forecast.push_back({{"tendency",int(entry.tendency)},{"hours",entry.hoursAhead},{"confidence",entry.confidence}});
+            out["weather"] = {{"time",weather.worldTime()},{"groundMoisture",weather.groundMoisture()},
+                              {"surfaceWater",weather.surfaceWater()},{"rain",conditions.precipitation},
+                              {"wind",{conditions.windX,conditions.windZ}},{"visibility",conditions.visibility},
+                              {"forecast",std::move(forecast)}};
+        }
     }
 #endif
 
@@ -2128,6 +2643,9 @@ class PlaySession : private Runtime {
         match_->actions.press(key);
         const auto action = match_->actions.at(key,shift);
         if (!action || blocked(key)) return false;
+        if (!occurrenceSpec && match_->car && (match_->car->riding() || match_->car->transitioning()) &&
+            action != match_->actions.find("notebook"))
+            return match_->player->awaits(*action);
         if (match_->player->request(*action,true)) return true; // Regra acima de 100.
         const bool house = key == SDL_SCANCODE_E && !shift && match_->player->usable() &&
                            (!match_->game || match_->game->allowsInteraction(*match_->player));
@@ -2163,26 +2681,39 @@ class PlaySession : private Runtime {
         return false;
     }
 
+    bool driveAllowed(const Driving& car) const {
+        return car.seat() == VehicleSeat::Driver && !menu.open() && !contractsOpen_ && match_->domains.cover() < Cover::Panel &&
+               !(match_->game && match_->game->pointerOpen());
+    }
+
     // Volante e pedais pelas mesmas ações: teclado, analógico, gatilhos, canal local e roteiro.
     void drive(const Frame& f, Driving& car) {
         DriveControls controls;
-        if (car.seat() == VehicleSeat::Driver && !menu.open() && !contractsOpen_ && match_->domains.cover() < Cover::Panel &&
-            !(match_->game && match_->game->pointerOpen())) {
+#ifdef VIGILIA_DEVELOPMENT
+        if (match_->control && match_->control->driving()) controls = match_->control->driveInput();
+        else
+#endif
+        if (!f.driveSuppressed && (f.driven || !f.muted) && driveAllowed(car)) {
             const auto held = [&](std::string_view id) {
                 const CaseAction* action = match_->actions.named(id);
                 return action && match_->actions.held(PlayerActions::idOf(action->key,action->shift));
             };
-            const glm::vec2 stick = f.controls.movement.direction, pull = gamepad.triggers();
-            controls.throttle = std::max({stick.y,pull.y,held("accelerate") ? 1.f : 0.f,0.f});
-            controls.brake = std::max({-stick.y,pull.x,held("brake") ? 1.f : 0.f,0.f});
-            controls.steer = std::clamp(stick.x+float(held("steer-right"))-float(held("steer-left")),-1.f,1.f);
+            const auto analog = f.driven ? Gamepad::VehicleAnalog{} : gamepad.vehicle(active.vehicleAxes);
+            controls.throttle = held("accelerate") ? 1.f : analog.throttle;
+            controls.brake = held("brake") ? 1.f : analog.brake;
+            const int steer = int(held("steer-right"))-int(held("steer-left"));
+            controls.steer = steer ? float(steer) : analog.steer;
             controls.handbrake = held("handbrake");
             controls.horn = held("horn");
         }
         car.setSway(active.vehicleSway);
         const unsigned hits = car.impacts();
-        car.advance(float(f.dt),controls,match_->camera.view.wetness,
-                    match_->population ? match_->population->solids() : std::span<const Body>{});
+        auto* trace = FrameTrace::active;
+        car.advance(float(f.dt),controls,match_->camera.simulatedWeather ? match_->camera.weather.groundMoisture() : match_->camera.view.wetness,
+                    match_->population ? match_->population->solids() : std::span<const Body>{},trace ? trace->vehicleMeasure() : nullptr);
+#ifdef VIGILIA_DEVELOPMENT
+        if (match_->control && match_->control->driving() && f.dt > 0) match_->control->driveFrame(car);
+#endif
         if (car.impacts() != hits) {
             const float force = std::min(1.f,car.lastImpact()/8.f);
             gamepad.rumble(force,force,.25f);
@@ -2227,7 +2758,13 @@ class PlaySession : private Runtime {
     bool populationReply(nlohmann::json& result) {
         if (!std::exchange(streetAsked,false)) return false;
         const auto [people,cars,idle] = match_->population->count();
-        result["street"] = {{"people",people},{"cars",cars},{"idle",idle},{"hour",match_->place.hour()}};
+        result["street"] = {{"people",people},{"cars",cars},{"idle",idle},{"hour",match_->place.hour()},
+                            {"inspection",match_->population->inspect()}};
+        if (match_->car) {
+            const auto& v = match_->camera.view.vehicle;
+            result["street"]["inspection"]["pickup"] = {{"id",match_->car->profile().id},
+                {"beam_on",v.headlights},{"hazard_flash",v.hazardFlash}};
+        }
         return true;
     }
 
@@ -2262,12 +2799,18 @@ class PlaySession : private Runtime {
                                 .power = [&] { return match_->place.on(); },
                                 .daySecond = [&] { return std::fmod(match_->place.start()+match_->place.now(),86400); },
                                 .message = [&] { return match_->game ? match_->game->feedback() : match_->place.left > 0 ? match_->place.text : std::string(); },
-                                .hint = [&] { return match_->game ? std::string() : std::string(match_->place.tip()); }, // A da ocorrência é o convite da tela.
+                                .hint = [&] { return std::string(match_->place.tip()); },
                                 .covered = [&] { return match_->domains.cover() >= Cover::Panel; },
                                 .creatures = [&]() -> const Habitat* {
                                     return match_->place.systems.beasts ? beastsHabitat(*match_->place.systems.beasts) : nullptr;
                                 },
-                                .vehicle = [&]() -> const Driving* { return match_->car ? &*match_->car : nullptr; }});
+                                .vehicle = [&]() -> const Driving* { return match_->car ? &*match_->car : nullptr; },
+                                .canDrive = [&] {
+                                    return match_->car && driveAllowed(*match_->car) && !match_->car->autopilot() &&
+                                           match_->player && !match_->player->focused() &&
+                                           !(match_->game && (match_->game->paused() || match_->game->photoMode())) &&
+                                           (!editor || editor->mode == Editor::Playing);
+                                }});
         }
         live->incident = match_->caseId;
     }
@@ -2323,6 +2866,9 @@ class PlaySession : private Runtime {
     void enterTitle() {
         if (!gameSpec) return;
         clearSession();
+        match_->camera.simulatedWeather = false;
+        match_->place.systems.weather = nullptr;
+        match_->camera.view.climate.reset();
         ensurePackage(gameSpec->bgPackage, hadSession);
         hadSession = false;
         match_->camera.view = renderer.initial;
@@ -2371,7 +2917,11 @@ class PlaySession : private Runtime {
                 match_->game->finishLoad(*match_->player,match_->camera.view,*match_->audio,*ticket,problem);
             return;
         }
-        match_->incident->advance(*match_->player,match_->camera.view,*match_->audio,dt,[&] { match_->domains.advance(dt); });
+        match_->incident->advance(*match_->player,match_->camera.view,*match_->audio,dt,[&] {
+            match_->place.syncWeather();
+            match_->domains.advance(dt);
+        });
+        match_->place.syncWeather();
     }
 
     void settleCase() { advanceCase(0.f); }
@@ -2485,6 +3035,9 @@ class PlaySession : private Runtime {
                 else menu.setNotice(problem);
             }
             break;
+        case TitleMenu::MenuAction::Kind::RetryWorld:
+            retryProgressive();
+            break;
         case TitleMenu::MenuAction::Kind::Quit:
             quitRequested = true;
             break;
@@ -2511,8 +3064,10 @@ class PlaySession : private Runtime {
         menuCaps.hasGameSpec = gameSpec.has_value();
         menuCaps.hasOccurrence = bool(match_->game);
         menuCaps.hasCampaign = journey_.has_value();
-        menuCaps.canSave = match_->game || savesFree();
-        menuCaps.unsaved = unsaved;
+        menuCaps.canSave = !localMap && (match_->game || savesFree());
+        menuCaps.unsaved = unsaved || localMap;
+        menuCaps.preparingWorld = localMap;
+        menuCaps.retryWorld = localMap && progressive && progressiveFailed;
         menuCaps.pauseAllowed = pauseAllowed;
         if (menu.screen() == TitleMenu::Screen::Options && menu.tab() == TitleMenu::OptionsTab::Controls)
             menuCaps.controlsText = buildControlsText(gamepad.active(),match_->player && !match_->game ? &match_->actions : nullptr);
@@ -2547,7 +3102,18 @@ class PlaySession : private Runtime {
         if (profile && !benchmark.warmup && benchmark.times.empty()) profile->begin(renderer,*match_->player,*match_->audio);
 #ifdef VIGILIA_DEVELOPMENT
         if (live) {
+            const int beforeWeather = match_->camera.sky;
             live->poll(renderer,match_->camera.view,match_->camera.period,match_->camera.sky);
+            if (match_->camera.simulatedWeather && beforeWeather != match_->camera.sky) {
+                match_->camera.weather.setOverride(WeatherOverride::Explicit,WeatherPreset(match_->camera.sky));
+                match_->camera.applyWeather();
+            }
+            if (match_->control && match_->control->driving()) {
+                f.driven = true;
+                if (live->driveAbandoned()) match_->control->cancelDrive();
+                else match_->control->validateDrive();
+                f.driveSuppressed = !match_->control->driving();
+            }
             // A ação pedida corre em passo fixo mesmo com a janela pausada.
             if (match_->control && match_->control->busy()) {
                 live->step = true;
@@ -2559,9 +3125,16 @@ class PlaySession : private Runtime {
             f.controls.reset = live->reset;
             runJourneyRequest();
             if (live->clockSet) {
+                match_->camera.thunder = {};
+                if (match_->audio) match_->audio->cancelThunder();
                 match_->camera.destination = match_->camera.period;
                 match_->camera.progress = 1;
-                match_->place.adjust(match_->camera.view.time);
+                double at = match_->camera.view.time;
+                if (!match_->game && match_->camera.simulatedWeather) {
+                    at = std::fmod(at,86400.) + 86400*std::floor(match_->place.worldTime()/86400);
+                    if (at < match_->place.worldTime()) at += 86400;
+                }
+                match_->place.adjust(at);
                 live->clockSet = false;
             }
         }
@@ -2628,10 +3201,15 @@ class PlaySession : private Runtime {
                     match_->actions.clear(kept);
                 }
             }
+            if (localMap && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F10) {
+                if (!event.key.repeat) retryProgressive();
+                continue;
+            }
             if (menu.open()) {
                 ImGui_ImplSDL3_ProcessEvent(&event);
                 if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
-                    quitRequested = true;
+                    if (localMap && match_->player) menu.confirmQuit();
+                    else quitRequested = true;
                     continue;
                 }
                 if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
@@ -2653,6 +3231,10 @@ class PlaySession : private Runtime {
                 if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE) showContracts(false);
                 continue;
             }
+            // Mouse sobre a janela, redimensionar, expor ou soltar um arquivo: o ImGui leva alguns quadros para assentar.
+            if ((event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) ||
+                (event.type >= SDL_EVENT_MOUSE_MOTION && event.type <= SDL_EVENT_MOUSE_WHEEL) ||
+                (event.type >= SDL_EVENT_DROP_FILE && event.type <= SDL_EVENT_DROP_POSITION)) stirred = std::max(stirred,4);
             const auto cover = match_->domains.cover();
             const bool gui = editor || show || cover >= Cover::Finder ||
                 (match_->game && (match_->game->pointerOpen() || match_->game->monitorOpen() || match_->game->photoMode() || match_->game->paused()));
@@ -2685,13 +3267,18 @@ class PlaySession : private Runtime {
                     show = false;
                     continue;
                 }
-                if (f.pauseAllowed) {
+                if (f.pauseAllowed || localMap) {
                     menu.openPause();
                     continue;
                 }
             }
             if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
                 (!editor && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)) {
+                if (localMap && match_->player &&
+                    (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)) {
+                    menu.confirmQuit();
+                    continue;
+                }
                 if (opts.capture || opts.benchmark || pilot) throw std::runtime_error("Execução interrompida");
                 if (replay.active()) replay.finish();
                 if (editor) {
@@ -2767,7 +3354,9 @@ class PlaySession : private Runtime {
                                (!replay.active() || replay.live()) && (editor ? editor->mode == Editor::Playing : !show) &&
                                !contractsOpen_ &&
                                match_->domains.cover() < Cover::Panel && !(match_->game && (match_->game->pointerOpen() || match_->game->paused())));
-        if (flags & SDL_WINDOW_MINIMIZED && opts.liveFd < 0) {
+        away = editor && editor->resting() && !(flags & SDL_WINDOW_INPUT_FOCUS);
+        if ((flags & SDL_WINDOW_MINIMIZED && opts.liveFd < 0) || (away && --stirred < 0)) {
+            stirred = std::max(stirred,0);
             if (match_->audio) match_->audio->update(match_->camera.view.eye,match_->camera.view.forward,0,true);
             SDL_WaitEventTimeout(nullptr, 100);
             previous = SDL_GetTicksNS();
@@ -2784,7 +3373,9 @@ class PlaySession : private Runtime {
         if (!menu.open() && match_->player && !f.muted && (!show || !ImGui::GetIO().WantCaptureKeyboard))
             f.controls.movement = movement();
         if (!menu.open() && match_->player && !f.muted && !f.driven) {
-            const auto look = gamepad.turn(float(f.dt),match_->camera.view.zoom);
+            const bool swapVehicleHorizontal = active.vehicleAxes.steer == VehicleSteer::Right &&
+                match_->car && match_->car->seat() == VehicleSeat::Driver;
+            const auto look = gamepad.turn(float(f.dt),match_->camera.view.zoom,swapVehicleHorizontal);
             if (look != glm::vec2(0) && !contractsOpen_ && !match_->player->focused() && match_->domains.cover() < Cover::Panel)
                 match_->camera.turn(look);
             gamepad.steer(f.controls.movement);
@@ -2795,6 +3386,11 @@ class PlaySession : private Runtime {
             f.controls.movement = pilot->input(*match_->game,*match_->player,renderer.room(),match_->camera.view);
         }
 #ifdef VIGILIA_DEVELOPMENT
+        if (match_->control && match_->control->driving() && !match_->control->validateDrive()) {
+            f.driven = true;
+            f.driveSuppressed = true;
+            f.controls.movement = {};
+        }
         if (match_->control && match_->control->busy()) match_->control->input(f.controls);
 #endif
         if (match_->actions.taken(SDL_SCANCODE_G)) f.controls.movement.grab = false;
@@ -2833,8 +3429,22 @@ class PlaySession : private Runtime {
         if (auto* items = match_->place.systems.items) items->breathe(f.controls.movement.sprint);
         if (bodies) bodies->restrain(f.controls.movement);
         if (!menu.open() && f.controls.interact && !(bodies && bodies->pinned()) && (!match_->game || (!match_->game->paused() && match_->game->allowsInteraction(*match_->player)))) match_->player->interact();
+        if (!occurrenceSpec && match_->car && !menu.open() && !contractsOpen_ && (!f.paused || f.single)) {
+            if (auto* items = match_->place.systems.items; items && items->bagOpen() && items->atDepot())
+                match_->car->advanceTailgate(float(f.dt),true);
+        }
         const bool held = !match_->game && match_->domains.cover() == Cover::Pause; // Um painel parou o jogo; a ocorrência para sozinha.
         f.running = !menu.inPause() && !held && (!f.paused || f.single) && (!editor || editor->mode == Editor::Playing);
+        const auto worldPaused = [&] { return !f.running || f.paused || (match_->game && match_->game->paused()); };
+#ifdef VIGILIA_DEVELOPMENT
+        if (match_->audio && Audio::thunderTraceEnabled()) {
+            const auto start = match_->audio->takeThunderStart();
+            if (start.serial)
+                SDL_Log("storm pcm serial=%llu blockNS=%llu offset=%d frames=%d freq=%d frameTimeNS=%llu",
+                        static_cast<unsigned long long>(start.serial), static_cast<unsigned long long>(start.blockNS),
+                        start.offset, start.frames, start.rate, static_cast<unsigned long long>(SDL_GetTicksNS()));
+        }
+#endif
         const auto cameraStart = profile ? SDL_GetTicksNS() : 0;
         if (menu.inTitle()) {
             match_->camera.advance(f.dt);
@@ -2848,9 +3458,11 @@ class PlaySession : private Runtime {
                 match_->audio->update(match_->camera.view.eye, match_->camera.view.forward, 0, f.muted);
             }
         } else {
+            if (match_->audio) match_->audio->setPaused(worldPaused());
             if (f.running && (!match_->game || !match_->game->paused())) {
                 if (match_->player && !match_->targets.finishTeleport()) {
                     f.running = false;
+                    if (match_->audio) match_->audio->setPaused(worldPaused());
                     return;
                 }
                 if (match_->player) {
@@ -2874,6 +3486,7 @@ class PlaySession : private Runtime {
                 if (!match_->game || !match_->game->paused()) {
                     match_->place.advance(float(f.dt));
                     match_->player->circuits(match_->camera.view,float(f.dt));
+                    match_->place.syncWeather();
                     match_->player->animate(packagesDir(), float(f.dt));
                     if (!match_->game) match_->domains.advance(float(f.dt));
                     Driving* car = match_->car ? &*match_->car : nullptr;
@@ -2898,7 +3511,9 @@ class PlaySession : private Runtime {
                 }
                 if (match_->incident) advanceCase(float(f.dt));
                 else match_->acoustics->update(match_->camera.view);
+                if (match_->audio) match_->audio->setPaused(worldPaused());
                 if (journey_ && f.dt > 0) attend(float(f.dt));
+                if (match_->audio) match_->audio->setPaused(worldPaused());
                 if (match_->game && !match_->game->paused()) feel(gamepad,*match_->game,match_->camera.view.eye);
                 if (f.dt > 0. && (!match_->game || !match_->game->paused()) && match_->place.now() > initialElapsed) unsaved = true;
                 match_->dust.advance(match_->player->feet(), float(f.dt), match_->camera.view);
@@ -2910,7 +3525,7 @@ class PlaySession : private Runtime {
                 const auto soundStart = profile ? SDL_GetTicksNS() : 0;
                 Span span(Slice::Audio);
                 const auto& v = match_->camera.view;
-                const bool silent = f.muted || (match_->game && match_->game->paused());
+                match_->audio->setPaused(worldPaused());
                 // f.muted é só o foco da janela; a pausa do jogo entra por setPaused
                 // para manter a UI audível (caderno/menu).
                 if (!match_->game || !match_->game->paused()) {
@@ -2928,16 +3543,25 @@ class PlaySession : private Runtime {
                     if (!voiced) match_->player->speak("",{});
                     npcVoice = voiced;
                 }
-                match_->audio->update(v.eye,v.forward,v.rain,f.muted);
-                match_->audio->vehicle(match_->car ? match_->car->sound() : VehicleSound{});
-                match_->audio->setPaused(match_->game && match_->game->paused());
-                if (match_->camera.thunder.due && !silent)
-                    match_->audio->thunder(std::max(0.f, float(match_->camera.thunder.at - v.time)), match_->camera.thunder.volume);
+                match_->audio->update(v.eye,v.forward,v.rain,f.muted,match_->car ? match_->car->sound() : VehicleSound{});
+                const auto thunder = std::exchange(match_->camera.thunder, StormThunder{});
+                if (thunder.due && !f.muted && !worldPaused()) {
+                    const float delay = std::max(0.f, float(thunder.at - v.time));
+                    const auto serial = match_->audio->thunder(delay, thunder.volume);
+#ifdef VIGILIA_DEVELOPMENT
+                    if (serial && Audio::thunderTraceEnabled())
+                        SDL_Log("storm submit serial=%llu start=%.6f due=%.6f viewTime=%.6f frameDelay=%.6f submitNS=%llu",
+                                static_cast<unsigned long long>(serial), thunder.at - thunder.delay, thunder.at,
+                                v.time, double(delay), static_cast<unsigned long long>(SDL_GetTicksNS()));
+#else
+                    (void)serial;
+#endif
+                }
                 if (profile && !benchmark.warmup) profile->simulation(cameraStart,physicsStart,soundStart,SDL_GetTicksNS());
                 if (replay.active()) replay.frame(v,*match_->player);
             } else if ((f.paused || held) && match_->audio) {
                 match_->audio->update(match_->camera.view.eye,match_->camera.view.forward,0,f.muted);
-                match_->audio->setPaused(held || (match_->game && match_->game->paused()));
+                match_->audio->setPaused(worldPaused());
             }
         }
     }
@@ -2977,7 +3601,9 @@ class PlaySession : private Runtime {
             });
             if (match_->game) match_->game->dress();
             const Habitat* wild = beasts ? beastsHabitat(*beasts) : nullptr;
-            actors->animate(match_->avatar->camera(),step,match_->avatar->pose(),match_->population ? match_->population->with(people) : people,
+            auto pose = match_->avatar->pose();
+            match_->player->animatePlayer(pose, step);
+            actors->animate(match_->avatar->camera(),step,pose,match_->population ? match_->population->with(people) : people,
                             match_->game ? &match_->game->state : match_->place.systems.people->shoulder(),
                             wild ? match_->creaturePoses(*wild) : std::span<const CreaturePose>{});
             checkCast();
@@ -3013,7 +3639,12 @@ class PlaySession : private Runtime {
                              (opts.hud || show) && match_->place.left > 0 ? std::string_view(match_->place.text) : std::string_view{},opts.hud || show ? std::string_view(match_->place.tip()) : std::string_view{},editor,match_->game,
                              reticle,match_->game && match_->stance.aiming,gamepad,menu,active,persisted,usePrefs,panelDirty,menuCaps,
                              match_->domains,match_->avatar && !replay.active() ? match_->avatar->frame(match_->camera.view) : match_->camera.view,
-                             campaignLayer());
+                             campaignLayer()
+#ifdef VIGILIA_DEVELOPMENT
+                             , match_->player && !opts.benchmark && !contractsOpen_ ? &*match_->player : nullptr,
+                             actors ? &*actors : nullptr
+#endif
+                             );
         }();
         if (menu.open()) {
             syncChanged(beforeMenu, active);
@@ -3080,7 +3711,7 @@ class PlaySession : private Runtime {
                 match_->dust.reset();
             } else if (editor->mode == Editor::Paused) {
                 match_->audio->update(match_->camera.view.eye,match_->camera.view.forward,0,f.muted);
-                match_->audio->setPaused(match_->game && match_->game->paused());
+                match_->audio->setPaused(true);
             }
             if (editor->mode == Editor::Editing) {
                 auto& preview = editor->preview;
@@ -3112,7 +3743,7 @@ class PlaySession : private Runtime {
         return true;
     }
 
-    bool present(const Frame& f) {
+    bool present(Frame& f) {
         const char* capture = monitor.fps > 0 ? opts.capture : nullptr;
         const View* display = &match_->camera.view;
         View evidence;
@@ -3159,6 +3790,7 @@ class PlaySession : private Runtime {
                 SDL_Delay(1);
             }
         }
+        f.presented = true;
         if (editor && !std::exchange(editorShown,true))
             std::fprintf(stderr,"[abertura] edição em %llu ms\n",static_cast<unsigned long long>(SDL_GetTicks()));
         if (asked && !renderer.upscaleUnavailable().empty()) {
@@ -3193,20 +3825,27 @@ class PlaySession : private Runtime {
             std::printf("Captura: %s | CPU envio %.2f ms | GPU %.2f ms\n", capture, m.cpuMs, m.gpuMs);
             return false;
         }
-        const bool throttled = (editor && editor->yielding()) || menu.inTitle();
+        const bool throttled = away || (editor && editor->yielding()) || menu.inTitle();
         const auto now = limit.finish(previous, throttled ? SDL_NS_PER_SECOND / 30 : 0);
         dtMs = (now - previous) * 1e-6;
         previous = now;
         if (trace) trace->finish(now, dtMs, capture, !pilot || route.sample(dtMs, capture, m), m);
+        const bool watched = (!editor && show) || (editor && editor->statistics && editor->mode != Editor::Editing);
+#ifdef VIGILIA_DEVELOPMENT
+        renderer.detailPasses(watched || live);
+#else
+        renderer.detailPasses(watched);
+#endif
+        if (!watched) monitor.passes.clear();
         if (opts.benchmark) {
             if (benchmark.sample(dtMs, m, match_->camera.view.flashlight, profile ? &*profile : nullptr, renderer)) return false;
-        } else if ((!editor && show) || (editor && editor->statistics && editor->mode != Editor::Editing) ||
-                   opts.capture || pilot) monitor.sample(dtMs, renderer);
+        } else if (watched || opts.capture || pilot) monitor.sample(dtMs, renderer);
         return true;
     }
 
 public:
     explicit PlaySession(const Runtime& runtime, uint64_t load) : Runtime(runtime) {
+        if (localMap) match_->privatePackage = opts.package;
         if (gameSpec) {
             match_->camera.view.eye = gameSpec->bgEye;
             match_->camera.view.forward = gameSpec->bgForward;
@@ -3303,6 +3942,10 @@ public:
                     return true;
                 }
                 if (name == "population") return populationCommand(args);
+                if (name == "animation") {
+                    animationAsked = args.at("npc").get<std::string>();
+                    return true;
+                }
                 return match_->control && match_->control->command(name, args);
             };
             live->settle = [&](nlohmann::json& result) {
@@ -3323,6 +3966,13 @@ public:
                 if (populationReply(result)) return true;
                 // Case pode estacionar o fio depois da barreira deste quadro, antes mesmo da primeira consulta ao worker.
                 if (match_->control && match_->control->busy() && match_->targets.teleportPending()) return false;
+                if (animationAsked && result.value("command", "") == "animation") {
+                    const auto npc = std::exchange(animationAsked, std::nullopt);
+                    result.update(inspectNpcAnimation(match_ && match_->player && !menu.inTitle() &&
+                                                      (!editor || editor->mode != Editor::Editing) ? &*match_->player : nullptr,
+                                                      actors ? &*actors : nullptr, renderer.room().npcs, *npc));
+                    return true;
+                }
                 return match_->control && match_->control->settle(result);
             };
         }
@@ -3375,6 +4025,7 @@ public:
 #endif
             simulate(frame);
             if (!compose(frame) || !present(frame)) return;
+            if (frame.presented) progressiveTick();
 #ifdef VIGILIA_DEVELOPMENT
             if (traceOrigin && match_->camera.view.origin.revision() != startRevision) {
                 const glm::dvec3 g = match_->camera.view.origin.global();
@@ -3452,10 +4103,16 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
     if (opts.occurrence) occurrenceSpec = OccurrenceSpec::load(opts.occurrence);
     const std::string initialPkg = gameSpec ? gameSpec->bgPackage.string()
                                             : opts.package ? std::string(opts.package) : std::string{};
+    ipc::Socket progressive;
+    if (opts.progressiveFd >= 0) {
+        progressive = ipc::Socket::fromParent(opts.progressiveFd);
+        progressive.nonblocking();
+    }
     // Medição, captura, percursos e o teste do editor não têm campanha.
     std::shared_ptr<const CampaignSpec> campaign;
     if (!editor && !opts.capture && !opts.benchmark && !opts.rescue && opts.routeMode.empty())
-        campaign = CampaignSpec::beside(initialPkg.empty() ? packagesDir() / "casa.vig" : fs::path(initialPkg));
+        campaign = CampaignSpec::beside(progressive || initialPkg.empty() ? packagesDir() / "casa.vig" : fs::path(initialPkg));
+    if (progressive && !campaign) throw std::runtime_error("A partida progressiva requer um manifesto de campanha.");
     if (campaign && occurrenceSpec && !campaign->find(occurrenceSpec->id)) campaign.reset();
     std::vector<fs::path> allSpecies;
     if (std::error_code ec; editor && fs::is_directory(packagesDir() / "especies", ec)) {
@@ -3489,7 +4146,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
     art::logo = gameSpec ? illustration(5,"logo.png") : 0;
     art::portrait = illustration(6,"portrait.png");
     art::devices = illustration(7,"devices.png");
-    fs::path loadedPackage = initialPkg.empty()
+    fs::path loadedPackage = progressive || initialPkg.empty()
         ? fs::weakly_canonical(packagesDir() / "casa.vig")
         : fs::weakly_canonical(initialPkg);
     std::optional<Profile> profile;
@@ -3510,7 +4167,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
     if (actors) actors->setGround([&](glm::vec3 p) { return tread(renderer.room(),p); });
     Replay replay(opts.routeMode,opts.routePath,renderer.room(),renderer.initial);
     Runtime runtime{window, opts, gameSpec, reopenProjects, prefDir, usePrefs, persisted, active,
-                    actors, editor, menu, occurrenceSpec, campaign, renderer, loadedPackage, profile,
+                    actors, editor, menu, occurrenceSpec, campaign, renderer, loadedPackage, progressive, profile,
 #ifdef VIGILIA_DEVELOPMENT
                     live,
 #endif
@@ -3526,6 +4183,11 @@ int main(int argc, char** argv) {
     int result = 0;
     bool reopenProjects = false;
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--benchmark-sectors") return venn::Sectors::benchmark(argv[2]);
+#ifdef VIGILIA_DEVELOPMENT
+        if (argc == 3 && std::string_view(argv[1]) == "--benchmark-driving") return venn::drivingBenchmark(argv[2]);
+        if (argc == 2 && std::string_view(argv[1]) == "--intelligence-tool") return venn::diagnostics::intelligenceTool(std::cin, std::cout, VIGILIA_VERSION, BARAGGAN_BUILD);
+#endif
         auto opts = venn::parse(argc, argv);
         if (opts.module) venn::openModule(opts.module);
         std::optional<venn::GameSpec> gameSpec;

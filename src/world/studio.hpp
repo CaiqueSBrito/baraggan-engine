@@ -38,9 +38,12 @@ struct Studio {
         Body place(glm::vec3 position, float yaw, float scale, const Model& mesh);
     };
     static constexpr size_t tileBytes = 256*256*4;
+    static constexpr uint32_t materialLimit = 192; // repetido em light.slang (studioLayers) e models.py
     std::vector<Model> models;
     std::vector<MeshLevels> levels; // Um por modelo.
     std::vector<uint8_t> glazed; // Um por modelo: 1 se algum vértice tem vidro (terceiro byte de lamp > 127).
+    std::vector<uint8_t> cutout; // Um por modelo: 1 se algum vértice é da família de folha recortada.
+    static constexpr uint32_t leafFamily = 10; // Repetido em surface_families.slang e models.py.
     std::vector<Instance> instances;
     // Peça que se move por quadro: carro, roda, guarda-chuva, folha de porta. A rotação é um quaternion xyzw e a
     // escala, -1: é assim que wind.slang a separa das peças paradas.

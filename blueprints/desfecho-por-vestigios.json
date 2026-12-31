@@ -1,10 +1,10 @@
 {
   "formato": 1,
   "id": "desfecho-por-vestigios",
-  "versao": 2,
+  "versao": 3,
   "titulo": "Desfecho por vestígios",
   "grupo": "Partida",
-  "descricao": "Encerra a partida com sucesso quando o caderno tem provas suficientes: todas as da ocorrência ou o número escolhido. Conta de novo a cada evento registrado.",
+  "descricao": "Encerra a partida com sucesso quando o caderno tem provas suficientes: todas as da ocorrência ou o número escolhido. Em ocorrências com fontes agrupadas, todos os requisitos de investigação precisam estar preenchidos. Conta de novo a cada evento registrado.",
   "dono": "regra",
   "refs": {},
   "dados": {},
@@ -164,6 +164,32 @@
         "y": 402
       },
       {
+        "id": "ler_pendentes",
+        "type": "partida.dado",
+        "values": {
+          "nome": "vestigios_pendentes"
+        },
+        "x": 12,
+        "y": 525
+      },
+      {
+        "id": "sem_pendentes",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": "=",
+        "x": 292,
+        "y": 525
+      },
+      {
+        "id": "todos",
+        "type": "valor.e",
+        "values": {},
+        "x": 852,
+        "y": 525
+      },
+      {
         "id": "sobre",
         "type": "alvo.descricao",
         "values": {},
@@ -237,6 +263,18 @@
       ],
       [
         "ambos.resultado",
+        "todos.a"
+      ],
+      [
+        "ler_pendentes.numero",
+        "sem_pendentes.a"
+      ],
+      [
+        "sem_pendentes.resultado",
+        "todos.b"
+      ],
+      [
+        "todos.resultado",
         "se_basta.teste"
       ],
       [

@@ -340,6 +340,8 @@ void CastPanel::drawPreparation() const {
 
 Json CastPanel::draw(const char* blocked) {
     Json action;
+    const auto* payload = ImGui::GetDragDropPayload();
+    const bool tryingClip = payload && payload->IsDataType("VENN_CLIP");
     const bool canUndo = listing.value("pode_desfazer", false) && !rebuilding;
     inputText("##busca_personagem", "Buscar personagem", query, std::min(px(220), ImGui::GetContentRegionAvail().x * .35f));
     const bool typing = ImGui::IsItemActive();
@@ -352,12 +354,13 @@ Json CastPanel::draw(const char* blocked) {
     ImGui::SetItemTooltip("%s", rebuilding ? "Aguarde a atualização do elenco." :
                           canUndo ? "Desfazer a última alteração de elenco." : "Nada a desfazer.");
     ImGui::SameLine();
-    const char* help = blocked ? blocked : "Arraste para a cena para criar um NPC, ou clique para ver detalhes.";
+    const char* help = tryingClip ? "Solte o clipe no personagem para ensaiar sem gravar." :
+                       blocked ? blocked : "Arraste para a cena para criar um NPC, ou clique para ver detalhes.";
     const auto at = ImGui::GetCursorScreenPos();
     const float room = ImGui::GetContentRegionAvail().x;
     ImGui::Dummy({std::max(1.f, room), ImGui::GetFrameHeight()});
     line(*ImGui::GetWindowDrawList(), {at.x, at.y + ImGui::GetStyle().FramePadding.y}, at.x + room,
-         ImGui::GetColorU32(blocked ? notice : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)), help);
+         ImGui::GetColorU32(blocked && !tryingClip ? notice : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)), help);
     ImGui::SetItemTooltip("%s", help);
 
     if (rebuilding) {
@@ -386,7 +389,7 @@ Json CastPanel::draw(const char* blocked) {
             const auto found = std::ranges::find_if(shown, [&](const Json* row) { return text(*row, "id") == selected; });
             int current = found == shown.end() ? -1 : int(found - shown.begin());
             int chosen = -1, placed = -1;
-            if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && (typing || !ImGui::IsAnyItemActive()) &&
+            if (!tryingClip && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && (typing || !ImGui::IsAnyItemActive()) &&
                 !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
                 int next = current;
                 if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) next = current < 0 ? 0 : std::min(current + columns, count - 1);
@@ -440,6 +443,12 @@ Json CastPanel::draw(const char* blocked) {
                     }
                     drawList.AddRect(pos, {pos.x + width, pos.y + height},
                                      isSelected ? ImGui::GetColorU32(accent) : ImGui::GetColorU32(ImGuiCol_Border), 3);
+                }
+                if (tryingClip && ImGui::BeginDragDropTarget()) {
+                    if (const auto* dropped = ImGui::AcceptDragDropPayload("VENN_CLIP")) {
+                        action = {{"op","animation"},{"request",{{"op","retarget"},{"clip",static_cast<const char*>(dropped->Data)},{"character",cid},{"expect_file",text(row,"file")}}}};
+                    }
+                    ImGui::EndDragDropTarget();
                 }
                 if (!blocked && ImGui::BeginDragDropSource()) {
                     selected = cid;

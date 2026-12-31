@@ -776,6 +776,7 @@ def _district_catalog():
                 for name, (half_w, half_d, height, sound) in furniture.SIZE.items()
             },
         ),
+        playable=dict(fields=dict(color=dict(values=list(scenery.COLORS), default='limewash'))),
         scenery=dict(
             kinds=dict(scenery.KINDS),
             colors=dict(scenery.COLORS),

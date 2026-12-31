@@ -64,6 +64,7 @@ inline constexpr CaseAction caseActions[]{
     {"wipers", SDL_SCANCODE_Q, false, false, "Q Limpadores", 11},
     {"hazard", SDL_SCANCODE_Y, false, false, "Y Pisca-alerta", 11},
     {"radio", SDL_SCANCODE_T, false, false, "T Rádio", 11},
+    {"cabin-rest", SDL_SCANCODE_F12, false, false, "F12 Descansar / encerrar descanso", 12},
     {"recover", SDL_SCANCODE_B, false, false, "B Desvirar o veículo", 12},
     {"load-creature", SDL_SCANCODE_G, false, false, "G Embarcar / descarregar criatura", 12},
     {"shift-down", SDL_SCANCODE_O, false, false, "O / P Marchas", 12},
@@ -110,6 +111,7 @@ inline constexpr PadChoice casePadSystem[]{
 inline constexpr PadChoice casePadDriving[]{
     {SDL_SCANCODE_W, "Acelerar"}, {SDL_SCANCODE_S, "Frear e ré"}, {SDL_SCANCODE_A, "Esterçar à esquerda"},
     {SDL_SCANCODE_D, "Esterçar à direita"}, {SDL_SCANCODE_SPACE, "Freio de mão"},
+    {SDL_SCANCODE_F12, "Descansar"},
 };
 inline constexpr PadPage casePadWheel[]{
     {"Equipamento", casePadGear}, {"Casa e vigília", casePadHouse}, {"Ocorrência", casePadSystem}, {"Direção", casePadDriving},
@@ -133,6 +135,7 @@ inline constexpr PadBinding drivePadButtons[]{
 inline constexpr PadChoice drivePadCab[]{
     {SDL_SCANCODE_T, "Rádio"}, {SDL_SCANCODE_Y, "Pisca-alerta"}, {SDL_SCANCODE_B, "Desvirar"},
     {SDL_SCANCODE_M, "Monitor"}, {SDL_SCANCODE_C, "Foto"}, {SDL_SCANCODE_X, "Vigiar"}, {SDL_SCANCODE_V, "Velocidade"},
+    {SDL_SCANCODE_F12, "Descansar"},
 };
 inline constexpr PadPage drivePadWheel[]{{"Cabine", drivePadCab}, {"Ocorrência", casePadSystem}};
 inline constexpr PadMap drivePad{drivePadButtons, drivePadWheel, SDL_SCANCODE_UNKNOWN};

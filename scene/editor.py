@@ -45,6 +45,7 @@ import projects
 import occurrence_editing
 import oven
 import pantry
+import regional_changes
 from pantry import content, plan_signatures
 import polygons
 import problems
@@ -54,7 +55,7 @@ import stage
 import stretch
 import world_delta
 import world_sources
-from structure import key as name_key
+from structure import Invalid, key as name_key
 import studio
 
 
@@ -136,9 +137,18 @@ def campaign_command(validation=False, *, resume=False, start=None):
 
 def play_campaign(validation=False, **options):
     """Prepara o mundo salvo e joga a campanha de teste; devolve o código de saída do motor."""
+    import climate_assets
     command = campaign_command(validation, **options)
+    env = climate_assets.runtime_env()
+    if not options.get('resume') and project.WORLD.is_file():
+        needed = pack.stale()
+        if 'casa' in needed and house.read_json(project.WORLD).get('world', {}).get('enabled'):
+            import progressive_play
+            return progressive_play.play(command, options.get('start'), env, needed)
     pack.ensure()
-    return subprocess.run(command).returncode
+    from animation_controller_prepare import ensure
+    ensure()
+    return subprocess.run(command, env=env).returncode
 
 
 def read(path):
@@ -249,24 +259,28 @@ class Packages:
     def complete(self, job):
         """Publica a cena completa; devolve o pacote dela e o documento que representa."""
         while True:
+            if job.halted:
+                projects._cleanup_staging(project.ROOT)
+                raise ValueError('Preparo cancelado.')
             doc = read(project.world_path())
             try:
                 oven.apart(job, publish, ())
-                break
-            except guide.Refused:
+            except guide.Refused as error:
                 if job.halted:
                     projects._cleanup_staging(project.ROOT)
                     raise
-                if doc._fresh():
+                if doc._fresh() and not error.told[0].startswith('O mundo mudou durante o preparo.'):
                     raise
-                # O documento mudou no meio. A base completa que a publicação recusou ainda serve à vista, que
-                # reaplica as diferenças; sem ela, publique o documento novo.
-                if package := self.stored(doc):
-                    return package, doc
-        with publication_lock():
-            self._link()
-            built = doc._candidate(house.read_json(project.BUILD / 'dev' / 'mundo-base.json'))
-        return self.house, built
+                continue
+            if job.halted:
+                projects._cleanup_staging(project.ROOT)
+                raise ValueError('Preparo cancelado.')
+            with publication_lock():
+                if not pack.world_current():
+                    continue
+                self._link()
+                built = doc._candidate(house.read_json(project.BUILD / 'dev' / 'mundo-base.json'))
+                return self.house, built
 
     def stored(self, doc):
         """A base completa deste documento, se a despensa a guarda."""
@@ -318,12 +332,13 @@ class Packages:
     def _make_preview(self, job):
         """Uma base completa já pronta dispensa a prévia; sem ela, gere só a região visível."""
         doc, d, region = job.arguments
-        key = job.key[1]
-        source = self.pantry.find(self.pantry.name(key, regional=True))
-        if source and (package := self.adopt(key, source)):
-            return package
-        if package := self._reopen(doc, job):
-            return package
+        if 'abertura' in job.owners:
+            key = job.key[1]
+            source = self.pantry.find(self.pantry.name(key, regional=True))
+            if source and (package := self.adopt(key, source)):
+                return package
+            if package := self._reopen(doc, job):
+                return package
         path = self._new()
         try:
             oven.apart(job, generate_preview, (doc, d, region, path))
@@ -425,12 +440,14 @@ class View:
         self.hits = []
         self.pending = None
         self.cancel_preview = None
+        self.partial_world = None
         self.drawn = None
         self.texture_probe = self.texture_attempt = None
         self.patched = False
         self.base = None  # Geração da cena completa, enquanto a vista mostra a prévia.
         self.models = self.catalog = None
         self.plant_models = None
+        self.delivered_height_grid = None
         self.load(document)
 
     def load(self, document):
@@ -558,7 +575,18 @@ class View:
                     if published := self.packages.published(self.document):
                         drawn = None
             if partial:
-                # A geometria parcial fica como está; o rascunho e as gravações valem, e a base completa os recompõe.
+                if self.partial_world is not None and self.partial_world != doc.world:
+                    region = tuple(package.index['preview']['region'])
+                    key = (PREVIEW, content(current, None, d))
+                    updated = self.packages.get(key)
+                    if updated is None:
+                        self._check_cancel()
+                        self.leave()
+                        self.pending = self.packages.oven.order(key, (current, d, region), 'vista', urgent=True)
+                        self.settled(wait=True)
+                        updated = self.packages.get(key)
+                    fresh = updated.path != package.path
+                    package = updated
                 change, ready = None, False
             elif published:
                 pass
@@ -597,7 +625,7 @@ class View:
         if root is None:
             data, payload, model_key = neighborhood.table(doc, d, items, package.index, package.index.get('primary'),
                                                           previous, ready=ready,
-                                                          packed_names=table['names'] if published else None)
+                                                          packed=table if published else None)
         else:
             packed = None
             if previous is None and ready and package is self.packages.house and doc is self.document:
@@ -714,6 +742,8 @@ class View:
         if not published:
             response += struct.pack('<I', len(payload)) + payload + extra
         # Só avançar os caches do protocolo quando a resposta toda estiver pronta.
+        if 'height_grid' in data:
+            self.delivered_height_grid = data['height_grid']
         if root is None and self.package.partial and not package.partial:
             self.base, self.drawn = None, drawn
         if root is None and ready:
@@ -722,6 +752,7 @@ class View:
             self.patched = bool(published) or (change is not None and (
                 self.patched or bool(binary) or bool(meta['removed']) or 'exterior' in meta or 'housing' in meta))
         self.models, self.catalog, self.package, self.hits = model_key, d['imports'], package, hits
+        self.partial_world = doc.world if package.partial else None
         return response
 
     def reimport(self, doc, d, action, lots):
@@ -882,8 +913,12 @@ class View:
         if not self.document.neighborhood:
             raise ValueError('Uma planta não tem relevo; abra um bairro.')
         if command == 'world-preview':
-            self._await_base()
             op = json.loads(rows.pop())['action']
+            job = self.base
+            local_stroke = (op.get('op') == 'stroke' and self.package.partial
+                            and not (job and job.done() and not job.error))
+            if not local_stroke:
+                self._await_base()
             if op.get('op') == 'import' and 'input' in op:
                 op = self._import_operation(op)
             if op.get('op') == 'plant':
@@ -896,6 +931,18 @@ class View:
                 params['id'] = f'pincel-{number}'
                 op = bar_cmd_pcg.execute(self.document, 'scatter forest', params)['steps'][0]['world']
             proposal, candidate = self.document.world_preview(op)
+            if local_stroke:
+                import terrain_grid
+                affected = regional_changes.regions(self.document, candidate, proposal['world_summary'])
+                grid = candidate.world['grid']
+                nx, nz = terrain_grid.validate_grid(grid)
+                ox, oz = grid['origin']
+                spacing = grid['spacing']
+                region = sectors.Region(*self.package.index['preview']['region'])
+                delivered = set(region.cells(grid['region'] * spacing,
+                                             (ox, oz, ox + nx * spacing, oz + nz * spacing), (ox, oz)))
+                if affected is None or not affected <= delivered:
+                    raise ValueError('A pincelada alcança uma região ainda não preparada. Aguarde a cena completa ou pinte mais perto.')
             self._check_cancel()
             response = self.resources(candidate, studio.contents(candidate.data), playable=False, wait=True,
                                       world_report=proposal['world_summary'])
@@ -958,11 +1005,15 @@ class Session:
         self.created = None  # Bairro criado por um `open` ainda em curso.
         self.view = None
         self.author = uuid4().hex
+        self.intelligence = None
+        self.trial_executor = None
+        self.trial = None
 
     def __enter__(self):
         return self
 
     def __exit__(self, *_):
+        Session._close_intelligence(self)
         if self.terrain_work:
             candidate, _ = self.terrain_work
             if candidate.cancel_preview is not None:
@@ -982,7 +1033,8 @@ class Session:
         path = occurrence._resolve_scene_path(place['source'])
         if not path.is_file():
             raise ValueError('o arquivo não existe')
-        document = read(path)
+        # A vista fixa as próprias pilhas de histórico, não as da consulta de ocorrências.
+        document = copy(self.desk.world_document()) if is_world(path) else read(path)
         homes = district.homes(document.buildings)
         root = place['casa'] if 'casa' in place else None if is_world(path) else next(iter(homes), None)
         if root is None and not document.neighborhood:
@@ -1057,6 +1109,7 @@ class Session:
         loaded = self.view.package if self.view else view.package
         data = view.header(None if self.view and self.view.patched else loaded.path) + view.snapshot()
         if self.view:
+            Session._close_intelligence(self)
             self.view.leave()
         self.stay()
         self.view, self.created = view, None
@@ -1101,6 +1154,58 @@ class Session:
         self.view = candidate
         return struct.pack('<I', 1) + response
 
+    def _close_intelligence(self):
+        trial = getattr(self, 'trial', None)
+        if trial is not None:
+            trial[1].cancel()
+        executor = getattr(self, 'trial_executor', None)
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
+        self.trial = None
+        self.trial_executor = None
+        if getattr(self, 'intelligence', None) is not None:
+            self.intelligence.close()
+            self.intelligence = None
+
+    def _intelligence(self, action, scene):
+        import intelligence_studio
+        import intelligence_trial
+
+        if not scene.is_relative_to(Path(project.ROOT).resolve()):
+            raise Invalid('inteligencia', 'scene', 'cena fora do projeto', 'Abra uma cena do projeto',
+                          code='invalid_intelligence_request')
+        if getattr(self, 'intelligence', None) is not None and self.intelligence.scene != scene:
+            Session._close_intelligence(self)
+        if getattr(self, 'intelligence', None) is None:
+            self.intelligence = intelligence_studio.Studio(author=self.author, scene=scene)
+        op = action.get('op') if isinstance(action, dict) else None
+        if op == 'poll' and action.get('task') == 'trial' and set(action) == {'op', 'task'}:
+            trial = getattr(self, 'trial', None)
+            if trial is None:
+                raise Invalid('inteligencia', 'trial', 'ensaio ausente', 'Inicie um ensaio',
+                              code='invalid_intelligence_request')
+            future, _, trial_op = trial
+            if not future.done():
+                return {'ok': True, 'trial': {'state': 'running', 'op': trial_op}}
+            self.trial = None
+            try:
+                report = future.result()['report']
+            except Invalid as error:
+                return {'ok': True, 'trial': {'state': 'failed', 'op': trial_op,
+                                              'code': error.detail['code']}}
+            return {'ok': True, 'trial': {'state': 'completed', 'op': trial_op, 'report': report}}
+        if op in ('simulate', 'explain', 'replay', 'bench'):
+            if getattr(self, 'trial', None) is not None:
+                raise Invalid('inteligencia', 'trial', 'ensaio pendente', 'Consulte o ensaio',
+                              code='invalid_intelligence_request')
+            if getattr(self, 'trial_executor', None) is None:
+                self.trial_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='ensaio')
+            control = intelligence_trial.TrialControl()
+            future = self.trial_executor.submit(self.intelligence.request, action, trial_control=control)
+            self.trial = (future, control, op)
+            return {'ok': True, 'trial': {'state': 'running', 'op': op}}
+        return self.intelligence.request(action)
+
     def request(self, command, active, rows):
         view = self.view
         if command == 'world-poll':
@@ -1128,6 +1233,13 @@ class Session:
         if command == 'animation':
             import animation_library
             return stage.block(animation_library.request(json.loads(rows.pop())))
+        if command == 'intelligence':
+            action = json.loads(rows.pop())
+            try:
+                scene = Path(view.document.path if view is not None else (project.world_path() or project.PLAN)).resolve()
+                return stage.block(Session._intelligence(self, action, scene))
+            except Invalid as error:
+                return stage.block(dict(ok=False, code=error.detail['code']))
         if command == 'shaders':
             compile_shaders()
             return b''
@@ -1279,21 +1391,16 @@ class Waiting:
 
 
 def ready_packages(waiting):
-    """Prepara o que a janela precisa antes de fixar a geração da sessão.
-
-    Devolve se a cena do mundo, que pediria o mapa inteiro, fica para depois de a janela abrir."""
-    needed = pack.stale()
-    progressive = pack.lacks_base(needed)
-    if any(not (progressive and name == 'casa') for name in needed):
+    """Só libere a edição com a publicação integral, inclusive na primeira abertura."""
+    if pack.stale():
         # Em outro processo: a janela pode desistir no meio.
-        outcome = projects.prepare_project(waiting.folder, waiting.name, waiting.channel, scene=not progressive)
+        outcome = projects.prepare_project(waiting.folder, waiting.name, waiting.channel)
         if outcome in ('cancelado', 'fechado'):
             raise Stopped(outcome == 'cancelado')
         if error := outcome.get('erro'):
             raise guide.Refused(error['causa'], error['correcao'])
-    else:
-        pack.build(editor=True, quiet=True, scene=not progressive)
-    return progressive
+        return True
+    return False
 
 
 def ready_scene(session, place, waiting):
@@ -1312,8 +1419,7 @@ def attend(channel, place, new_path, mark):
         waiting.show('Verificando pacotes')
         with ExitStack() as stack:
             try:
-                progressive = ready_packages(waiting)
-                mark('pacotes prontos')
+                rebuilt = ready_packages(waiting)
                 projects.mark_opened(project.ROOT)
                 if new_path:
                     district.start(new_path)
@@ -1321,9 +1427,10 @@ def attend(channel, place, new_path, mark):
                 dev_dir = project.BUILD / 'dev'
                 dev_dir.mkdir(parents=True, exist_ok=True)
                 directory = stack.enter_context(TemporaryDirectory(dir=dev_dir, prefix='planta-'))
-                session = stack.enter_context(Session(Path(directory), progressive=progressive))
-                if pack.cast_pending():
-                    session.cast._trigger_rebuild()
+                session = stack.enter_context(Session(Path(directory)))
+                if not rebuilt:
+                    pack.refresh_campaign(session.desk.world_document() if project.world_path() else None)
+                mark('pacotes prontos')
                 opening = ready_scene(session, place, waiting)
                 mark('cena pronta')
             except FAILURES as error:
@@ -1337,6 +1444,7 @@ def attend(channel, place, new_path, mark):
 
 def open_editor(place, validation, *, new_path=None):
     """Abre a janela na hora e prepara o projeto com ela à vista; devolve o código de saída."""
+    import climate_assets
     import native_module
     started = time.monotonic()
 
@@ -1346,7 +1454,7 @@ def open_editor(place, validation, *, new_path=None):
     command = [BUILD / ENGINE_EXE, *native_module.arguments(), '--packages', str(project.BUILD)]
     if validation:
         command.append('--validation')
-    channel, window = ipc.launch_channel(command, '--editor-fd')
+    channel, window = ipc.launch_channel(command, '--editor-fd', env=climate_assets.runtime_env())
     mark('janela lançada')
     reopen = failed = False
     try:

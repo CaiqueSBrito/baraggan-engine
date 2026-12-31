@@ -1,10 +1,10 @@
 {
   "formato": 1,
   "id": "criatura-que-ataca",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Criatura que ataca",
   "grupo": "Criaturas",
-  "descricao": "Avisa o jogador quando uma criatura o ataca ou perde uma parte. Pode tocar um som quando ela percebe o jogador. O bote que pega a parede ou o piso golpeia a casa com a força da ficha. O ferimento fica com os prontos Ferimento de pessoa e Saúde do jogador.",
+  "descricao": "Avisa o jogador quando uma criatura o ataca ou perde uma parte. Pode tocar um som quando ela reconhece o jogador pela visão. O bote que pega a parede ou o piso golpeia a casa com a força da ficha. O ferimento fica com os prontos Ferimento de pessoa e Saúde do jogador.",
   "dono": "regra",
   "refs": {},
   "dados": {},
@@ -26,7 +26,7 @@
     },
     "som_percebeu": {
       "titulo": "Som ao perceber",
-      "descricao": "Som que a criatura faz ao perceber o jogador. Vazio não toca nada."
+      "descricao": "Som que a criatura faz quando reconhece o jogador pela visão. Vazio não toca nada."
     },
     "raio_golpe": {
       "titulo": "Raio do golpe",
@@ -54,7 +54,6 @@
       {"id": "txt_parte", "type": "valor.texto", "values": {}, "x": 852, "y": 480},
       {"id": "avisar_parte", "type": "tela.avisar", "values": {}, "x": 1132, "y": 410},
       {"id": "ev_percebeu", "type": "criatura.percebeu", "values": {}, "x": 12, "y": 660},
-      {"id": "e_jogador", "type": "alvo.igual", "values": {}, "x": 12, "y": 1024},
       {"id": "cond_som", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 660},
       {"id": "ler_som_percebeu", "type": "variavel.ler", "values": {}, "variavel": "som_percebeu", "x": 292, "y": 904},
       {"id": "tocar", "type": "som.tocar", "values": {}, "x": 572, "y": 660},
@@ -82,9 +81,7 @@
       ["txt_parte.texto", "avisar_parte.texto"],
       ["ler_tempo.valor", "avisar_parte.segundos"],
       ["ev_percebeu.saida", "cond_som.entrada"],
-      ["ev_percebeu.alvo", "e_jogador.a"],
-      ["jogador.jogador", "e_jogador.b"],
-      ["e_jogador.resultado", "cond_som.teste"],
+      ["ev_percebeu.viu_jogador", "cond_som.teste"],
       ["cond_som.verdadeiro", "tocar.entrada"],
       ["ler_som_percebeu.valor", "tocar.som"],
       ["ev_percebeu.criatura", "tocar.em"],

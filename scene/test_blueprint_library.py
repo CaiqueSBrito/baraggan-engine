@@ -3,8 +3,10 @@ import contextlib
 import copy
 import io
 import json
+import os
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from collections import Counter
@@ -178,6 +180,8 @@ class LibraryCopyTest(unittest.TestCase):
     def _insert_by_window(self, plan, owner, values=None):
         doc = editing.Document(plan, False)
         d = copy.deepcopy(studio_module.contents(doc.data))
+        # View.edit remove os padrões dos jogadores ao receber o rascunho da janela.
+        studio_module.trim_players(d)
         token = studio_module.revision(doc)
         studio_module.arrange(doc, d, authoring._house_of(doc, owner),
                        dict(op='blueprint', owner=owner, library='quadro-de-luz', refs={}, values=values or {}))
@@ -254,6 +258,170 @@ class LibraryCopyTest(unittest.TestCase):
         doc = editing.Document(plan, False)
         with self.assertRaisesRegex(ValueError, 'já tem todos'):
             studio_module.arrange(doc, copy.deepcopy(studio_module.contents(doc.data)), house, dict(op='blueprint_set', library=name))
+
+    def test_bar_blueprint_lifecycle(self):
+        root = Path(__file__).resolve().parents[2]
+        fixture = root / 'engine' / 'templates' / 'exemplo' / 'cenas'
+        scenes = self.root / 'cenas'
+        scenes.mkdir()
+        plan = scenes / 'plan.json'
+        shutil.copyfile(fixture / plan.name, plan)
+        for entry in json.loads(plan.read_text(encoding='utf-8'))['studio']['imports'].values():
+            target = scenes / entry['file']
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(fixture / entry['file'], target)
+        project_root = self.root
+        (project_root / 'projeto.json').write_text(
+            json.dumps({'formato': 1, 'nome': 'Prova blueprint', 'planta': plan.name}), encoding='utf-8')
+        owner = self._owner(plan)
+        _, entities, _ = studio_module.load(plan)
+        house = owner.partition('/')[0]
+        npc = next(key for key, value in sorted(entities.items())
+                   if key.startswith(house + '/') and value.get('kind') == 'npc')
+        refs = {'pessoa': npc, 'lugar_manha': owner, 'lugar_tarde': owner, 'lugar_noite': owner}
+        private = project_root / 'private'
+        private.mkdir()
+        env = os.environ.copy()
+        env.update(UMBRA_PROJECT=str(private / 'inexistente'), HOME=str(private),
+                   XDG_CACHE_HOME=str(private / 'cache'), XDG_CONFIG_HOME=str(private / 'config'),
+                   XDG_DATA_HOME=str(private / 'data'), TMPDIR=str(private))
+        count = 0
+
+        def run(args, *, text=None, legacy=False, code=0):
+            nonlocal count
+            if legacy:
+                command = ['./engine/run', '--project', str(project_root), 'blueprint']
+            elif count % 2:
+                command = ['./engine/run', '--project', str(project_root), 'bar', 'blueprint']
+            else:
+                command = ['./bar', 'blueprint']
+                args = [*args, '--project', str(project_root)]
+            count += 1
+            result = subprocess.run([*command, *args], cwd=root, env=env, input=text,
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, code, (command, args, result.stdout, result.stderr))
+            return result
+
+        def bar(args, *, text=None):
+            result = run([*args, '--json'], text=text)
+            self.assertEqual(result.stderr, '')
+            body = json.loads(result.stdout)
+            self.assertIs(body['ok'], True)
+            return result.stdout, body
+
+        def snapshot():
+            paths = [plan, plan.parent / '.vigilia-history' / plan.name]
+            return {str(path): path.read_bytes() if path.exists() else None for path in paths}
+
+        _, catalog = bar(['catalog'])
+        self.assertIn('energia.mudar', catalog['data'])
+        _, listing = bar(['library', 'list'])
+        self.assertIn('quadro-de-luz', [item['id'] for item in listing['data']])
+        legacy_list = json.loads(run(['library', 'list', '--json'], legacy=True).stdout)
+        self.assertEqual(listing['data'], legacy_list)
+        _, definition = bar(['library', 'show', 'quadro-de-luz'])
+        self.assertEqual(definition['id'], 'quadro-de-luz')
+        _, query = bar(['query'])
+        self.assertIn('graphs', query)
+        self.assertIn('bindings', query)
+        _, valid = bar(['validate'])
+        self.assertTrue(valid['valid'])
+
+        before = snapshot()
+        proposal_text, proposal = bar(['preview', '--library', 'quadro-de-luz', '--to', owner,
+                                       '--set', 'tempo_aviso=6', '--set', 'aviso_ligou=Nova luz'])
+        self.assertEqual(snapshot(), before)
+        binding = proposal['data']['bindings'][owner]
+        graph = binding['graph']
+        self.assertEqual(binding['values']['tempo_aviso'], 6)
+        self.assertEqual(binding['values']['aviso_ligou'], 'Nova luz')
+        bar(['apply', '--proposal', '-'], text=proposal_text)
+        _, after_query = bar(['query', '--id', graph])
+        self.assertEqual(after_query['bindings'][owner], binding)
+        _, original = bar(['library', 'diff', graph])
+        self.assertEqual(original['situacao'], 'original')
+
+        edited = copy.deepcopy(after_query['graphs'][graph])
+        edited['variables']['aviso_ligou']['valor'] = 'Outro aviso.'
+        graph_file = private / 'grafo.json'
+        graph_file.write_text(json.dumps(edited, ensure_ascii=False), encoding='utf-8')
+        changed_text, changed = bar(['preview', '--id', graph, '--graph', str(graph_file)])
+        self.assertEqual(changed['data']['graphs'][graph], edited)
+        bar(['apply', '--proposal', '-'], text=changed_text)
+        _, modified = bar(['library', 'diff', graph])
+        self.assertEqual(modified['situacao'], 'modificado')
+
+        before_refusal = snapshot()
+        refusal = run(['apply', '--proposal', '-', '--json'], text=proposal_text, code=1)
+        error = json.loads(refusal.stdout)
+        self.assertFalse(error['ok'])
+        self.assertEqual(error['detail']['code'], 'stale_revision')
+        self.assertEqual(refusal.stderr, '')
+        self.assertEqual(snapshot(), before_refusal)
+
+        bar(['undo'])
+        _, undone = bar(['library', 'diff', graph])
+        self.assertEqual(undone['situacao'], 'original')
+        bar(['redo'])
+        _, redone = bar(['library', 'diff', graph])
+        self.assertEqual(redone['situacao'], 'modificado')
+
+        before_preview = snapshot()
+        compact = run(['query', '--id', graph, '--compact']).stdout
+        legacy_compact = run(['query', '--id', graph, '--compact'], legacy=True).stdout
+        self.assertEqual(compact, legacy_compact)
+        no_change = run(['preview', '--text', '-', '--json'], text=compact, code=1)
+        self.assertFalse(json.loads(no_change.stdout)['ok'])
+        self.assertIn('Nenhuma alteração de autoria', no_change.stdout)
+        self.assertEqual(no_change.stderr, '')
+        self.assertEqual(snapshot(), before_preview)
+
+        edited['variables']['aviso_ligou']['valor'] = 'Aviso pelo texto.'
+        _, roundtrip = bar(['preview', '--text', '-'],
+                           text=compact.replace('Outro aviso.', 'Aviso pelo texto.'))
+        self.assertEqual(roundtrip['data']['graphs'][graph], edited)
+        self.assertEqual(snapshot(), before_preview)
+
+        switch_text = '''blueprint 007(luz)
+  ao iniciar:
+    acender(luz)
+  ao acionar:
+    alternar(luz)
+'''
+        switch_proposal, switch_preview = bar(['preview', '--text', '-'], text=switch_text)
+        self.assertIn('007', switch_preview['data']['graphs'])
+        self.assertEqual(snapshot(), before_preview)
+        bar(['apply', '--proposal', '-'], text=switch_proposal)
+        _, switch_query = bar(['query', '--id', '007'])
+        switch_graph = switch_query['graphs']['007']
+        expected = copy.deepcopy(switch_graph)
+        for node in expected['nodes']:
+            if node['type'] == 'luz.acender':
+                node['type'] = 'luz.apagar'
+        self.assertNotEqual(expected, switch_graph)
+        before_preview = snapshot()
+        _, replaced = bar(['preview', '--id', '007', '--replace', 'luz.acender', 'luz.apagar'])
+        self.assertEqual(replaced['data']['graphs']['007'], expected)
+        _, unchanged = bar(['query', '--id', '007'])
+        self.assertEqual(unchanged['revision'], switch_query['revision'])
+        self.assertEqual(unchanged['graphs']['007'], switch_graph)
+        self.assertEqual(snapshot(), before_preview)
+
+        ref_args = [part for name, value in refs.items() for part in ('--ref', f'{name}={value}')]
+        _, routine = bar(['preview', '--library', 'rotina-do-dia', '--to', npc, *ref_args])
+        self.assertEqual(routine['data']['bindings'][npc]['refs'], refs)
+        self.assertEqual(snapshot(), before_preview)
+
+        legacy_error = run(['library', 'show', 'inexistente', '--json'], legacy=True, code=1)
+        bar_error = run(['library', 'show', 'inexistente', '--json'], code=1)
+        self.assertEqual(legacy_error.stdout, '')
+        self.assertIn('error', json.loads(legacy_error.stderr))
+        self.assertEqual(bar_error.stderr, '')
+        self.assertFalse(json.loads(bar_error.stdout)['ok'])
+        self.assertEqual(snapshot(), before_preview)
+        print(f'blueprint={graph} diff={original["situacao"]}/{modified["situacao"]} '
+              f'ajustes={binding["values"]} refs={refs} recusa={error["detail"]["code"]} '
+              'replace=007:luz.acender->luz.apagar')
 
     def test_diff_original_e_modificado_depois_de_editar_variavel(self):
         plan = self._plan('diff')

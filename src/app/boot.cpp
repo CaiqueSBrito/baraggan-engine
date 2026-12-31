@@ -9,7 +9,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -34,7 +38,7 @@ struct Interface {
             io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
             io.FontDefault = ui::type.text = skin::load("IBMPlexSans-Regular.ttf",17);
             ui::type.bold = skin::load("IBMPlexSans-SemiBold.ttf",17);
-            brand = skin::brand(40,12.5f);
+            brand = skin::brand(48,12.5f);
             skin::apply(ImGui::GetStyle(),1);
             if (!ImGui_ImplSDL3_InitForVulkan(window)) throw std::runtime_error(SDL_GetError());
         } catch (...) {
@@ -52,6 +56,72 @@ private:
     static void close() {
         ui::type = {};
         ImGui::DestroyContext();
+    }
+};
+
+struct Eclipse {
+    Image image;
+    std::optional<Buffer> staging;
+    vk::UniqueSampler sampler;
+    VkDescriptorSet texture{};
+    vk::Extent2D size{};
+    bool uploaded = false;
+
+    explicit Eclipse(const GPU& gpu) {
+        const auto path = std::filesystem::path(SDL_GetBasePath()) / "../assets/Marca/eclipse.png";
+        using Surface = std::unique_ptr<SDL_Surface,decltype(&SDL_DestroySurface)>;
+        Surface surface(SDL_LoadPNG(path.string().c_str()),SDL_DestroySurface);
+        if (surface && surface->format != SDL_PIXELFORMAT_RGBA32)
+            surface.reset(SDL_ConvertSurface(surface.get(),SDL_PIXELFORMAT_RGBA32));
+        if (!surface) {
+            std::fprintf(stderr,"Não foi possível carregar o eclipse: %s\n",SDL_GetError());
+            return;
+        }
+        size = vk::Extent2D{uint32_t(surface->w),uint32_t(surface->h)};
+        image.create(gpu,size,Format::eR8G8B8A8Unorm,Usage::eSampled | Usage::eTransferDst);
+        const size_t row = size_t(size.width)*4;
+        staging.emplace(MemoryKind::Upload);
+        staging->create(gpu,row*size.height,vk::BufferUsageFlagBits::eTransferSrc,
+            VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+        for (uint32_t y = 0; y < size.height; ++y)
+            std::memcpy(static_cast<std::byte*>(staging->mapped)+row*y,
+                        static_cast<const std::byte*>(surface->pixels)+size_t(surface->pitch)*y,row);
+        vmaFlushAllocation(staging->allocator,staging->memory,0,VK_WHOLE_SIZE);
+        sampler = gpu.device->createSamplerUnique({.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
+            .addressModeU = vk::SamplerAddressMode::eClampToEdge, .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+            .addressModeW = vk::SamplerAddressMode::eClampToEdge});
+        texture = ImGui_ImplVulkan_AddTexture(*sampler,*image.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
+    ~Eclipse() {
+        if (texture) ImGui_ImplVulkan_RemoveTexture(texture);
+    }
+
+    void upload(vk::CommandBuffer cmd) {
+        if (!staging || uploaded) return;
+        transition(cmd,image.handle,whole,Layout::eUndefined,Layout::eTransferDstOptimal,
+                   Stage::eNone,{},Stage::eTransfer,Access::eTransferWrite);
+        const vk::BufferImageCopy region{.imageSubresource = {Aspect::eColor,0,0,1},
+                                         .imageExtent = {size.width,size.height,1}};
+        cmd.copyBufferToImage(staging->handle,image.handle,Layout::eTransferDstOptimal,region);
+        transition(cmd,image.handle,whole,Layout::eTransferDstOptimal,Layout::eShaderReadOnlyOptimal,
+                   Stage::eTransfer,Access::eTransferWrite,Stage::eFragmentShader,Access::eShaderSampledRead);
+        uploaded = true;
+    }
+
+    void draw(ImVec2 origin, ImVec2 available) const {
+        if (!texture) return;
+        const float aspect = float(size.width)/float(size.height);
+        const float width = std::min(available.x*.65f,available.y*aspect), height = width/aspect;
+        const ImVec2 low{origin.x+available.x-width,origin.y+(available.y-height)*.5f};
+        const ImVec2 high{low.x+width,low.y+height};
+        auto& list = *ImGui::GetBackgroundDrawList();
+        list.AddImage((ImTextureID)texture,low,high);
+        const ImU32 opaque = ImGui::GetColorU32(night);
+        const ImU32 clear = ImGui::GetColorU32(ImVec4{night.x,night.y,night.z,0});
+        list.AddRectFilledMultiColor(low,{low.x+width*.46f,high.y},opaque,clear,clear,opaque);
+        list.AddRectFilledMultiColor(low,{high.x,low.y+height*.04f},opaque,opaque,clear,clear);
+        list.AddRectFilledMultiColor({low.x,high.y-height*.04f},high,clear,clear,opaque,opaque);
     }
 };
 
@@ -77,7 +147,7 @@ public:
         init.QueueFamily = gpu.family;
         init.Queue = gpu.queue;
         init.MinImageCount = init.ImageCount = 2; // Um quadro em voo por vez, seja qual for a swapchain.
-        init.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_IMAGE_SAMPLER_POOL_SIZE;
+        init.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_IMAGE_SAMPLER_POOL_SIZE + 1;
         init.UseDynamicRendering = true;
         init.PipelineRenderingCreateInfo = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
                                             .colorAttachmentCount = 1, .pColorAttachmentFormats = &color};
@@ -87,6 +157,7 @@ public:
     Screen(const Screen&) = delete;
     ~Screen() {
         vkDeviceWaitIdle(*gpu.device);
+        eclipse.reset();
         ImGui_ImplVulkan_Shutdown();
         gpu.device->freeCommandBuffers(*gpu.pool,cmd);
     }
@@ -107,9 +178,13 @@ public:
 
         const VkFence fence = *submitted;
         check(vkWaitForFences(*gpu.device,1,&fence,VK_TRUE,UINT64_MAX));
+        if (!eclipse) eclipse.emplace(gpu);
+        else if (eclipse->uploaded && eclipse->staging) eclipse->staging.reset();
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
+        const auto& viewport = *ImGui::GetMainViewport();
+        eclipse->draw(viewport.Pos,viewport.Size);
         draw();
         ImGui::Render();
 
@@ -178,6 +253,7 @@ private:
         constexpr auto output = Stage::eColorAttachmentOutput;
         constexpr auto write = Access::eColorAttachmentWrite;
         cmd.begin(vk::CommandBufferBeginInfo{.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+        eclipse->upload(cmd);
         transition(cmd,image,whole,Layout::eUndefined,Layout::eColorAttachmentOptimal,output,{},output,write);
         const vk::RenderingAttachmentInfo color{.imageView = view, .imageLayout = Layout::eColorAttachmentOptimal,
             .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eStore,
@@ -193,6 +269,7 @@ private:
     SDL_Window* window;
     GPU& gpu;
     Interface context;
+    std::optional<Eclipse> eclipse;
     vk::SurfaceFormatKHR format;
     vk::Extent2D extent{}, asked{}; // Da swapchain e da janela que a pediu.
     vk::UniqueSwapchainKHR chain;
@@ -263,22 +340,24 @@ struct Progress {
     }
 
     void draw(const skin::Brand& brand) {
-        const ImVec2 size = ImGui::GetIO().DisplaySize;
-        const float side = std::max(24.f,size.x*.08f), width = std::min(560.f,size.x-2*side);
-        ImGui::SetNextWindowPos({0,0});
-        ImGui::SetNextWindowSize(size);
-        ImGui::PushStyleColor(ImGuiCol_WindowBg,night);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(side,24));
+        const auto& viewport = *ImGui::GetMainViewport();
+        const ImVec2 size = viewport.Size;
+        const float side = std::round(size.x*.08f), width = std::min(560.f,size.x*.40f);
+        ui::signature(*ImGui::GetBackgroundDrawList(),
+                      {viewport.Pos.x+side,viewport.Pos.y+std::round(size.y*.43f)},brand);
         // A falha é outra janela para o teclado já começar em "Tentar novamente".
         const bool failed = phase == Phase::Failed;
-        ImGui::Begin(failed ? "##falha" : "##espera",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                                                ImGuiWindowFlags_NoSavedSettings);
+        const float top = std::round(size.y*(failed ? .60f : .73f));
+        ImGui::SetNextWindowPos({viewport.Pos.x+side,viewport.Pos.y+top});
+        ImGui::SetNextWindowSize({width,std::max(0.f,size.y-16-top)});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(0,0));
+        ImGui::Begin(failed ? "##falha" : "##espera",nullptr,ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                              ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                              ImGuiWindowFlags_NoBackground);
         ImGui::PopStyleVar();
-        ImGui::PopStyleColor();
-        ui::signature(*ImGui::GetWindowDrawList(),{side,std::round(size.y*.24f)},brand);
-        ImGui::SetCursorPosY(std::round(size.y*.24f)+130);
-        ImGui::PushTextWrapPos(side+width);
-        failed ? drawFailure() : drawWait(width);
+        const float available = ImGui::GetContentRegionAvail().x;
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+available);
+        failed ? drawFailure() : drawWait(available);
         ImGui::PopTextWrapPos();
         ImGui::End();
     }
@@ -312,10 +391,18 @@ private:
         std::string detail = cancelling ? "Voltando aos projetos" : loading ? "Carregando a cena 3D" : stage;
         const bool known = !loading && !cancelling && share >= 0;
         shown = skin::smoothProgress(shown,std::max(share,0.f),ImGui::GetIO().DeltaTime);
-        if (known) detail += "  "+std::to_string(int(std::round(shown*100)))+" %";
+        if (known) {
+            const std::string percent = std::to_string(int(std::round(shown*100)))+" %";
+            const float percentWidth = ImGui::CalcTextSize(percent.c_str()).x;
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            ImGui::GetWindowDrawList()->AddText({at.x+width-percentWidth,at.y},ImGui::GetColorU32(skin::accent),
+                                                percent.c_str());
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+std::max(1.f,width-percentWidth-8));
+        }
         ImGui::PushStyleColor(ImGuiCol_Text,skin::soft);
         ImGui::TextUnformatted(detail.empty() ? " " : detail.c_str()); // Sem etapa, a barra não muda de lugar.
         ImGui::PopStyleColor();
+        if (known) ImGui::PopTextWrapPos();
         ImGui::Dummy({0,4});
 
         const ImVec2 at = ImGui::GetCursorScreenPos();

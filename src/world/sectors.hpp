@@ -1,9 +1,11 @@
 #pragma once
 
 #include "../render/gpu.hpp"
+#include "../render/simplify.hpp"
 #include "height_grid.hpp"
 #include "visibility.hpp"
 #include "../../scene/vertex.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bitset>
@@ -26,6 +28,7 @@ struct ExteriorRange {
     bool operator==(const ExteriorRange&) const = default;
 };
 
+inline constexpr uint32_t groundDomain = 1; // Relevo; scene/sectors.py: TERRAIN.
 inline constexpr uint32_t houseDomain = 3; // Casa do bairro em família própria; scene/sectors.py: HOUSE.
 // Byte de movimento do vértice: folhas e móveis de 1 a windSlot-1; o próprio windSlot é tecido ao vento.
 inline constexpr uint32_t windSlot = 123;
@@ -46,13 +49,20 @@ struct SectorLot {
 
 // O chamador já prendeu o pipeline comum. Sem variante, a sonda, o vidro e o diagnóstico seguem como entraram.
 struct SectorPass {
-    vk::Pipeline regular{}, solid{};
-    bool usingSolid = false;
+    // Transition: bloco em troca, recortado pela opacidade. Cutout: folha ou vidro. Plain: parado e sem solo pintado.
+    // Dwelling: idem, de uma casa.
+    enum Lot : uint32_t { Transition, Solid, Moving, Cutout, Plain, Dwelling };
+    vk::Pipeline regular{}, solid{}, moving{}, cutout{}, plain{}, dwelling{}; // Os dois últimos, nulos, valem `solid`.
+    vk::Pipeline bound = regular;
 
-    void select(vk::CommandBuffer cmd, bool next) {
-        if (!solid || next == usingSolid) return;
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, next ? solid : regular);
-        usingSolid = next;
+    void select(vk::CommandBuffer cmd, Lot lot) {
+        if (!solid) return;
+        vk::Pipeline next = lot == Moving ? moving : lot == Cutout ? cutout : lot == Transition ? regular :
+                            lot == Plain && plain ? plain : lot == Dwelling && dwelling ? dwelling : solid;
+        if (!next) next = regular;
+        if (next == bound) return;
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, next);
+        bound = next;
     }
 };
 
@@ -60,7 +70,7 @@ struct SectorPass {
 class Sectors {
 public:
     enum Kind : uint32_t { Base, Near, Far, VeryFar, Last, KindCount };
-    struct Seen { uint32_t chunk, batch, code; };
+    struct Seen { uint32_t chunk, batch, code; uint8_t level = 0; };
     struct Block { uint32_t chunk; uint64_t first; uint32_t vertices, indices; }; // `first`: primeiro vértice na reserva; os índices vêm depois dos vértices.
 
     ~Sectors();
@@ -83,9 +93,13 @@ public:
     std::vector<int32_t> sculpt(const HeightGrid& grid, const HeightRect& rect, std::span<const float> before);
     std::vector<int32_t> revertSculpt();
     bool active() const { return !chunks.empty(); }
+    std::array<int,KindCount> residency(SectorKey key) const;
+    static int benchmark(const char* input);
     const ExteriorRange& range() const { return reach; }
     float farther = 0;               // Metros somados ao alcance nesta vista; ver View::farther.
     float view() const { return reach.view+farther; }
+    // O relevo segue além das construções: sem ele, o morro acabaria cortado contra o céu.
+    float ground() const { return std::max(view(),groundReach); }
     // Muda alcance e reserva; a GPU deve estar ociosa quando `resized` disser que a reserva muda.
     bool resized(const ExteriorRange& next) const { return next.budget != reach.budget || !buffer; }
     void limit(const GPU& gpu, const ExteriorRange& next);
@@ -100,7 +114,8 @@ public:
     // Lotes dentro da visão; as maiores paredes entram em `camera` para ocultar o resto.
     // `ground`: altura do terreno sob a vista; FLT_MAX quando desconhecida.
     void gather(const Frustum& frustum, Visibility& camera, float ground);
-    void cull(Visibility& camera);
+    // `deviation`: metros por metro de distância que um lote simplificado pode se afastar do inteiro.
+    void cull(Visibility& camera, float deviation);
     void bind(vk::CommandBuffer cmd) const;
     // `depth`: só o que não está em transição. `glass`: lotes transparentes do exterior.
     void draw(vk::CommandBuffer cmd, bool depth, bool glass = false, const Frustum* closed = nullptr,
@@ -111,21 +126,21 @@ public:
     void drawPanes(vk::CommandBuffer cmd) const;
     // Folhas e móveis à vista, no pipeline de vetores de movimento já preso.
     void drawMoving(vk::CommandBuffer cmd) const;
-    // Caixas do tecido residente a menos de `within` de `eye`: a sombra dele muda a cada quadro.
-    template<class F> void eachWind(glm::vec3 eye, float within, F&& f) const {
+    // Caixas do tecido residente: a sombra dele muda a cada quadro.
+    template<class F> void eachWind(F&& f) const {
         for (uint32_t i = 0; i < chunks.size(); ++i) {
             const auto& s = states[i];
             if (!s.wind || s.place != Place::Resident) continue;
-            for (uint32_t b = s.batch; b < s.batch+s.count; ++b) {
-                const Bounds box = place(b);
-                if (batches[b].motion == windSlot && !batches[b].removed() && box.distance(eye) < within) f(box);
-            }
+            for (uint32_t b = s.batch; b < s.batch+s.count; ++b)
+                if (batches[b].motion == windSlot && !batches[b].removed()) f(place(b));
         }
     }
     // Blocos para sombras e sonda. `simple` troca o detalhe pela versão de longe; `walls`, só o que oculta.
-    // Diz se desenhou tecido ao vento.
+    // `slender`: menor meia medida desenhada por metro de distância a `from`. `deviation`: metros que um lote pode se
+    // afastar do inteiro, por metro de distância quando há `from`. Diz se desenhou tecido ao vento.
     bool cast(vk::CommandBuffer cmd, const Frustum& frustum, bool simple, float smallest = 0,
-              const Visibility* from = nullptr, bool walls = false, SectorPass pass = {}) const;
+              const Visibility* from = nullptr, bool walls = false, SectorPass pass = {},
+              Layer layer = Layer::All, float slender = 0, float deviation = 0) const;
     // Limpa `out` e o preenche com os blocos residentes cuja caixa fica a menos de `within` de `eye`, na regra de `cast` sem `simple`, trocando o nível por `simplified`.
     void near(glm::vec3 eye, float within, std::vector<Block>& out) const;
 
@@ -143,15 +158,16 @@ public:
         return out;
     }
     uint64_t used() const { return occupied*unit; }
-    uint64_t reserved() const { return capacity*unit; }
+    uint64_t reserved() const { return capacity*unit + (slimmer ? slimLimit : 0); }
     uint32_t uploads = 0, evictions = 0, missing = 0; // `missing`: pedidos ainda fora da memória.
 
 private:
     static constexpr uint64_t unit = sizeof(Vertex); // Os índices seguem os vértices, em múltiplos de 4 bytes.
-    static constexpr size_t pieceBytes = 2 << 20;
+    static constexpr size_t pieceBytes = (2 << 20)/unit*unit; // Sem partir um vértice; ver classify.
     static constexpr uint64_t settleBytes = 32 << 20; // Transferência do salto; acima disso, vai em partes.
     static constexpr uint32_t framesInFlight = 2;
     static constexpr float houseEssential = 32; // Casa mais longe que isto espera a reserva ter lugar.
+    static constexpr float groundReach = 1000; // Até o plano distante da câmera; ver cameraFar.
     struct Chunk { // Como no arquivo.
         glm::vec3 center, half;
         float near, far;
@@ -168,8 +184,19 @@ private:
         int desired = -1, from = -1, to = -1;
         float progress = 0.f;
         bool house = false; // Longe da vista, pode ficar de fora quando a reserva não basta.
+        bool ground = false; // Relevo: vai até `ground()`; além de `view()`, também pode ficar de fora.
     };
     enum class Place : uint8_t { Absent, Loading, Resident };
+    // Índices dos lotes simplificados de um bloco, sobre os mesmos vértices. A faixa é devolvida ao sair.
+    struct Slim {
+        VmaVirtualBlock pool;
+        VmaVirtualAllocation memory{};
+        uint32_t base{};                // Primeiro índice em `slimmer`.
+        std::vector<MeshLevels> lots;   // `first` a partir de Chunk::indices está em `slimmer`.
+        explicit Slim(VmaVirtualBlock pool) : pool(pool) {}
+        Slim(const Slim&) = delete;
+        ~Slim() { if (memory) vmaVirtualFree(pool,memory); }
+    };
     struct State {
         VmaVirtualAllocation memory{};
         uint64_t base{};            // Em unidades de `unit`.
@@ -186,10 +213,16 @@ private:
         bool beyondRetention = false;
         std::shared_ptr<const std::byte[]> source{}; // Bytes de um bloco trocado; nulo lê do arquivo.
         bool moving = false, wind = false; // Algum lote tem folha ou móvel; algum é tecido.
-        bool solid = false; // Bloco imóvel, sem recorte nem vidro. Só vale quando residente.
+        // Materiais do bloco com recorte ou vidro, e se algum vértice foge à regra dos lotes; ver `lot`. Só valem
+        // quando residente.
+        std::bitset<256> cutouts{};
+        bool irregular = false;
+        bool soil = false;                 // Algum vértice de solo pintado.
         bool concealed = false;            // `source` é uma cópia sem os lotes escondidos; abaixo, o de antes.
         std::shared_ptr<const std::byte[]> whole{};
         uint64_t wholeOffset{};
+        std::shared_ptr<const Slim> slim{}; // Nulo: só a malha inteira.
+        uint32_t ticket{};                 // Pedido de simplificação; zero ainda não pediu.
     };
     struct Original {
         uint32_t index, ridgeCount;
@@ -238,6 +271,7 @@ private:
     void rank(glm::vec3 eye, float scale, const Frustum* lens = nullptr, glm::vec3 ahead = {});
     void request(uint32_t serial);
     void classify(uint32_t chunk, const void* data, uint64_t offset, uint64_t bytes);
+    SectorPass::Lot lot(uint32_t chunk, uint32_t batch) const; // Fora de transição.
     void receive(vk::CommandBuffer cmd, uint32_t serial, bool all);
     void fade(float dt, bool cut);
     bool allocate(uint32_t chunk);
@@ -247,7 +281,10 @@ private:
     bool resident(int chunk) const { return chunk >= 0 && states[chunk].place == Place::Resident; }
     int coverage(const Family& family, bool coarse) const;
     bool simplified(uint32_t chunk) const; // Vale a versão de longe, por falta ou distância do detalhe.
-    void emit(vk::CommandBuffer cmd, uint32_t chunk, uint32_t first, uint32_t last, uint32_t instance) const;
+    // Lotes vizinhos no mesmo nível. `slim`: qual buffer de índices está preso; começa falso depois de `bind`.
+    void emit(vk::CommandBuffer cmd, uint32_t chunk, uint32_t first, uint32_t last, uint32_t instance, uint8_t level, bool& slim) const;
+    void slenderize(vk::CommandBuffer cmd, uint32_t serial); // Recolhe uma simplificação pronta e pede a próxima.
+    void openSlimmer(const GPU& gpu);
 
     std::ifstream direct, background; // Abertos juntos: o pacote pode ser trocado por rename.
     ExteriorRange reach;
@@ -268,5 +305,26 @@ private:
     uint32_t trimCursor{};
     std::counting_semaphore<3> wake{0};
     std::jthread reader;
+    // Uma casa inteira tem mais triângulos que a tela tem pixels. Cada bloco residente ganha versões simplificadas dos
+    // lotes, calculadas uma a uma fora do quadro; até lá, vale a malha inteira.
+    static constexpr uint64_t slimLimit = 48 << 20; // Bytes de índices; sem lugar, o bloco fica como está.
+    struct {
+        enum : int { Idle, Working, Done, Closing };
+        std::atomic<int> phase{Idle};
+        uint32_t ticket{};
+        Chunk chunk{};
+        std::shared_ptr<const std::byte[]> memory{}; // Origem na memória; nulo lê do arquivo.
+        std::vector<MeshSource> lots;
+        SimplerMeshes result;
+    } slimming;
+    const GPU* device{};
+    uint32_t tickets{};
+    std::vector<uint8_t> levels;     // Nível atual de cada lote na vista principal.
+    std::unique_ptr<Buffer> slimmer;
+    VmaVirtualBlock slimBlock{};
+    struct Sent { Buffer staging{MemoryKind::Upload}; uint32_t serial{}; };
+    std::unique_ptr<Sent> sent;      // A GPU pode ainda ler.
+    std::ifstream third;             // Aberto com os outros dois; é do simplificador.
+    std::jthread simplifier;
 };
 }

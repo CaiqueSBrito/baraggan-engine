@@ -1,4 +1,5 @@
 #include "gamepad.hpp"
+#include "../app/settings.hpp"
 #include "../animation/movement.hpp"
 
 #include <SDL3/SDL.h>
@@ -56,11 +57,15 @@ PadButton mapped(Uint8 button) {
 }
 
 // A zona morta é radial: tirar a folga por eixo prenderia as diagonais.
-glm::vec2 stick(SDL_Gamepad* pad, SDL_GamepadAxis x, float curve) {
-    const glm::vec2 v{SDL_GetGamepadAxis(pad,x)/32767.f,SDL_GetGamepadAxis(pad,SDL_GamepadAxis(x+1))/32767.f};
+glm::vec2 stick(SDL_Gamepad* pad, SDL_GamepadAxis x, SDL_GamepadAxis y, float curve) {
+    const glm::vec2 v{SDL_GetGamepadAxis(pad,x)/32767.f,SDL_GetGamepadAxis(pad,y)/32767.f};
     const float tilt = glm::length(v);
     if (tilt <= slack) return {};
     return v/tilt*std::pow(std::min(1.f,(tilt-slack)/(rim-slack)),curve);
+}
+
+glm::vec2 stick(SDL_Gamepad* pad, SDL_GamepadAxis x, float curve) {
+    return stick(pad,x,SDL_GamepadAxis(x+1),curve);
 }
 
 // Textos ----------------------------------------------------------------------------------------------------------
@@ -574,7 +579,7 @@ bool Gamepad::poll(SDL_Event& event, const PadScene& scene) {
     return true;
 }
 
-glm::vec2 Gamepad::turn(float dt, float zoom) {
+glm::vec2 Gamepad::turn(float dt, float zoom, bool swapVehicleHorizontal) {
     if (!pad_) return {};
     const auto right = stick(pad_,SDL_GAMEPAD_AXIS_RIGHTX,lookCurve);
     const auto left = stick(pad_,SDL_GAMEPAD_AXIS_LEFTX,cursorCurve);
@@ -612,14 +617,29 @@ glm::vec2 Gamepad::turn(float dt, float zoom) {
         }
         return {};
     }
-    const glm::vec2 delta = right*lookRate*config_.sensitivity*(dt*(scene_.aiming ? steady : 1.f)/std::max(zoom,1.f));
+    const auto look = swapVehicleHorizontal ? stick(pad_,SDL_GAMEPAD_AXIS_LEFTX,SDL_GAMEPAD_AXIS_RIGHTY,lookCurve) : right;
+    const glm::vec2 delta = look*lookRate*config_.sensitivity*(dt*(scene_.aiming ? steady : 1.f)/std::max(zoom,1.f));
     return config_.invertY ? glm::vec2(delta.x,-delta.y) : delta;
 }
 
-glm::vec2 Gamepad::triggers() const {
-    if (!pad_ || scene_.idle || scene_.panel) return {};
+Gamepad::VehicleAnalog Gamepad::vehicle(const VehicleAxes& axes) const {
+    if (!pad_ || scene_.idle || scene_.panel || scene_.viewfinder || wheel_) return {};
+    const auto x = axes.steer == VehicleSteer::Right ? SDL_GAMEPAD_AXIS_RIGHTX : SDL_GAMEPAD_AXIS_LEFTX;
+    const auto control = stick(pad_,x,SDL_GAMEPAD_AXIS_LEFTY,walkCurve);
+    const float up = std::max(0.f,-control.y), down = std::max(0.f,control.y);
     const auto pull = [&](SDL_GamepadAxis axis) { return std::clamp(SDL_GetGamepadAxis(pad_,axis)/32767.f,0.f,1.f); };
-    return {pull(SDL_GAMEPAD_AXIS_LEFT_TRIGGER),pull(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)};
+    const auto pedal = [&](VehiclePedal binding, bool brake) {
+        switch (binding) {
+        case VehiclePedal::LeftTrigger: return pull(SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+        case VehiclePedal::RightTrigger: return pull(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+        case VehiclePedal::StickUp: return up;
+        case VehiclePedal::StickDown: return down;
+        case VehiclePedal::Default:
+            return brake ? std::max(down,pull(SDL_GAMEPAD_AXIS_LEFT_TRIGGER)) : std::max(up,pull(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+        }
+        return 0.f;
+    };
+    return {axes.invertSteer ? -control.x : control.x,pedal(axes.throttle,false),pedal(axes.brake,true)};
 }
 
 void Gamepad::steer(Movement& movement) const {

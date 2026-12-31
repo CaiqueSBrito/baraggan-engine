@@ -79,11 +79,13 @@ Movement Pilot::play(Case& game, Exploration& player, const Room& room, View& vi
         // O tique seguinte ao O confere o registro; só então segue ao próximo vestígio.
         const auto& trace = traces[waypoint_];
         if (attempts_) {
-            require(game.tracesCollected() == waypoint_+1,"O não registrou o vestígio sob a mira");
+            require(game.collected(waypoint_),"O não registrou o vestígio sob a mira");
             std::printf("Vestígio %s: registrado.\n",trace.id.c_str());
             attempts_ = 0;
             route_.reset();
-            if (++waypoint_ == traces.size()) {
+            ++waypoint_;
+            while (waypoint_ < traces.size() && !game.traceAvailable(waypoint_)) ++waypoint_;
+            if (waypoint_ == traces.size()) {
                 require(game.finished() && game.outcome() == Case::Outcome::Success && !game.received(),
                         "o último vestígio não encerrou o contrato");
                 capture_ = "02-vestigios";
@@ -146,7 +148,7 @@ Movement Pilot::play(Case& game, Exploration& player, const Room& room, View& vi
     case 6:
         // O recibo é gravado no arquivo na hora: recarregar não pode devolver o direito de receber.
         require(game.loadRevision == revision_+1 && game.finished() && xz(player.feet()) == savedPosition_ &&
-                game.tracesCollected() == traces.size() && game.received() == game.agreedPayment,
+                game.tracesCollected() == game.traceTotal_ && game.received() == game.agreedPayment,
                 "F9 não restaurou os vestígios, o desfecho e o recibo");
         press(SDL_SCANCODE_N);
         probe_ = 7;
@@ -167,7 +169,7 @@ Movement Pilot::play(Case& game, Exploration& player, const Room& room, View& vi
         probe_ = 10;
         break;
     default:
-        std::printf("Ocorrência encerrada: %zu vestígios, recebido R$ %d.\n",traces.size(),game.received());
+        std::printf("Ocorrência encerrada: %zu vestígios, recebido %d.\n",traces.size(),game.received());
         done_ = true;
     }
     return move;

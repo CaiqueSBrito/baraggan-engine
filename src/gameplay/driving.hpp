@@ -22,6 +22,7 @@ struct Movement;
 struct Mover;
 struct Room;
 struct Stance;
+struct StreetVehicle;
 struct Systems;
 struct View;
 class Exploration;
@@ -39,9 +40,9 @@ struct DriveControls {
 class Driving final : public VehicleControl, public VehicleSave {
 public:
     // Ações de case_actions.hpp que o veículo atende.
-    static constexpr std::array<std::string_view, 11> actions{
+    static constexpr std::array<std::string_view, 12> actions{
         "cab", "ignition", "headlights", "camera-view", "wipers", "hazard", "radio", "recover",
-        "load-creature", "shift-down", "shift-up"};
+        "load-creature", "shift-down", "shift-up", "cabin-rest"};
     // As seguradas, que ao volante são só dele.
     static constexpr std::array<std::string_view, 6> held{
         "accelerate", "brake", "steer-left", "steer-right", "handbrake", "horn"};
@@ -54,8 +55,10 @@ public:
     const VehicleProfile& profile() const { return profile_; }
     VehicleSeat seat() const { return seat_; }
     bool riding() const override { return seat_ != VehicleSeat::None; }
+    bool transitioning() const { return passage_.has_value(); }
     bool engine() const override { return engine_; }
     bool handbrake() const { return handbrake_; }
+    bool resting() const { return resting_; }
     bool headlights() const { return headlights_; }
     bool wipers() const { return wipers_; }
     bool hazard() const { return hazard_; }
@@ -69,6 +72,8 @@ public:
     float steering() const { return steering_; } // -1..1.
     bool upright() const;
     glm::vec3 position() const override; // Origem do modelo, local.
+    glm::vec3 seatPosition() const override { return local(seat_ == VehicleSeat::Passenger ? profile_.passenger : profile_.seat); }
+    glm::vec3 cargoPosition() const { return local(profile_.cargo); }
     float yaw() const;          // Radianos de +X para +Z.
     const std::string& cargo() const { return cargo_; } // ID da criatura no compartimento; vazio: nada.
     const std::array<VehiclePhysics::Wheel,4>& wheels() const;
@@ -86,6 +91,7 @@ public:
     std::string ignition(bool on) override;
     std::string shift(int delta); // Só no câmbio manual.
     std::string recover();
+    bool transportSupported() const; // Usa apoio e colisão do estacionamento sem mover nem acordar o veículo.
     std::string park(glm::dvec3 global, float yaw); // Recusa sem mover quando não há chão, volume ou saída.
     std::string parkHome() { return park(glm::dvec3(profile_.origin),0); } // A vaga de origem do pacote.
     std::string loadCreature();                      // Carrega a criatura presa ou morta ao lado da caçamba, ou descarrega.
@@ -100,7 +106,7 @@ public:
     void setSway(float sway) { sway_ = sway; } // 1: a cabine segue o balanço inteiro; 0: olhos firmes.
     void honk(float seconds) { honk_ = seconds; }
 
-    void enter(bool passenger) { goal_.reset(); sit(passenger,true); } // Chegada já embarcada.
+    void enter(bool passenger) { goal_.reset(); sit(passenger); } // Chegada já embarcada.
     void migrateSeat() override;
     void advanceTailgate(float dt, bool open);
     void swingDoor(bool passenger) { doorClock_[passenger] = 0; }
@@ -109,7 +115,8 @@ public:
     std::optional<std::string> press(std::string_view action);
 
     // Um passo do quadro. `moving`: trânsito e gente, sem o próprio veículo nem o jogador.
-    void advance(float dt, DriveControls controls, float wetness, std::span<const Body> moving);
+    void advance(float dt, DriveControls controls, float wetness, std::span<const Body> moving,
+                 VehicleFrameMeasure* measured = nullptr);
     // Depois de o jogador andar: assento, olhos e câmera.
     void follow(float dt);
     void present(View& view) const;
@@ -119,6 +126,7 @@ public:
     // O corpo que os outros não atravessam, e o mesmo como círculos para o trânsito e os pedestres.
     Body footprint() const;
     std::array<Mover,3> movers() const;
+    StreetVehicle streetVehicle() const;
     // Um ponto da planta junto à vaga original acompanha o veículo.
     bool attached(glm::vec3 rest) const;
     glm::vec3 carried(glm::vec3 rest) const;
@@ -129,6 +137,8 @@ public:
     void translate(glm::vec3 d);
 
 private:
+    enum class PassageKind { Board, Leave, Return };
+    struct Passage { PassageKind kind; float elapsed; glm::vec3 foot, eye; };
     struct Pose { glm::vec3 position; glm::quat rotation; };
     glm::vec3 local(glm::vec3 point) const;   // Ponto do chassi no mundo.
     glm::vec3 restOrigin() const;
@@ -136,7 +146,10 @@ private:
     // Pose apoiada nas quatro rodas em `at` (XZ e altura pedida); nulo sem apoio ou com o chão torcido.
     std::optional<VehiclePhysics::Pose> rest(glm::vec3 at, float yaw) const;
     std::optional<glm::vec3> exitSpot() const;
-    void sit(bool passenger, bool immediate);
+    bool exitClear(glm::vec3 spot) const;
+    float seating() const;
+    float doorOpening(bool passenger) const;
+    void sit(bool passenger);
 
     const VehicleProfile profile_;
     const Room& room_;
@@ -148,16 +161,21 @@ private:
     VehicleCamera camera_ = VehicleCamera::Cabin;
     bool engine_ = false, handbrake_ = true, latched_ = true, headlights_ = false, wipers_ = false, hazard_ = false,
          radio_ = false, horn_ = false, throttleHeld_ = false, brakeHeld_ = false;
+    bool resting_ = false;
+    float restPose_ = 0.f;
     int direction_ = 1, gear_ = 1;
-    float steering_ = 0, honk_ = 0, clock_ = 0, noiseClock_ = 0, boarding_ = 1, shifting_ = 1;
+    float steering_ = 0, honk_ = 0, clock_ = 0, noiseClock_ = 0, shifting_ = 1;
     float lastImpact_ = 0, moved_ = 0, seatedYaw_ = 0;
     std::array<float,2> doorClock_{1.1f,1.1f};
     float tailgate_ = 0, tailgateHold_ = 0;
     std::string cargo_;
     float cargoMass_ = 0;
+    std::optional<Passage> passage_;
     std::optional<glm::vec3> goal_;
     float goalSpeed_ = 0;
     unsigned boardings_ = 0, exits_ = 0, parkings_ = 0, impacts_ = 0;
+    uint64_t hornSerial_{};
+    glm::dvec3 hornSource_{};
     DriveControls applied_;
     float sway_ = 1, steadyHeight_ = 0;
 };

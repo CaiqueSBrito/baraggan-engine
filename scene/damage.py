@@ -122,6 +122,7 @@ def _subtract(box, cut):
         return (box,)
     middle = list(span)
     pieces = []
+    box = {k: v for k, v in box.items() if k != 'hidden'}  # O corte pode expor a face que estava encoberta.
     for i, (lo, hi) in enumerate(overlap):
         start, end = middle[i]
         for a, b in ((start, lo), (hi, end)):

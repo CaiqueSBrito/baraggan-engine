@@ -2097,6 +2097,12 @@ def _validate_catalog_entry(entry, where, catalog_path, seen_ids, *, require_kin
             outfit = (catalog_path.parent / raw_outfit.strip()).resolve()
             if not outfit.is_file():
                 raise ValueError(f"Modelo extra '{char_id}': roupa não encontrada: {outfit}")
+    outfit_mask_smoothness = entry.get('outfit_mask_smoothness', {})
+    if ('outfit_mask_smoothness' in entry and kind != KIND_PLAYER or
+            not isinstance(outfit_mask_smoothness, dict) or
+            not all(isinstance(mask, str) and mask.strip() and type(scale) in (int, float) and 0 <= scale <= 1
+                    for mask, scale in outfit_mask_smoothness.items())):
+        raise ValueError(f"Personagem '{char_id}': 'outfit_mask_smoothness' só vale para o jogador e liga caminhos de máscara da roupa a fatores de 0 a 1.")
     height = entry.get('height')
     if height is not None and (type(height) not in (int, float) or not math.isfinite(height) or height <= 0):
         raise ValueError(f"Personagem '{char_id}': altura padrão inválida ({height!r}).")
@@ -2164,6 +2170,7 @@ def _validate_catalog_entry(entry, where, catalog_path, seen_ids, *, require_kin
         'wrinkles': float(wrinkles),
         'moves_like': moves_like.strip() if moves_like is not None else None,
         'outfit': outfit,
+        **({'outfit_mask_smoothness': outfit_mask_smoothness} if outfit_mask_smoothness else {}),
         'view': view,
         'clips': parsed_clips,
     }
@@ -3438,17 +3445,25 @@ def armed_player(entry, motion_dir, bank, deps):
 
         mat_layers = []
         mat_ao = []
+        scales = entry.get('outfit_mask_smoothness', {})
+        mask_paths = outfit['mat_mask_paths']
+        if missing := scales.keys() - set(mask_paths):
+            raise ValueError(f'{outfit_path}: máscaras da roupa desconhecidas: {", ".join(sorted(missing))}')
         for i in range(len(outfit['mat_names'])):
+            smoothness_remap = outfit['mat_smoothness_remap'][i]
+            mask = str(mask_paths[i])
+            if mask in scales:
+                smoothness_remap = smoothness_remap * scales[mask]
             layer, ao_img = bank.register_textures(
                 albedo_path=_beside(outfit_dir, outfit['mat_albedo_paths'][i]),
                 normal_path=_beside(outfit_dir, outfit['mat_normal_paths'][i]),
-                mask_path=_beside(outfit_dir, outfit['mat_mask_paths'][i]),
+                mask_path=_beside(outfit_dir, mask),
                 base_color=outfit['mat_base_color'][i],
                 normal_scale=float(outfit['mat_normal_scale'][i]),
                 metallic=float(outfit['mat_metallic'][i]),
                 smoothness=float(outfit['mat_smoothness'][i]),
                 metallic_remap=outfit['mat_metallic_remap'][i],
-                smoothness_remap=outfit['mat_smoothness_remap'][i],
+                smoothness_remap=smoothness_remap,
                 cutoff=float(outfit['mat_cutoff'][i]),
                 shadow_cutoff=float(outfit['mat_shadow_cutoff'][i]),
                 name=f'Bane_{outfit["mat_names"][i]}',

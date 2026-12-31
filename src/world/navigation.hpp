@@ -141,11 +141,13 @@ public:
     // `goal`. Com Route::partial, a rota só chega perto e continua de lá.
     bool seek(Route& route, glm::vec3 from, glm::vec3 goal, const Traveler& traveler);
 
-    struct Progress { bool arrived; float traveled; int door = -1; }; // `door`: folha sendo aberta neste passo.
+    struct Progress { bool arrived; float traveled; int door = -1; float rootUsed{}; }; // `door`: folha sendo aberta neste passo.
     // Anda pela rota até `goal`: replaneja, replaneja se o alvo saiu de `redirect`
     // e gira `yaw` para o trecho. `speed` já inclui ritmo e ferimentos de quem chama.
     Progress follow(Route& route, glm::vec3& feet, float& yaw, glm::vec3 goal, float dt, float speed,
-                    const Traveler& traveler, float redirect);
+                    const Traveler& traveler, float redirect, float rootBudget = -1.f);
+    // Desloca em XZ sobre o apoio, sem abrir portas; devolve os metros horizontais aceitos.
+    float displaceRoot(glm::vec3& feet, glm::vec2 world, Traveler traveler) const;
 
     // Trechos conferidos por planejamento de escalada ou voo; limita o tempo de um quadro.
     static constexpr int planEffort = 4000;
@@ -162,6 +164,9 @@ public:
     std::optional<Hold> grip(glm::vec3 feet, glm::vec3 up, const Climber& climber);
     // Altura da laje, do terreno, do topo de um corpo ou, sem nada disso, do solo abaixo do centro dos pés.
     float landing(glm::vec3 feet) const;
+    // `at.y` é a altura física da base do NPC; devolve a altura visível em XZ próxima dela,
+    // ou `at.y` se não houver apoio alcançável.
+    [[nodiscard]] float rootFootGround(glm::vec3 at) const;
     // Ponto livre mais próximo ao lado do corpo que está sob os pés, no caminho deles ou os prende.
     std::optional<glm::vec3> aside(glm::vec3 feet, const Traveler& traveler) const;
 

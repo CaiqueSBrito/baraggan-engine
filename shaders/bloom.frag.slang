@@ -15,7 +15,10 @@ struct Push {
 
 // Limiar e joelho suaves depois da exposição equivalente do resolve.
 float3 thresholded(float3 c, float scale) {
-    c *= scale;
+    // Um único valor não finito contaminaria todos os níveis da pirâmide.
+    // Trabalhe no domínio de radiância representável pelo alvo RGBA16F.
+    c = select((asuint(c) < 0x7f800000u), c, float3(0.));
+    c = min(c * scale, float3(65504.));
     float br = max(c.r, max(c.g, c.b));
     float threshold = max(frame.bloom.z, 0.);
     float knee = max(threshold * .5, 1e-4);

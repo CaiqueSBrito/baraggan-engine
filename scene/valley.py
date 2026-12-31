@@ -750,8 +750,12 @@ def _settlements(images, wind, rng):
         draw(images, wind, np.random.default_rng(seed), *data)
 
 
-def valley(width: int, height: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Dia, entardecer e noite sRGB e peso de vento. U cíclico; horizonte em V=.5."""
+def valley(width: int, height: int, village: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Dia, entardecer e noite sRGB e peso de vento. U cíclico; horizonte em V=.5.
+
+    `village`: casas, árvores e muros pintados a até 220 m. Com um mundo em volta, esse trecho já tem relevo e
+    casas de verdade, e as copas pintadas sobrariam no horizonte.
+    """
     rng = np.random.default_rng(7829)
     sky = tuple(_Field(rng, width, x, y) for x, y in ((10, 8), (34, 17), (93, 33), (231, 88)))
     land = tuple(_Field(rng, width, x, y) for x, y in ((74, 26), (163, 61), (393, 149)))
@@ -772,7 +776,8 @@ def valley(width: int, height: int) -> tuple[np.ndarray, np.ndarray, np.ndarray,
             np.rint(strip, out=strip)
             image[top:top + len(v)] = strip
     wind = np.zeros((height, width), dtype=np.uint8)
-    _settlements(images, wind, rng)
+    if village:
+        _settlements(images, wind, rng)
     np.bitwise_and(wind, 254, out=wind)
     for top in range(0, height, _STRIP):
         strip = wind[top:top + _STRIP]

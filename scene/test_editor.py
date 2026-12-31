@@ -8,9 +8,15 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+import animation_controller
+import animation_library
 import bake
+import cast
 import editor
+import launch
 import library
+import live
+import projects
 
 TRIANGLE = dict(
     asset=dict(version='2.0'), scene=0, scenes=[dict(nodes=[0])], nodes=[dict(mesh=0)],
@@ -80,6 +86,83 @@ class WorldProjectTests(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
+    def animation_catalog(self):
+        if not animation_controller._VALIDATOR.is_file():
+            self.skipTest('validador de animação não compilado')
+        self.project(mundo='mundo.json')
+        model = cast.read()['characters'][0]['id']
+        data = dict(format=1, sources={}, clips={},
+                    controllers={'gesto': dict(entry='parado', states={'parado': dict(type='auto')})},
+                    bindings=dict(models={model: dict(controller='gesto')}, instances={}))
+        path = animation_library.catalog_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        def save(entry):
+            data['controllers']['gesto'] = dict(entry=entry, states={entry: dict(type='auto')})
+            path.write_bytes(animation_library._encode(data))
+
+        save('parado')
+        return data, path, save, editor.project.BUILD / 'animacao.json'
+
+    def test_project_and_development_entries_preserve_explicit_packages(self):
+        data, path, save, manifest = self.animation_catalog()
+        world_result = dict(ok=True)
+        observed = []
+
+        class ExecObserved(Exception):
+            pass
+
+        def observe_exec(executable, args):
+            observed.append((args, json.loads(manifest.read_bytes())))
+            raise ExecObserved
+
+        with (mock.patch.object(editor.pack, 'ensure') as world,
+              mock.patch.object(editor.pack, 'build', return_value=world_result) as build,
+              mock.patch.object(launch, 'WINDOWS', False),
+              mock.patch.object(launch, 'os', SimpleNamespace(environ=os.environ, execv=observe_exec))):
+            result = projects._build_command(SimpleNamespace(force=False, json=True))
+            self.assertIs(result, world_result)
+            build.assert_called_once_with(force=False, quiet=True)
+            self.assertEqual(json.loads(manifest.read_bytes())['controllers']['gesto']['entry'], 'parado')
+
+            save('outro')
+            with self.assertRaises(ExecObserved):
+                launch.main(['--no-hud'])
+            self.assertEqual(observed[-1][1]['controllers']['gesto']['entry'], 'outro')
+            before = manifest.read_bytes()
+            inode = manifest.stat().st_ino
+            custom = self.root / 'custom'
+            custom.mkdir()
+            save('terceiro')
+            with self.assertRaises(ExecObserved):
+                launch.main(['--packages', str(custom)])
+            with self.assertRaises(ExecObserved):
+                launch.main(['--jogo', str(custom / 'jogo.json')])
+            self.assertEqual(manifest.read_bytes(), before)
+            self.assertEqual(manifest.stat().st_ino, inode)
+            self.assertIn(str(custom), observed[-2][0])
+            self.assertIn(str(custom / 'jogo.json'), observed[-1][0])
+            self.assertEqual(world.call_count, 1)
+
+            def send(process, address, command):
+                self.assertEqual(json.loads(manifest.read_bytes())['controllers']['gesto']['entry'], 'terceiro')
+                return dict(ok=True)
+
+            process = object()
+            with (TemporaryDirectory(prefix='vig-') as socket_dir,
+                  mock.patch.object(live.ipc, 'launch_tree', return_value=process) as spawn,
+                  mock.patch.object(live, '_initial_request', side_effect=send) as request):
+                address = Path(socket_dir) / 'control'
+                log = self.root / 'live.log'
+                self.assertEqual(live.launch(address, log), (process, dict(ok=True)))
+                current = manifest.read_bytes()
+                inode = manifest.stat().st_ino
+                self.assertEqual(live.launch(address, log), (process, dict(ok=True)))
+                self.assertEqual(manifest.read_bytes(), current)
+                self.assertEqual(manifest.stat().st_ino, inode)
+                self.assertEqual(spawn.call_count, 2)
+                self.assertEqual(request.call_count, 2)
+
     def test_world_project_opens_on_the_whole_world_and_keeps_explicit_choices(self):
         self.project(mundo='mundo.json')
         world, plan = str(self.root / 'cenas' / 'mundo.json'), str(self.root / 'cenas' / 'plan.json')
@@ -93,6 +176,55 @@ class WorldProjectTests(unittest.TestCase):
         self.assertEqual(editor.starting_place(), dict(source=str(self.root / 'cenas' / 'plan.json')))
         with self.assertRaisesRegex(ValueError, 'mundo'):
             editor.campaign_command()
+
+    def test_campaign_uses_current_animation_bank_before_start_or_resume(self):
+        data, path, save, manifest = self.animation_catalog()
+        opened = []
+
+        def run(command, *, env):
+            self.assertNotIn('BARAGGAN_CLIMATE_MANIFEST', env)
+            opened.append((command, json.loads(manifest.read_bytes()) if manifest.exists() else None))
+            return SimpleNamespace(returncode=0)
+
+        with (mock.patch.dict(os.environ, {'BARAGGAN_CLIMATE_MANIFEST': '/outro-projeto/panoramas.json'}),
+              mock.patch.object(editor.pack, 'ensure') as world,
+              mock.patch.object(editor, 'subprocess', SimpleNamespace(run=run))):
+            with self.assertRaises(ValueError):
+                editor.play_campaign(resume=True, start=(0, 0, 0))
+            world.assert_not_called()
+            self.assertFalse(manifest.exists())
+            self.assertFalse(opened)
+
+            self.assertEqual(editor.play_campaign(start=(0, 0, 0)), 0)
+            first = opened[-1][1]
+            self.assertEqual(first['controllers']['gesto']['entry'], 'parado')
+            binary = first['binary']
+            self.assertTrue((manifest.parent / binary).is_file())
+
+            save('outro')
+            self.assertEqual(editor.play_campaign(resume=True), 0)
+            second = opened[-1][1]
+            self.assertIn('--continuar', opened[-1][0])
+            self.assertEqual(second['controllers']['gesto']['entry'], 'outro')
+            self.assertEqual(second['binary'], binary)
+            inode = manifest.stat().st_ino
+            self.assertEqual(editor.play_campaign(resume=True), 0)
+            self.assertEqual(manifest.stat().st_ino, inode)
+
+            previous = manifest.read_bytes()
+            data['controllers']['gesto']['entry'] = 'inexistente'
+            path.write_bytes(animation_library._encode(data))
+            with self.assertRaises(animation_controller.Invalid):
+                editor.play_campaign(resume=True)
+            self.assertEqual(manifest.read_bytes(), previous)
+            self.assertEqual(len(opened), 3)
+
+            save('outro')
+            data['bindings']['models'] = {}
+            path.write_bytes(animation_library._encode(data))
+            self.assertEqual(editor.play_campaign(resume=True), 0)
+            self.assertIsNone(opened[-1][1])
+            self.assertFalse(manifest.exists())
 
     def test_test_campaign_never_writes_outside_the_project_build(self):
         self.project(mundo='mundo.json')

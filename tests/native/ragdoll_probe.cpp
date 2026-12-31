@@ -4,6 +4,7 @@
 #include "../../src/world/room.hpp"
 #include "../../src/world/height_grid.hpp"
 #include "../../src/actors/actors.hpp"
+#include "../../src/actors/fallen.hpp"
 #include "../../src/world/navigation.hpp"
 #include "../../src/physics/ragdoll.hpp"
 #include "../../src/render/renderer.hpp"
@@ -191,6 +192,150 @@ int drop(Falls& falls, auto&& each) { // Quadros até assentar.
         each(n);
     }
     return n;
+}
+
+Json placement(const Json& item, Actors& actors) {
+    Scene scene = build({{"cenario", "plano"}});
+    const vec3 feet = vector(item.at("pes"));
+    scene.room.zones.front().floor = feet.y;
+    auto& slab = scene.room.slabs.front();
+    slab.bottom = feet.y - .12f;
+    slab.top = feet.y;
+    // Impede que o lote implícito a Y=0 sobreponha a laje abaixo dele. O terreno fica sob a laje.
+    scene.room.heightGrid = std::make_shared<HeightGrid>(HeightGrid{
+        .origin = {-8, -8}, .spacing = 1.f, .nx = 16, .nz = 16,
+        .heights = std::vector<float>(289, slab.bottom), .material = "solo",
+    });
+    for (auto& piece : scene.room.bodies) {
+        piece.bottom += feet.y;
+        piece.top += feet.y;
+    }
+    scene.room.reindex();
+    const quat turn = glm::angleAxis(item.at("giro").get<float>(), vec3{0, 1, 0}) *
+                      glm::angleAxis(item.at("inclinacao").get<float>(), vec3{1, 0, 0});
+    const auto model = item.at("modelo").get<std::string>();
+    // Inclinação deliberada: separa o teste da rotação de qualquer correção de contato com o piso.
+    const vec3 seedFeet = feet + vec3{0, .4f, 0};
+    Downed body{who, model, seedFeet, turn};
+    const auto seed = actors.figure(model, seedFeet, turn).value();
+    const uint32_t hips = seed.rig->roles[motion::Hips];
+    const auto step = [&](Fallen& falls, float dt) {
+        vec3 at{};
+        falls.advance(std::span{&body, 1}, scene.room, scene.view, dt, [&](std::string_view id, vec3 p) {
+            if (id != who) throw std::runtime_error("Identidade da queda trocada");
+            at = p;
+        });
+        return at;
+    };
+    Fallen normal(actors);
+    const vec3 natural = step(normal, 0.f);
+    const Json ordinary = normal.save(scene.view.origin).at("corpos").at(0);
+    Fallen unloaded(actors);
+    const auto accepted = ragdoll::fitPlacement(who, seed, feet, scene.room, scene.view);
+    if (!accepted.clear || !accepted.fall) throw std::runtime_error("A figura livre não encaixou");
+    body.feet = feet;
+    body.placement = accepted.fall;
+    const vec3 first = step(unloaded, 0.f);
+    const Json landed = unloaded.save(scene.view.origin).at("corpos").at(0);
+    const vec3 hip = unloaded.hips(who).value();
+    body.placement.reset();
+    body.feet = first;
+    const vec3 next = step(unloaded, frame);
+    body.feet = next;
+    for (int i = 0; i < 7; ++i) body.feet = step(unloaded, frame);
+    return {{"normal", array(natural)}, {"natural", array(seed.world.at(hips).origin)},
+            {"primeiro", array(first)}, {"seguinte", array(next)}, {"quadril", array(hip)},
+            {"quadril_depois", array(unloaded.hips(who).value())}, {"ordinaria", ordinary}, {"descarga", landed}};
+}
+
+Json placementContacts(Actors& actors, size_t open, int samples) {
+    Scene scene = build({{"cenario", "plano"}});
+    // Posições do seletor e volumes observados na bancada Live, sem reposicionar as caixas.
+    constexpr std::array<vec3, 3> supports{{
+        {-2.40877628f, 0, -9.97499657f}, {-2.40879663f, 0, -8.97498873f}, {-2.40880337f, 0, -10.97498873f},
+    }};
+    constexpr std::array boxZ{-9.98370743f, -9.33198738f, -10.63542652f};
+    const vec3 feet = supports[open];
+    constexpr auto beast = "rasga-mato";
+    auto loaded = actors.figure(beast, feet, quat{1, 0, 0, 0});
+    if (!loaded) throw std::runtime_error("Pacote publicado do Rasga-Mato indisponível");
+    auto& figure = *loaded;
+    Falls free;
+    if (!free.start(who, figure, {}, scene.room, scene.view)) throw std::runtime_error("A criatura não se articula");
+    const vec3 hip = free.hips(who).value();
+    const vec3 shift{feet.x - hip.x, 0, feet.z - hip.z};
+    auto addBox = [&](vec3 center, vec3 half) {
+        scene.room.bodies.push_back({{center.x, center.z}, {half.x, half.z}, {1, 0},
+                                    center.y - half.y, center.y + half.y});
+        scene.room.removed.push_back(0);
+    };
+    const auto fit = [&](vec3 at, const Figure& fig) {
+        return ragdoll::fitPlacement(who, fig, at, scene.room, scene.view);
+    };
+    const auto measure = [&](const auto& check, Json& timings) {
+        const auto run = [&] {
+            const auto begin = Clock::now();
+            auto measured = fit(feet, figure);
+            timings.push_back(std::chrono::duration<double, std::micro>(Clock::now() - begin).count());
+            if (!check(measured)) throw std::runtime_error("Resultado inconsistente da consulta de descarga");
+            return measured;
+        };
+        auto result = run();
+        for (int i = 1; i < samples; ++i) run();
+        return result;
+    };
+    const auto admits = [](const auto& placement) { return placement.clear && placement.fall; };
+    const auto denies = [](const auto& placement) { return !placement.clear && !placement.fall; };
+    Json costs{{"livre", Json::array()}, {"abertura", Json::array()}, {"recusa", Json::array()}};
+    const auto original = free.save().at("corpos").at(0);
+    auto freeFit = measure(admits, costs["livre"]);
+    Falls control;
+    if (!control.adopt(*freeFit.fall, scene.view.origin)) throw std::runtime_error("Sem descarga no espaço livre");
+    const auto clear = control.save().at("corpos").at(0);
+    constexpr vec3 half{.23979095f, .47571686f, .23979096f};
+    for (size_t i = 0; i < boxZ.size(); ++i)
+        if (i != open) addBox({-2.08879995f, .47569605f, boxZ[i]}, half);
+    scene.room.reindex();
+    for (auto& p : figure.world) p.origin += shift;
+    Falls unchecked;
+    if (!unchecked.start(who, figure, {}, scene.room, scene.view)) throw std::runtime_error("Sem controle da sobreposição");
+    unchecked.advance(frame);
+    const vec3 hit = unchecked.hips(who).value();
+    for (auto& p : figure.world) p.origin -= shift;
+    const auto guardedFit = measure(admits, costs["abertura"]);
+    Falls guarded;
+    if (!guarded.adopt(*guardedFit.fall, scene.view.origin)) throw std::runtime_error("Não iniciou a queda preparada");
+    const auto guardedSeed = guarded.save().at("corpos").at(0);
+    guarded.advance(frame);
+    const auto before = guarded.save();
+    const auto seed = figure.world;
+    const auto lost = figure.lost;
+    bool noGround = false;
+    if (open == 0) {
+        // Retirar só o apoio na cota: nem o terreno inferior nem as mesas permitem soltar no ar.
+        auto slabs = std::move(scene.room.slabs);
+        scene.room.heightGrid = std::make_shared<HeightGrid>(HeightGrid{
+            .origin = {-16, -16}, .spacing = 1.f, .nx = 32, .nz = 32,
+            .heights = std::vector<float>(1089, -1.f), .material = "solo",
+        });
+        scene.room.reindex();
+        noGround = denies(fit(feet, figure));
+        scene.room.heightGrid.reset();
+        scene.room.slabs = std::move(slabs);
+    }
+    addBox(feet + vec3{0, 1, 0}, {.28f, .97f, .28f});
+    scene.room.reindex();
+    const auto rejected = measure(denies, costs["recusa"]);
+    const auto nominalFree = ragdoll::clearBodyBox(feet + vec3{-4, 0, 0}, {.2f, .55f, .2f},
+                                                  quat{1, 0, 0, 0}, scene.room, scene.view);
+    const auto nominalBlocked = !ragdoll::clearBodyBox(feet, {.2f, .55f, .2f}, quat{1, 0, 0, 0}, scene.room, scene.view);
+    Json result{{"apoio", array(feet)}, {"sem_verificar", array(hit)}, {"com_folga", array(guarded.hips(who).value())},
+            {"pose_original", original}, {"pose_livre", clear}, {"pose_contornou", guardedSeed},
+            {"recusou", denies(rejected)},
+            {"queda_inalterada", before == guarded.save()}, {"figura_inalterada", same(seed, figure.world) && lost == figure.lost},
+            {"nominal_livre", nominalFree}, {"nominal_recusado", nominalBlocked}, {"custo_us", std::move(costs)}};
+    if (open == 0) result["sem_apoio_recusou"] = noGround;
+    return result;
 }
 
 Json run(const Json& item, Actors& actors) {
@@ -427,11 +572,20 @@ Json refusals(const Json& item, Actors& actors) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 3) throw std::invalid_argument("uso: probe elenco.vig pedido.json");
+    if (argc < 3) throw std::invalid_argument("uso: probe elenco.vig pedido.json [especie.vig ...]");
     const Json request = Json::parse(std::ifstream(argv[2]));
-    Actors actors(argv[1]);
+    std::vector<std::filesystem::path> species(argv + 3, argv + argc);
+    Actors actors(argv[1], species);
     Json out{{"casos", Json::array()}};
     for (const auto& item : request.at("casos")) out["casos"].push_back(run(item, actors));
+    if (request.contains("descargas")) {
+        out["descargas"] = Json::array();
+        for (const auto& item : request["descargas"]) out["descargas"].push_back(placement(item, actors));
+    }
+    if (request.value("folga_descarga", false)) {
+        const int samples = std::clamp(request.value("amostras_folga", 1), 1, 15);
+        for (size_t open = 0; open < 3; ++open) out["folga_descarga"].push_back(placementContacts(actors, open, samples));
+    }
     if (request.contains("custo")) out["custo"] = cost(request["custo"], actors);
     if (request.contains("recusas")) out["recusas"] = refusals(request["recusas"], actors);
     std::cout << out.dump() << '\n';

@@ -1,11 +1,13 @@
 #include "live.hpp"
 #include "../audio/audio.hpp"
 #include "../gameplay/exploration.hpp"
+#include "../world/sectors.hpp"
 #include <SDL3/SDL.h>
 #include <charconv>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 
 namespace venn {
 using json = nlohmann::json;
@@ -140,7 +142,8 @@ void Live::poll(Renderer& renderer, View& v, int& period, int& sky) {
         command = args.at("command").get<std::string>();
         result = {{"ok",true},{"command",command}};
         extended = false;
-        if (abandoned && command != "status" && command != "events" && command != "inspect" && command != "stop")
+        if (abandoned && command != "status" && command != "events" && command != "inspect" &&
+            command != "region-residency" && command != "stop")
             throw std::runtime_error("A ação anterior ainda está terminando.");
         if (!incident.empty() && command == "status") result["case"] = incident;
         if (!incident.empty() && (command == "reset" || command == "time" || command == "reload"))
@@ -230,6 +233,35 @@ void Live::poll(Renderer& renderer, View& v, int& period, int& sky) {
             result["path"] = path;
         } else if (command == "inspect") inspect(v,renderer.room(),args.at("value").get<std::string>());
         else if (command == "events") result["events"] = events;
+        else if (command == "region-residency") {
+            const auto& chunk = args.at("chunk");
+            if (!chunk.is_array() || chunk.size() != 3)
+                throw std::runtime_error("Chave de região inválida");
+            std::array<int64_t,3> key{};
+            for (size_t i = 0; i < key.size(); ++i) {
+                const auto& value = chunk[i];
+                if (value.is_number_unsigned()) {
+                    const auto n = value.get<uint64_t>();
+                    if (n > uint64_t(std::numeric_limits<int32_t>::max()))
+                        throw std::runtime_error("Chave de região inválida");
+                    key[i] = int64_t(n);
+                } else if (value.is_number_integer()) {
+                    key[i] = value.get<int64_t>();
+                    if (key[i] < std::numeric_limits<int32_t>::min() ||
+                        key[i] > std::numeric_limits<int32_t>::max())
+                        throw std::runtime_error("Chave de região inválida");
+                } else throw std::runtime_error("Chave de região inválida");
+            }
+            if (key[2] < 0 || key[2] > 3) throw std::runtime_error("Chave de região inválida");
+            const auto levels = renderer.sectors().residency(
+                SectorKey{int32_t(key[0]), int32_t(key[1]), uint32_t(key[2])});
+            result["levels"] = json::array();
+            for (size_t kind = 0; kind < levels.size(); ++kind) {
+                if (levels[kind] < 0) continue;
+                const char* state = levels[kind] == 0 ? "absent" : levels[kind] == 1 ? "loading" : "resident";
+                result["levels"].push_back({{"kind",kind},{"state",state}});
+            }
+        }
         else if (command == "reload") {
             const auto& resource = args.at("resource");
             if (resource == "shaders") renderer.reloadShaders();
@@ -313,11 +345,17 @@ void Live::presented(const Renderer& renderer, const View& view, const Explorati
         {"temporal",view.temporal},{"indirect",view.indirect},{"atmosphere",view.atmosphere},
         {"autoExposure",view.autoExposure},{"depthOfField",view.depthOfField},{"upscale",upscaleKeys[size_t(view.upscale)]}}},
         {"focus",{{"distance",view.focus.distance},{"aperture",view.focus.aperture}}},{"debug",view.debug},{"gpu_ms",m.gpuMs},{"visible",m.visibleTriangles},
+        {"gpu_passes",m.detailed ? json(m.effects) : json()},{"materials",m.materials},{"shaders",m.shaders},
         {"textures",{{"uploads",m.uploads},{"evictions",m.evictions}}},
         {"high_textures",{{"uploads",m.highTextureUploads},{"evictions",m.highTextureEvictions},{"mib",m.highTextureBytes/1048576.}}},
         {"sectors",{{"uploads",m.sectorUploads},{"evictions",m.sectorEvictions},{"missing",m.sectorMissing},{"mib",m.sectorBytes/1048576.},{"visible_lod",m.sectorVisible}}},
         {"cast",{{"catalog",m.cast.catalog},{"loaded",m.cast.loaded},{"shown",m.cast.shown},{"layers",m.cast.layers},
         {"ram_mib",m.cast.ram/1048576.},{"vram_mib",m.cast.vram/1048576.}}}});
+    if (m.climateBytes) {
+        result["climate_sky"] = {{"from",m.climateFrom},{"to",m.climateTo},{"weight",m.climateWeight},
+            {"resident",m.climateResident},{"image_allocation_bytes",m.climateBytes},
+            {"uploads",m.climateUploads},{"last_blob_read_ms",m.climateReadMs}};
+    }
     result["selection"] = {{"frustum_batches",m.rejectedFrustum},{"distance_batches",m.rejectedDistance},
         {"frustum_chunks",m.rejectedChunks},{"distance_chunks",m.distantChunks},
         {"fading_batches",m.fading},{"main_lod",m.candidatesLod}};

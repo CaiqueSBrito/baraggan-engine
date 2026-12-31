@@ -50,6 +50,39 @@ VENN_BLUEPRINT_NODE("npc.limpar_marcas", "Limpar marcas do NPC", "NPCs", action,
 "Tira do corpo do NPC as marcas do tipo escolhido, ou todas se não escolher tipo.")
 VENN_BLUEPRINT_NODE("npc.falar", "Falar", "NPCs", action, "npc", "entrada:exec,npc:npc!,fala:text!|saida:exec",
     "O NPC diz a fala escolhida, com legenda e com a voz dele, se houver. O blueprint segue sem esperar o fim da fala.")
+VENN_BLUEPRINT_NODE("animacao.marcador", "Marcador de animação", "Animação", event, "", "npc:npc,marcador:text|saida:exec,entidade:text,id:text,origem:text,execucao:number,ciclo:number",
+    "Ouve um marcador, inclusive fora da câmera. Filtros opcionais: NPC e ID do marcador. Só o Blueprint decide os efeitos.")
+VENN_BLUEPRINT_NODE("animacao.terminou", "Animação terminou", "Animação", event, "", "npc:npc,estado_ou_camada:text|saida:exec,entidade:text,clipe:text,origem:text,execucao:number,ciclo:number",
+    "Ouve o fim natural de uma execução de clipe pelo ID do estado ou camada. Não dispara a cada volta de um clipe repetido.")
+VENN_BLUEPRINT_NODE("animacao.interrompida", "Animação interrompida", "Animação", event, "", "npc:npc,estado_ou_camada:text|saida:exec,entidade:text,clipe:text,origem:text,execucao:number,ciclo:number",
+    "Ouve a interrupção de uma execução de clipe pelo ID do estado ou camada. Uma pose saindo em mistura não entrega marcadores.")
+VENN_BLUEPRINT_NODE("animacao.tocar", "Tocar animação", "Animação", action, "npc", "entrada:exec,npc:npc!,estado:text!,mistura:number|feito:exec,recusado:exec,execucao:number,motivo:text",
+    "Toca do início um estado de clipe do controlador vinculado. A execução identifica esta vez e pode ligar a Parar ou Aguardar animação.")
+VENN_BLUEPRINT_PIN("animacao.tocar", "estado", "texto não vazio")
+VENN_BLUEPRINT_PIN("animacao.tocar", "mistura", "0..300")
+VENN_BLUEPRINT_NODE("animacao.parar", "Parar animação", "Animação", action, "npc", "entrada:exec,npc:npc!,execucao:number!,retorno:text!,mistura:number|feito:exec,recusado:exec,motivo:text",
+    "Interrompe só a execução indicada, retornando ao estado automático ou de mistura escolhido. Mistura opcional em segundos.")
+VENN_BLUEPRINT_PIN("animacao.parar", "retorno", "texto não vazio")
+VENN_BLUEPRINT_PIN("animacao.parar", "mistura", "0..300")
+VENN_BLUEPRINT_NODE("animacao.aguardar", "Aguardar animação", "Animação", flow, "npc", "entrada:exec,npc:npc!,execucao:number!|terminou:exec,interrompida:exec",
+    "Segue quando esta execução termina ou é interrompida. Continua esperando ao salvar e reabrir; um clipe repetido precisa ser interrompido.")
+VENN_BLUEPRINT_NODE("animacao.parametro", "Definir parâmetro de animação", "Animação", action, "npc", "entrada:exec,npc:npc!,parametro:text!,numero:number,sim:bool|feito:exec,recusado:exec,motivo:text",
+    "Preencha só Número para inteiro ou real, ou só Sim para um parâmetro lógico. Gatilhos têm um nó próprio.")
+VENN_BLUEPRINT_PIN("animacao.parametro", "parametro", "texto não vazio")
+VENN_BLUEPRINT_NODE("animacao.gatilho", "Disparar gatilho de animação", "Animação", action, "npc", "entrada:exec,npc:npc!,gatilho:text!|feito:exec,recusado:exec,motivo:text",
+    "Deixa o gatilho do controlador pendente até uma transição consumir o pedido.")
+VENN_BLUEPRINT_PIN("animacao.gatilho", "gatilho", "texto não vazio")
+VENN_BLUEPRINT_NODE("animacao.estado", "Pedir estado de animação", "Animação", action, "npc", "entrada:exec,npc:npc!,estado:text!,mistura:number|feito:exec,recusado:exec,motivo:text",
+    "Pede um estado pelo ID, para o próximo passo que permitir interrupção. Mistura opcional em segundos.")
+VENN_BLUEPRINT_PIN("animacao.estado", "estado", "texto não vazio")
+VENN_BLUEPRINT_PIN("animacao.estado", "mistura", "0..300")
+VENN_BLUEPRINT_NODE("animacao.peso", "Alterar peso da camada", "Animação", action, "npc", "entrada:exec,npc:npc!,camada:text!,peso:number|feito:exec,recusado:exec,motivo:text",
+    "Define o peso desejado da camada, de 0 a 1. Se não informar peso, volta a usar o peso autorado e o parâmetro dele.")
+VENN_BLUEPRINT_PIN("animacao.peso", "camada", "texto não vazio")
+VENN_BLUEPRINT_PIN("animacao.peso", "peso", "0..1")
+VENN_BLUEPRINT_NODE("animacao.controlador", "Trocar controlador de animação", "Animação", action, "npc", "entrada:exec,npc:npc!,controlador:text!|feito:exec,recusado:exec,motivo:text",
+    "Troca para um controlador preparado para este modelo e guarda a escolha na partida. Interrompe as execuções anteriores.")
+VENN_BLUEPRINT_PIN("animacao.controlador", "controlador", "texto não vazio")
 VENN_BLUEPRINT_NODE("npc.distancia", "Distância até o jogador", "NPCs", value, "", "npc:npc!|metros:number",
     "Informa a distância entre o NPC e o jogador, em metros.")
 VENN_BLUEPRINT_NODE("npc.andando", "NPC andando", "NPCs", value, "", "npc:npc!|resultado:bool",

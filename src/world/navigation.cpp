@@ -543,7 +543,7 @@ int Navigator::doorStep(Route& route, vec3 feet, float& yaw, float dt) const {
 }
 
 Navigator::Progress Navigator::follow(Route& route, vec3& feet, float& yaw, vec3 goal, float dt, float speed,
-                                      const Traveler& traveler, float redirect) {
+                                      const Traveler& traveler, float redirect, float rootBudget) {
     route.retry = std::max(0.f,route.retry-dt);
     if (!route.assigned || norm2(goal-route.goal) > redirect*redirect) {
         route.clear(); route.assigned = true; route.goal = goal;
@@ -570,27 +570,62 @@ Navigator::Progress Navigator::follow(Route& route, vec3& feet, float& yaw, vec3
             if (pace < 1) turn(yaw,heading,dt,turnRate);
         }
     }
-    float budget = speed*dt*pace, traveled = 0;
+    const bool driven = rootBudget >= 0.f;
+    float budget = driven ? rootBudget*pace : speed*dt*pace, traveled = 0, rootUsed = 0;
     while (!stays && !route.holding && route.next < route.points.size()) {
         const auto waypoint = route.points[route.next];
         const vec3 d = waypoint.p-feet;
         const float length = glm::length(d);
         if (length < .001f) { ++route.next; continue; }
         if (budget <= 0) break;
-        const float amount = std::min({length,budget,.08f});
+        float unit = driven && !waypoint.climb ? glm::length(xz(d))/length : 1.f;
+        if (unit < .001f) unit = 1.f;
+        const float amount = std::min({length,driven ? budget/unit : budget,.08f});
+        const float cost = amount*unit;
         const vec3 p = feet+d*(amount/length);
         if (!(waypoint.climb ? clear(feet,p,traveler) : walk(feet,p,traveler))) {
             route.points.clear(); route.next = 0; route.retry = .25f;
             break;
         }
-        face(feet,yaw,p,amount/speed);
+        face(feet,yaw,p,driven ? cost*dt/rootBudget : amount/speed);
         feet = p;
-        budget -= amount;
+        budget -= cost;
         traveled += amount;
+        if (driven) rootUsed += cost;
     }
     route.moved = traveled > 0;
     const bool arrived = (route.door < 0 && !route.partial && !route.points.empty() && route.next == route.points.size()) || norm2(feet-goal) < .0064f;
-    return {arrived,traveled,door};
+    return {arrived,traveled,door,rootUsed};
+}
+
+float Navigator::displaceRoot(vec3& feet, vec2 world, Traveler traveler) const {
+    traveler.opens = false;
+    const float distance = glm::length(world);
+    if (distance == 0) return 0;
+    const vec2 direction = world/distance;
+    float traveled = 0;
+    while (traveled < distance) {
+        const float amount = std::min(.08f,distance-traveled);
+        const vec2 next = xz(feet)+direction*amount;
+        const float height = support(*room,next,feet.y+step+.001f,terrain);
+        if (height < feet.y-step-.001f) break;
+        const vec3 to = point(next,height);
+        if (!walk(feet,to,traveler)) {
+            const float rise = to.y-feet.y;
+            const auto onSlab = [&](vec3 end) {
+                return room->slabsAlong(xz(end),xz(end),0,[&](int i) {
+                    const auto& slab = room->slabs[i];
+                    return inside(xz(end),slab.low,slab.high) && std::abs(slab.top-end.y) < .001f;
+                });
+            };
+            if (rise == 0 || std::abs(rise) >= step+.001f || !(onSlab(feet) || onSlab(to))) break;
+            const vec3 corner = rise > 0 ? point(xz(feet),to.y) : point(xz(to),feet.y);
+            if (!clear(feet,corner,traveler) || !clear(corner,to,traveler) || !walk(to,to,traveler)) break;
+        }
+        feet = to;
+        traveled += amount;
+    }
+    return traveled;
 }
 
 // Escalada e voo. Nada abaixo roda nem ocupa memória enquanto só há quem ande no chão.
@@ -1444,6 +1479,11 @@ std::optional<Hold> Navigator::grip(vec3 feet, vec3 up, const Climber& climber) 
         return false;
     });
     return best;
+}
+
+float Navigator::rootFootGround(vec3 at) const {
+    const float top = support(*room, xz(at), at.y + step + .06f, terrain);
+    return top < at.y - .40f ? at.y : tread(*room, point(xz(at), top));
 }
 
 float Navigator::landing(vec3 feet) const {

@@ -147,11 +147,14 @@ RIDGE = struct.Struct('<II6f')
 
 
 def _ridges(number, mesh):
+    heights = mesh.vertices[:, 1]
+    if float(heights.max()) - float(heights.min()) < .5:
+        return
     points = mesh.vertices[:, :3].astype(np.float64)
+    if not np.isfinite(points).all():
+        return
     faces = mesh.indices.reshape(-1, 3)
     lo, hi = points.min(axis=0), points.max(axis=0)
-    if hi[1] - lo[1] < .5 or not np.isfinite(points).all():
-        return
     # Uma simplificação pode deixar uma fenda (triângulo vertical
     # eliminado). Só aceitamos discos orientados com borda retangular.
     a, b, c = points[faces].transpose(1, 0, 2)
@@ -253,5 +256,6 @@ def write(out, chunks, size, *, modern=False):
             out.write(np.ascontiguousarray(mesh.vertices).data)
         base = 0
         for _, mesh in chunk.parts:
-            out.write((mesh.indices + np.uint32(base)).data)
+            indices = mesh.indices + np.uint32(base) if base else np.ascontiguousarray(mesh.indices)
+            out.write(indices.data)
             base += len(mesh.vertices)

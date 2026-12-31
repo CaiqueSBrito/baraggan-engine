@@ -26,6 +26,7 @@ struct Downed {
     std::optional<ragdoll::Impulse> hit;   // Só conta para quem começa a cair neste quadro.
     bool resting{};                        // Já estava caído: aparece assentado, sem mostrar o tombo.
     bool bedded{};                         // Deitado num móvel: assenta de costas na altura de `feet`, com os pés para a frente.
+    std::shared_ptr<ragdoll::Placement> placement; // Queda já preparada para este apoio; adota-se uma vez.
 };
 // Os NPCs de `npcs` que caem agora: pose Caindo, sem andar. Onde o corpo está, e de onde ele cai.
 std::vector<Downed> downedIn(std::span<const PlacedActor> npcs);

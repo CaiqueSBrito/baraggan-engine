@@ -26,8 +26,8 @@ constexpr std::size_t maxHeld = 8;
 
 class SceneSounds final : public Sounds, public Domain {
 public:
-    explicit SceneSounds(const SceneStage& stage)
-        : systems_(stage.systems), targets_(stage.targets), acoustics_(stage.acoustics), audio_(stage.audio), view_(stage.view) {
+    SceneSounds(Systems& systems, SceneTargets& targets, Acoustics& acoustics, Audio& audio, const View& view)
+        : systems_(systems), targets_(targets), acoustics_(acoustics), audio_(audio), view_(view) {
         systems_.sounds = this;
     }
     ~SceneSounds() override { hush(); }
@@ -59,6 +59,13 @@ public:
     }
     void noise(const Target& at, float strength) override {
         if (const auto place = source(at); place && strength > 0) next_.push_back({*place, strength, at});
+    }
+    bool help(const Target& from, float strength) override {
+        if (from.kind != Target::Kind::Player && from.kind != Target::Kind::Npc) return false;
+        const auto point = targets_.at(from);
+        if (!point) return false;
+        if (strength > 0) next_.push_back({*point + vec3(0, 1, 0), strength, from, true});
+        return true;
     }
     float received(const Target& source, const Target& ear, float reach) const override {
         const auto from = targets_.middle(source), to = targets_.middle(ear);
@@ -185,6 +192,12 @@ private:
 
 } // namespace
 
-std::unique_ptr<Domain> openSounds(const SceneStage& stage) { return std::make_unique<SceneSounds>(stage); }
+std::unique_ptr<Domain> openSounds(Systems& systems, SceneTargets& targets, Acoustics& acoustics, Audio& audio, const View& view) {
+    return std::make_unique<SceneSounds>(systems, targets, acoustics, audio, view);
+}
+
+std::unique_ptr<Domain> openSounds(const SceneStage& stage) {
+    return openSounds(stage.systems, stage.targets, stage.acoustics, stage.audio, stage.view);
+}
 
 } // namespace venn

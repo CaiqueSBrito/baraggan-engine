@@ -613,7 +613,8 @@ class RuntimeActorsQualityCase(unittest.TestCase):
             src.write_text(ACTORS_PROBE_SRC, encoding='utf-8')
             env = probes.environment()
             cmd = _base_command(env)
-            sources = ('src/actors/actors.cpp', 'src/animation/gesture.cpp', 'src/animation/motion.cpp', src)
+            sources = ('src/actors/actors.cpp', 'src/animation/gesture.cpp', 'src/animation/motion.cpp',
+                       'src/animation/state_poses.cpp', src)
             objects = probes.compile_all(tmp / 'obj', [(cmd, s) for s in sources], env)
             exe = tmp / 'actors_motion_quality_probe'
             subprocess.run([cmd[0], '-pthread', '-Wl,--gc-sections', *map(str, objects), str(MESHOPT), '-o', str(exe)],

@@ -20,15 +20,27 @@ namespace venn {
 struct GPU;
 class Actors;
 class Rubble;
+class Sectors;
 struct ModelPose;
 struct Room;
+struct Scene;
 struct RoomAir;
 struct EditMesh;
 struct Resources;
 struct WorldDelta;
 struct HeightRect;
 
-enum Effect { Characters, Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, FogPass, Reflection, Lighting, Dust, Meter, DefocusPass, BloomPass, Resolve, EffectCount };
+enum Effect { Characters, SectorStreaming, Sun, Streaming, MainLamp, Lamp, Beam, Probe, Materials, Glass, FogPass, Reflection, Lighting, Dust, Meter, DefocusPass, BloomPass, Resolve, EffectCount };
+
+enum ProbeCause : uint32_t { ProbeForced = 1, ProbeState = 2, ProbeCadence = 4, ProbeLightning = 8,
+                             ProbeBodies = 16, ProbeShadows = 32, ProbeSectors = 64, ProbeInputs = 128, ProbeTravel = 256 };
+
+struct ShadowTrace {
+    static constexpr uint32_t maps = 3; // Próximo e os dois largos, nessa ordem.
+    std::array<uint32_t,maps> pixels{};
+    std::array<float,maps> ms{};
+    uint32_t probeCause = 0; // ProbeCause; zero quando a sonda foi aproveitada.
+};
 
 struct Metrics {
     std::string adapter;
@@ -42,6 +54,12 @@ struct Metrics {
     std::array<uint32_t,3> candidatesLod{};
     uint32_t sectorUploads{}, sectorEvictions{}, sectorMissing{}; // Blocos do exterior; ver Sectors.
     uint64_t sectorBytes{}, highTextureBytes{};
+    std::string_view climateFrom{}, climateTo{};
+    std::array<std::string_view,2> climateResident{};
+    float climateWeight{};
+    uint64_t climateBytes{};
+    uint32_t climateUploads{};
+    double climateReadMs{};
     uint32_t highTextureUploads{}, highTextureEvictions{};
     std::array<PoolStats,2> texturePools{};
     std::array<uint32_t,5> sectorVisible{};
@@ -50,6 +68,9 @@ struct Metrics {
     double cpuMs{}, gpuMs{};
     double shadowsMs{}, surfacesMs{}, lightingMs{}, resolveMs{};
     std::array<double,EffectCount> effects{};
+    bool detailed{}; // `effects` vale para o quadro de `gpuFrame`; ver Renderer::detailPasses.
+    uint32_t materials{}, shaders{}; // Materiais da cena e programas de shader prontos.
+    ShadowTrace shadowTrace;
     float centre{}; // Metros ao longo do olhar até o que está no centro da vista; zero sem View::gauge.
     uint64_t allocated{}, localUsage{}, localBudget{};
     uint64_t usagePeak{}, budgetLow{UINT64_MAX};
@@ -66,6 +87,8 @@ public:
     Renderer& operator=(const Renderer&) = delete;
     // Mesmo pacote e GPU, outra sala. Durante a preparação só os vínculos da candidata usam esta fachada.
     Renderer(Renderer& source, const Room& authored);
+    Renderer(Renderer& source, const char* package);
+    void preparePublication();
     void publishWorld() noexcept;
     View initial;
     Metrics metrics;
@@ -102,6 +125,7 @@ public:
     void refreshMemory();
     void reportMemory(); // Imprime residência e pico por classe de recurso.
     void enableProfile();
+    void detailPasses(bool on); // Mede cada passe a partir do próximo quadro, em vez de só os quatro grupos.
     void resetWork();
     Resources resources() const;
     // ImTextureID da imagem em que a cena é desenhada quando `View::area` está definido.
@@ -118,12 +142,15 @@ public:
     std::uint64_t uploadFeedTexture(std::uint32_t slot, std::uint32_t width, std::uint32_t height,
                                     const std::uint8_t* pixels);
 #ifdef VIGILIA_DEVELOPMENT
+    const Sectors& sectors() const;
     void reloadShaders();
     bool reloadScene();
 #endif
 private:
     struct State;
     struct Draft;
+    Scene& scene();
+    const Scene& scene() const;
     std::shared_ptr<State> state;
     std::shared_ptr<Draft> draft;
     std::shared_ptr<Room> residence;

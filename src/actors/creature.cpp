@@ -1,5 +1,7 @@
 #include "creature.hpp"
 #include "../render/renderer.hpp"
+#include "../world/weather.hpp"
+#include "../world/weather_exposure.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
@@ -216,19 +218,51 @@ float Ear::gain(const Acoustics& acoustics, vec3 ear, vec3 source, float range) 
 }
 
 float sensed(const Room& room, const View& view, const Acoustics* acoustics, Ear& ear, const Species::Organ& organ,
-             vec3 at, float yaw, vec3 source, float strength) {
+             vec3 at, float yaw, vec3 source, float strength, const WeatherConditions* weather) {
     const vec3 way = source-at;
     const float distance = glm::length(way);
+    float range = organ.range;
     strength /= 1+fading*distance;
-    if (distance >= organ.range || !(strength > organ.threshold)) return 0;
+    if (weather) {
+        if (organ.sense == Sense::Sight) {
+            const bool listenerExposed = weatherExposed(room,at);
+            const bool sourceExposed = weatherExposed(room,source);
+            if (listenerExposed || sourceExposed) {
+                const float exposure = listenerExposed && sourceExposed ? 1.f : .55f;
+                range = std::min(range,weather->visibility/exposure);
+                strength *= 1-.66f*std::clamp(distance*exposure/weather->visibility,0.f,1.f);
+            }
+        } else if (airborne(organ.sense) && weather->precipitation > 0) {
+            const bool listenerExposed = weatherExposed(room,at);
+            const bool sourceExposed = weatherExposed(room,source);
+            strength *= 1-.65f*weather->precipitation*(.7f*listenerExposed+.3f*sourceExposed);
+        } else if (organ.sense == Sense::Smell) {
+            const vec2 wind{weather->windX,weather->windZ};
+            const vec2 direction{at.x-source.x,at.z-source.z};
+            const float speed = glm::length(wind), separation = glm::length(direction);
+            if (speed > .1f && separation > .1f && weatherExposed(room,at) && weatherExposed(room,source)) {
+                const float amount = std::clamp(speed/8.f,0.f,1.f);
+                const float alignment = glm::dot(wind/speed,direction/separation);
+                const float along = std::max(0.f,alignment);
+                range *= std::lerp(1.f,.65f+.85f*along,amount);
+                strength *= std::lerp(1.f,.30f+2.20f*along*along,amount);
+            }
+        } else if (organ.sense == Sense::Temperature &&
+                   (weatherExposed(room,at) || weatherExposed(room,source))) {
+            strength *= std::clamp((36.f-weather->temperature)/22.f,.25f,1.35f);
+        }
+    }
+    if (distance >= range || !(strength > organ.threshold)) return 0;
     if (organ.angle < 360) {
         const float flat = glm::length(xz(way));
         if (flat > .001f && way.x*std::sin(yaw)+way.z*std::cos(yaw) < std::cos(organ.angle*pi/360)*flat) return 0;
     }
     if (!organ.through) return visible(room,view,at,source) ? strength : 0;
-    if (acoustics && airborne(organ.sense)) strength *= ear.gain(*acoustics,at,source,organ.range);
+    if (acoustics && airborne(organ.sense)) strength *= ear.gain(*acoustics,at,source,range);
     return strength > organ.threshold ? strength : 0;
 }
+
+int Percept::source() const { return sound(sense) ? -1 : token; }
 
 Wounds::Wounds(const Species& s) : species(&s), parts(s.parts.size()), life_(s.life) {}
 
@@ -693,7 +727,7 @@ bool Creature::met(const Species::Moment& moment, float seconds, float wound) co
     case Condition::Dark: return light_ <= v;
     case Condition::Light: return light_ >= v;
     case Condition::Presence: return std::ranges::any_of(percepts_,[&](const Percept& p) {
-        return p.presence >= 0 && !p.food && (v <= 0 || p.distance <= v);
+        return p.source() >= 0 && !p.food && (v <= 0 || p.distance <= v);
     });
     case Condition::Wound: return wound > 0 && wound >= v;
     case Condition::Silence: return hears() && quiet_ >= v;
@@ -758,7 +792,7 @@ float Creature::power(int index) const {
 }
 bool Creature::feared(int presence) const {
     return hurt_ > 0 || wary_ || std::ranges::any_of(memory_,[&](const Memory& m) {
-        return m.keep == Keep::Threat && m.presence == presence;
+        return m.keep == Keep::Threat && m.token == presence;
     });
 }
 void Creature::perceive(const World& world, float dt) {
@@ -776,40 +810,47 @@ void Creature::perceive(const World& world, float dt) {
     for (const auto& organ : species_->senses) {
         const float gain = acuity(organ.sense);
         if (gain <= 0) continue;
-        const auto notice = [&](int presence, vec3 source, float strength, bool food) {
-            strength = sensed(world.room,world.view,world.acoustics,ear_,organ,at,yaw_,source,strength*gain);
+        const auto notice = [&](int presence, vec3 source, float strength, bool food, std::size_t helpPulse = 0, int token = -1) {
+            strength = sensed(world.room,world.view,world.acoustics,ear_,organ,at,yaw_,source,strength*gain,world.weather);
             if (strength <= 0) return;
-            percepts_.push_back({presence,organ.sense,strength,glm::distance(at,source),source,false,food});
+            percepts_.push_back({presence,organ.sense,strength,glm::distance(at,source),source,false,food,helpPulse});
+            percepts_.back().token = sound(organ.sense) ? -1 : token;
             heard |= sound(organ.sense);
             if (sound(organ.sense) && strength >= loud) deafened_ = deafSeconds;
         };
         if (listening || !airborne(organ.sense)) for (const auto& presence : world.presences)
             for (const auto& emission : presence.emits) if (emission.sense == organ.sense)
-                notice(presence.id,presence.point,emission.strength,!presence.food.empty());
+                notice(presence.id,presence.point,emission.strength,!presence.food.empty(),0,presence.token);
         if (organ.sense == Sense::Hearing || organ.sense == Sense::Vibration)
-            for (const auto& noise : world.noises) notice(-1,noise.point,noise.loudness,false);
+            for (const auto& noise : world.noises)
+                notice(-1,noise.point,noise.loudness,false,organ.sense == Sense::Hearing ? noise.helpPulse : 0);
     }
     quiet_ = heard ? 0 : quiet_+dt;
 
     std::erase_if(memory_,[&](Memory& m) { return m.keep != Keep::Place && (m.left -= dt) <= 0; });
     for (auto& p : percepts_) {
-        p.threat = p.presence >= 0 && !p.food && feared(p.presence);
-        if (p.food) { remember(Keep::Place,p); continue; }
+        const int source = p.source();
+        p.threat = source >= 0 && !p.food && feared(source);
+        if (p.food && source >= 0) { remember(Keep::Place,p); continue; }
         if (sound(p.sense)) remember(Keep::Sound,p);
-        if (p.presence >= 0) remember(Keep::Position,p);
+        if (source >= 0) remember(Keep::Position,p);
         if (p.threat) remember(Keep::Threat,p);
     }
 }
 void Creature::remember(Keep keep, const Percept& p) {
     if (!species_->keeps[size_t(keep)]) return;
-    auto known = std::ranges::find_if(memory_,[&](const Memory& m) { return m.keep == keep && m.presence == p.presence; });
+    const int source = p.source();
+    auto known = std::ranges::find_if(memory_,[&](const Memory& m) {
+        return m.keep == keep && m.token == source;
+    });
     if (known == memory_.end()) {
         if (memory_.size() == memoryLimit) memory_.erase(std::ranges::min_element(memory_,{},&Memory::left));
-        memory_.push_back({keep,p.sense,p.presence,p.point,species_->memorySeconds,false});
+        memory_.push_back({keep,p.sense,source < 0 ? -1 : p.presence,p.point,species_->memorySeconds,false,source});
         return;
     }
     if (norm2(known->point-p.point) > 1) known->examined = false;
     known->sense = p.sense;
+    known->presence = source < 0 ? -1 : p.presence;
     known->point = p.point;
     known->left = species_->memorySeconds;
 }
@@ -826,16 +867,17 @@ int Creature::habit(vec3 at, ivec3 cell) {
 void Creature::learn(const OriginFrame& frame) {
     const Percept* strongest = nullptr;
     for (const auto& p : percepts_) {
-        if (p.presence < 0 || p.food) continue;
+        if (p.source() < 0 || p.food) continue;
         if (!strongest || p.strength > strongest->strength) strongest = &p;
-        auto track = std::ranges::find(tracks_,p.presence,&Track::presence);
+        auto track = std::ranges::find(tracks_,p.source(),&Track::token);
+        if (track != tracks_.end()) track->presence = p.presence;
         const ivec3 cell = habitCell(p.point,frame);
         if (track != tracks_.end() && habits_[track->habit].cell == cell) continue;
         const int now = habit(p.point,cell);
         if (now < 0) continue;
         if (track == tracks_.end()) {
             if (tracks_.size() == trackLimit) tracks_.erase(tracks_.begin());
-            tracks_.push_back({p.presence,now});
+            tracks_.push_back({p.presence,now,p.source()});
             continue;
         }
         const int from = std::exchange(track->habit,now);
@@ -843,14 +885,17 @@ void Creature::learn(const OriginFrame& frame) {
         if (passage != passages_.end()) ++passage->count;
         else if (passages_.size() < passageLimit) passages_.push_back({from,now,1});
     }
-    if (strongest) prey_ = strongest->presence;
+    if (strongest) {
+        prey_ = strongest->presence;
+        preyToken_ = strongest->source();
+    }
 }
 int Creature::frequented() const {
     const auto best = std::ranges::max_element(habits_,{},&Habit::count);
     return best == habits_.end() ? -1 : int(best-habits_.begin());
 }
 int Creature::expected() const {
-    const auto track = std::ranges::find(tracks_,prey_,&Track::presence);
+    const auto track = preyToken_ < 0 ? tracks_.end() : std::ranges::find(tracks_,preyToken_,&Track::token);
     const int from = track == tracks_.end() ? -1 : track->habit;
     int best = -1, most = 0;
     for (const auto& p : passages_) if (p.from == from && p.count > most) best = p.to, most = p.count;
@@ -863,14 +908,17 @@ Creature::Cue Creature::cue(When when) const {
     const Percept* strongest = nullptr;
     for (const auto& p : percepts_) {
         const bool fits = when == When::Sound ? sound(p.sense)
-            : when == When::Sight ? p.sense == Sense::Sight && p.presence >= 0
+            : when == When::Sight ? p.sense == Sense::Sight && p.source() >= 0
             : when == When::Threat || when == When::Wound ? p.threat
-            : when == When::Presence ? p.presence >= 0 : true;
+            : when == When::Presence ? p.source() >= 0 : true;
         if (fits && !p.food && (!strongest || p.strength > strongest->strength)) strongest = &p;
     }
-    if (strongest) return {true,false,strongest->presence,strongest->sense,strongest->point};
+    if (strongest) return {true,false,strongest->source() < 0 ? -1 : strongest->presence,
+                           strongest->sense,strongest->point,strongest->source()};
     const Memory* latest = nullptr;
     for (const auto& m : memory_) {
+        // Um save anterior pode ter confundido uma emissão ordinária com uma fonte conhecida.
+        if ((sound(m.sense) && m.keep != Keep::Sound) || (m.keep == Keep::Threat && m.token < 0)) continue;
         const bool fits = when == When::Sound ? m.keep == Keep::Sound
             : when == When::Sight ? m.keep == Keep::Position && m.sense == Sense::Sight
             : when == When::Threat || when == When::Wound ? m.keep == Keep::Threat
@@ -878,7 +926,7 @@ Creature::Cue Creature::cue(When when) const {
             : m.keep == Keep::Sound || m.keep == Keep::Position || m.keep == Keep::Threat;
         if (fits && (!latest || m.left > latest->left)) latest = &m;
     }
-    if (latest) return {true,true,latest->presence,latest->sense,latest->point};
+    if (latest) return {true,true,latest->token < 0 ? -1 : latest->presence,latest->sense,latest->point,latest->token};
     return {};
 }
 bool Creature::holds(When when) const {
@@ -1109,19 +1157,24 @@ bool Creature::beginAttack(const World& world) {
         const Percept* target = nullptr;
         float nearest = skill.range;
         for (const auto& p : percepts_) {
-            if (p.presence < 0 || p.food || !(p.threat || hunting(decision_.conduct)) ||
-                (skill.sense && *skill.sense != p.sense)) continue;
+            if (p.food || (skill.sense && *skill.sense != p.sense)) continue;
+            // A defesa prevista por um órgão pode mirar o ponto do corpo ouvido, sem identificar a vítima.
+            if (p.source() < 0) {
+                if (p.presence < 0 || hurt_ <= 0 || skill.sense != p.sense) continue;
+            } else if (!(p.threat || hunting(decision_.conduct))) continue;
             const float distance = glm::distance(at,p.point);
             if (distance > nearest || !visible(world.room,world.view,at,p.point)) continue;
             nearest = distance;
             target = &p;
         }
         if (!target) continue;
-        attack_ = {{Strike::Phase::Windup},int(i),target->presence,target->point,feet_,feet_};
-        decision_ = {Decision::Act::Attack,decision_.conduct,decision_.when,true,false,target->presence,target->sense,target->point};
+        const int source = target->source();
+        const int physical = source < 0 ? -1 : target->presence;
+        attack_ = {{Strike::Phase::Windup},int(i),physical,target->point,feet_,feet_,source};
+        decision_ = {Decision::Act::Attack,decision_.conduct,decision_.when,true,false,physical,target->sense,target->point,source};
         auto& event = emit(Event::Kind::Warning);
         event.skill = int(i);
-        event.presence = target->presence;
+        event.presence = physical;
         event.point = target->point;
         if (skill.noisy) emit(Event::Kind::Noise).amount = loud;
         return true;
@@ -1135,7 +1188,9 @@ bool Creature::attackStep(const World& world, float dt) {
     const auto& skill = species_->skills[attack_.skill];
     if (strike.phase == Phase::Windup) {
         // Mira onde percebe o alvo; se o perde, no último ponto percebido.
-        for (const auto& p : percepts_) if (p.presence == attack_.target) attack_.point = p.point;
+        if (attack_.token >= 0)
+            for (const auto& p : percepts_) if (p.source() == attack_.token && (!skill.sense || *skill.sense == p.sense))
+                attack_.point = p.point;
         decision_.point = attack_.point;
         look(attack_.point,dt);
         const vec3 at = organ();
@@ -1198,8 +1253,11 @@ void Creature::wander(const World& world, float pace, float dt) {
         for (int i = 0; way && i < 6 && !task_.set; ++i) {
             const float angle = random()*2*pi, reach = roam_*std::sqrt(random());
             vec3 p = home_+vec3(std::sin(angle),0,std::cos(angle))*reach;
-            const float y = support(world.room,xz(p),home_.y+.1f,world.terrain);
-            if (!(std::abs(y-home_.y) < .5f)) continue;
+            // Ao ar livre, a ronda acompanha a encosta; num cômodo, não muda de andar.
+            const auto* grid = world.room.zone(home_+vec3(0,.1f,0)) ? nullptr : world.room.heightGrid.get();
+            const auto slope = grid ? grid->sample(world.room.terrainXZ(xz(p))) : std::nullopt;
+            const float y = support(world.room,xz(p),(slope ? slope->height : home_.y)+.1f,world.terrain);
+            if (!(std::abs(y-home_.y) < (slope ? std::max(.5f,reach) : .5f))) continue;
             p.y = y;
             task_.set = world.navigation.walk(p,p,way->traveler);
             task_.goal = p;
@@ -1224,12 +1282,13 @@ void Creature::routine(const World& world, float pace, float dt) {
     case Species::Chore::Return: walk(world,ground(world,home_),pace,dt); break;
     case Species::Chore::Feed: {
         const Percept* meal = nullptr;
-        for (const auto& p : percepts_) if (p.food && (!meal || p.strength > meal->strength)) meal = &p;
+        for (const auto& p : percepts_) if (p.source() >= 0 && p.food && (!meal || p.strength > meal->strength)) meal = &p;
         if (meal) {
             const bool there = glm::distance(xz(meal->point),xz(feet_)) <= species_->model.radius+reachable &&
                 std::abs(meal->point.y-feet_.y) < 1.5f;
-            if (there && task_.step != meal->presence+1) {
+            if (there && task_.feedToken != meal->source()) {
                 task_.step = meal->presence+1;
+                task_.feedToken = meal->source();
                 auto& event = emit(Event::Kind::Feed);
                 event.presence = meal->presence;
                 event.point = meal->point;
@@ -1256,7 +1315,9 @@ bool Creature::chase(const World& world, const Cue& cue, float pace, float dt) {
     // Chegou aonde lembrava e não há ninguém: aquela pista acabou.
     if (step == Walk::Arrived && cue.remembered)
         std::erase_if(memory_,[&](const Memory& m) {
-            return m.presence == cue.presence && (m.keep == Keep::Position || m.keep == Keep::Sound || m.keep == Keep::Threat);
+            if (m.keep != Keep::Position && m.keep != Keep::Threat) return false;
+            if (cue.token >= 0) return m.token == cue.token;
+            return m.token < 0 && m.sense == cue.sense && m.point == cue.point;
         });
     return true;
 }
@@ -1347,7 +1408,7 @@ bool Creature::scheme(const World& world, float pace, float dt) {
         emit(Event::Kind::Trace); // O preparativo mostra o que ela espera.
     }
     if (scheme_.ready && std::ranges::any_of(percepts_,[&](const Percept& p) {
-        return p.presence >= 0 && !p.food && glm::distance(p.point,scheme_.point) < 3;
+        return p.source() >= 0 && !p.food && glm::distance(p.point,scheme_.point) < 3;
     })) scheme_.active = false;
     else if (step != Walk::Moving && (scheme_.left -= dt) <= 0) {
         scheme_.active = false;
@@ -1364,7 +1425,12 @@ bool Creature::perform(const World& world, const Species::Behaviour& b, Cue& cue
     case Conduct::InvestigateSound:
         cue = this->cue(When::Sound);
         if (!cue.found) return false;
-        if (walk(world,ground(world,cue.point),b.pace,dt) != Walk::Moving) look(cue.point,dt);
+        aim_ = cue.point;
+        if (const auto result = walk(world,ground(world,cue.point),b.pace,dt); result != Walk::Moving) {
+            look(cue.point,dt);
+            if (result == Walk::Arrived && cue.remembered)
+                std::erase_if(memory_,[&](const Memory& m) { return m.keep == Keep::Sound && m.point == cue.point; });
+        }
         return true;
     case Conduct::Approach: return chase(world,cue,b.pace,dt);
     case Conduct::Avoid:
@@ -1419,7 +1485,7 @@ bool Creature::perform(const World& world, const Species::Behaviour& b, Cue& cue
         for (auto& m : memory_)
             if (!m.examined && (m.keep == Keep::Sound || m.keep == Keep::Position) && (!clue || m.left > clue->left)) clue = &m;
         if (!clue) return false;
-        cue = {true,true,clue->presence,clue->sense,clue->point};
+        cue = {true,true,clue->token < 0 ? -1 : clue->presence,clue->sense,clue->point,clue->token};
         const auto step = walk(world,ground(world,clue->point),b.pace,dt);
         if (step == Walk::Moving) return true;
         clue->examined = true;
@@ -1457,7 +1523,7 @@ bool Creature::run(const World& world, const Species::Behaviour& b, float dt) {
         task_ = before;
         return false;
     }
-    decision_ = {Decision::Act::Conduct,b.conduct,b.when,found.found,found.remembered,found.presence,found.sense,aim_};
+    decision_ = {Decision::Act::Conduct,b.conduct,b.when,found.found,found.remembered,found.presence,found.sense,aim_,found.token};
     return true;
 }
 void Creature::decide(const World& world, float dt) {
@@ -1467,7 +1533,7 @@ void Creature::decide(const World& world, float dt) {
         reacts |= b.when == When::Threat;
         if (!holds(b.when)) continue;
         if (b.conduct == Conduct::LearnHabits) learn(world.view.origin);
-        if (b.conduct == Conduct::RecognizeThreat) for (auto& p : percepts_) if (p.presence >= 0 && !p.food) {
+        if (b.conduct == Conduct::RecognizeThreat) for (auto& p : percepts_) if (p.source() >= 0 && !p.food) {
             p.threat = true;
             remember(Keep::Threat,p);
         }
@@ -1726,6 +1792,38 @@ template<class Self, class Archive> void Creature::fields(Self& self, Archive& a
     });
     a.field("pose",self.pose_);
 }
+template<class Self, class F>
+void Creature::eachSource(Self& self, F visit) {
+    visit(self.preyToken_);
+    visit(self.attack_.token);
+    visit(self.decision_.token);
+    visit(self.task_.feedToken);
+    for (auto& p : self.percepts_) visit(p.token);
+    for (auto& m : self.memory_) visit(m.token);
+    for (auto& t : self.tracks_) visit(t.token);
+}
+void Creature::perceivedSources(std::vector<int>& out) const {
+    out.clear();
+    out.reserve(4 + percepts_.size() + memory_.size() + tracks_.size());
+    eachSource(*this,[&](int token) { out.push_back(token); });
+}
+void Creature::restorePerceivedSources(std::span<const int> values) {
+    if (values.empty()) {
+        eachSource(*this,[](int& token) { token = -1; });
+        return;
+    }
+    if (values.size() != 4 + percepts_.size() + memory_.size() + tracks_.size() ||
+        std::ranges::any_of(values,[](int token) { return token < -1; })) broken("fontes percebidas incompatíveis");
+    std::size_t i = 4;
+    for (const auto& p : percepts_)
+        if (const int token = values[i++]; token >= 0 && (p.presence < 0 || sound(p.sense)))
+            broken("ruído não tem fonte reconhecida");
+    for (const auto& m : memory_)
+        if (const int token = values[i++]; token >= 0 && (m.presence < 0 || m.keep == Keep::Sound || sound(m.sense)))
+            broken("lembrança anônima não tem fonte reconhecida");
+    i = 0;
+    eachSource(*this,[&](int& token) { token = values[i++]; });
+}
 void Creature::save(Json& out, const OriginFrame& frame) const {
     out = Json::object();
     out["especie"] = species_->id;
@@ -1781,6 +1879,8 @@ void Creature::restore(const Json& in, const OriginFrame& frame) {
     next.hosted_ = false;
     next.hidden_ = false;
     fields(next,reader,frame);
+    next.restorePerceivedSources({});
+    for (auto& percept : next.percepts_) percept.helpPulse = 0;
     if (const auto found = in.find("ordem"); found != in.end()) {
         if (!found->is_object()) broken("ordem deve ser objeto");
         const auto modeIt = found->find("modo");

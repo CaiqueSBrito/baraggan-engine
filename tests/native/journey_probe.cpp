@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <iostream>
 #include <map>
+#include <stdexcept>
 #include <vector>
 
 using nlohmann::json;
@@ -39,9 +40,22 @@ int main() {
                                                [&](std::string_view one) { return std::ranges::contains(npcs, one); }, traces,
                                                args.value("primeiro", false)};
                 json world = args.value("mundo", json::object()), knowledge = args.value("saber", json::object()), scene = args.at("cena");
-                if (args.value("guardar", false)) journey::harvest(world, knowledge, scene, context);
-                else journey::overlay(scene, world, knowledge, context, args.value("mesmaPlanta", true));
-                out.push_back({{"cena", scene}, {"mundo", world}, {"saber", knowledge}});
+                const bool withVehicle = args.contains("veiculo"); json vehicle = withVehicle ? args.at("veiculo") : json(); std::string refusal;
+                try {
+                    if (args.value("guardar", false)) {
+                        if (withVehicle) journey::captureCargo(vehicle,scene,id);
+                        journey::harvest(world, knowledge, scene, context);
+                    } else {
+                        journey::overlay(scene, world, knowledge, context, args.value("mesmaPlanta", true));
+                        if (withVehicle) journey::restoreCargo(vehicle,scene);
+                    }
+                } catch (const std::invalid_argument& cause) {
+                    if (!withVehicle) throw;
+                    refusal = cause.what();
+                }
+                json result{{"cena",scene},{"mundo",world},{"saber",knowledge}};
+                if (withVehicle) result.update({{"veiculo",vehicle},{"recusa",refusal}});
+                out.push_back(std::move(result));
                 continue;
             }
             if (op == "impactos" || op == "golpes") {

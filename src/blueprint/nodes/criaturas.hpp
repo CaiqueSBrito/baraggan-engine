@@ -1,5 +1,8 @@
 #pragma once
 
+#include "../../actors/habitat.hpp"
+#include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -15,8 +18,11 @@ struct BeastState {
     std::string_view activity;
 };
 
-// Criaturas da cena, vistas pelos nós. Cada operação devolve vazio em sucesso ou a causa do erro.
+// Criaturas da cena, vistas pelos nós. Operações com resposta de texto devolvem vazio em sucesso.
 struct Beasts {
+    // Consulta somente o catálogo do projeto, por origem e ID autorado. Nunca interpreta caminhos do arquivo salvo.
+    using TransportCatalog = std::function<std::optional<Habitat::Member>(std::string_view, std::string_view)>;
+    virtual void transportCatalog(TransportCatalog resolver) = 0;
     virtual ~Beasts() = default;
     virtual std::string state(const Target& creature, BeastState& out) const = 0;
     virtual std::string harm(const Target& creature, float damage, std::string_view agent, std::string_view part) = 0;
@@ -30,7 +36,8 @@ struct Beasts {
     // Compartimento do veículo: guarda a criatura presa ou morta até `reach` metros de `near`, com até `limit` kg, e a
     // devolve em `feet`.
     virtual std::string stow(glm::vec3 near, float reach, float limit, std::string& id, float& mass) = 0;
-    virtual std::string unstow(std::string_view id, glm::vec3 feet) = 0;
+    enum class Unstow { Landed, Blocked, Missing };
+    virtual Unstow unstow(std::string_view id, glm::vec3 feet) = 0;
 };
 
 std::span<const NodeEntry> creatureNodes();

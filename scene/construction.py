@@ -54,6 +54,8 @@ def source(doc, root):
     data = house.read_json(doc.path.parent / spec['plan'])
     if 'construction' in spec:
         replace(data, spec['construction'])
+    if 'color' in spec:
+        data['facade'] = spec['color']
     return data, spec
 
 

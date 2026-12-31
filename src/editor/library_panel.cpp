@@ -374,7 +374,9 @@ void LibraryPanel::vehicleReply(const std::string& op, Json result) {
         vehicleFile = result.at("file").get<std::string>();
         vehicleData.erase("trial");
         vehicleData["pivots"] = std::move(result["pivots"]);
-        vehicleNote = std::to_string(result.at("triangles").get<size_t>()) +
+        vehicleData["materials"] = std::move(result["materials"]);
+        vehicleData["bounds"] = std::move(result["bounds"]);
+        vehicleNote = "Modelo em proposta — " + std::to_string(result.at("triangles").get<size_t>()) +
             " triângulos. Escolha os nós em Modelo e peças e clique em Ensaiar.";
         for (const auto& warning : result.at("warnings")) vehicleNote += " "+text(warning);
     } else if (op == "preview") {
@@ -384,7 +386,9 @@ void LibraryPanel::vehicleReply(const std::string& op, Json result) {
     } else {
         vehicleData = std::move(result);
         vehicleFile.clear();
-        vehicleNote = op == "show" ? "" : op == "undo" ? "Alteração desfeita." : "Veículo salvo no projeto.";
+        vehicleNote = op == "show" ? "" : op == "undo" ?
+            "Alteração desfeita. Para testar com a ficha do disco, reabra o projeto." :
+            "Veículo salvo no projeto. Para testar com a ficha do disco, reabra o projeto.";
     }
 }
 
@@ -422,9 +426,11 @@ Json LibraryPanel::vehiclePanel() {
     if (ui::primary("Salvar veículo")) return send("apply");
     if (!vehicleNote.empty()) ImGui::TextWrapped("%s",vehicleNote.c_str());
     ImGui::Text("%s",text(data,"nome").c_str());
-    ImGui::SameLine();
-    ImGui::TextWrapped("%s",vehicleFile.empty() ? text(data,"modelo").c_str() : vehicleFile.c_str());
+    ImGui::TextWrapped("Modelo publicado: %s",text(data,"modelo").c_str());
+    if (!vehicleFile.empty()) ImGui::TextWrapped("Em proposta: %s",vehicleFile.c_str());
+    if (data.contains("conducao")) ImGui::Text("ID persistente: %s",text(data.at("conducao"),"id").c_str());
     bool changed = false;
+    Json route;
     auto number = [&](Json& field, const char* name) {
         float value = field.get<float>();
         ImGui::SetNextItemWidth(px(120));
@@ -445,8 +451,9 @@ Json LibraryPanel::vehiclePanel() {
         auto& d = data.at("conducao");
         if (ImGui::BeginTabItem("Direção")) {
             if (const auto& t = field(vehicleData,"trial"); t.is_object()) {
-                ImGui::TextWrapped("Do modelo: entre-eixos %.2f m   /   roda %.3f m   /   raio de curva %.2f m",
-                            t.at("wheelbase").get<double>(),t.at("radius").get<double>(),t.at("turn").get<double>());
+                ImGui::TextWrapped("Do modelo: entre-eixos %.2f m / raio da roda %.3f m",
+                            t.at("wheelbase").get<double>(),t.at("radius").get<double>());
+                ImGui::Text("Raio de curva teórico %.2f m",t.at("turn").get<double>());
                 ImGui::TextDisabled("Limite teórico por marcha (km/h)");
                 for (const auto& speed : t.at("kmh")) {
                     ImGui::SameLine();
@@ -464,8 +471,7 @@ Json LibraryPanel::vehiclePanel() {
                 const std::pair<const char*,const char*> fields[] = {
                     {"mass","Massa (kg)"},{"load","Carga útil (kg)"},{"torque","Torque (Nm)"},{"brake","Freio (N)"},
                     {"suspension","Curso (m)"},{"spring","Mola (N/m)"},{"damping","Amortecimento (Ns/m)"},{"response","Resposta (1/s)"},
-                    {"idle","Lenta (rpm)"},{"redline","Limite (rpm)"},{"final_drive","Diferencial"},{"reverse","Ré"},
-                    {"motor_hz","Motor (Hz)"},{"horn_hz","Buzina (Hz)"}};
+                    {"idle","Lenta (rpm)"},{"redline","Limite (rpm)"},{"final_drive","Diferencial"},{"reverse","Ré"}};
                 for (auto [key,name] : fields) { ImGui::TableNextColumn(); number(d.at(key),name); }
                 int gear = 1;
                 for (auto& ratio : d.at("gears")) {
@@ -486,11 +492,51 @@ Json LibraryPanel::vehiclePanel() {
             }
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem("Sons")) {
+            ImGui::TextWrapped("Síntese do veículo. O motor acompanha a rotação.");
+            number(d.at("motor_hz"),"Motor (Hz na lenta)");
+            number(d.at("horn_hz"),"Buzina (Hz)");
+            ImGui::EndTabItem();
+        }
         if (ImGui::BeginTabItem("Cabine e carga")) {
+            if (field(vehicleData,"trial").is_object()) {
+                const auto& volume = data.at("volume");
+                const auto& center = volume.at("centro");
+                const auto& half = volume.at("meias");
+                const auto& cargo = d.at("cargo");
+                const auto& hold = d.at("hold");
+                const float cx = center[0].get<float>(), cz = center[1].get<float>();
+                const float hx = half[0].get<float>(), hz = half[1].get<float>();
+                const float ax = cargo[0].get<float>(), az = cargo[2].get<float>();
+                const float bx = hold[0].get<float>(), bz = hold[2].get<float>();
+                const float minX = std::min({cx-hx,ax,bx}), maxX = std::max({cx+hx,ax,bx});
+                const float minZ = std::min({cz-hz,az,bz}), maxZ = std::max({cz+hz,az,bz});
+                const float width = std::max(px(40),ImGui::GetContentRegionAvail().x);
+                const float height = px(180), pad = px(12);
+                const float scale = std::min((width-2*pad)/std::max(maxX-minX,.01f),
+                                             (height-2*pad)/std::max(maxZ-minZ,.01f));
+                const ImVec2 origin = ImGui::GetCursorScreenPos();
+                const auto project = [&](float x, float z) {
+                    return ImVec2(origin.x+width*.5f+(x-(minX+maxX)*.5f)*scale,
+                                  origin.y+height*.5f+(z-(minZ+maxZ)*.5f)*scale);
+                };
+                auto* draw = ImGui::GetWindowDrawList();
+                const ImU32 accessColor = ImGui::GetColorU32(ui::accent);
+                const ImU32 holdColor = ImGui::GetColorU32(ui::notice);
+                draw->AddRect(project(cx-hx,cz-hz),project(cx+hx,cz+hz),ImGui::GetColorU32(ImGuiCol_Text));
+                draw->AddCircleFilled(project(ax,az),px(5),accessColor);
+                const auto inside = project(bx,bz);
+                draw->AddRectFilled({inside.x-px(5),inside.y-px(5)},{inside.x+px(5),inside.y+px(5)},holdColor);
+                ImGui::Dummy({width,height});
+                ImGui::TextColored(ui::accent,"Círculo: acesso externo à caçamba");
+                ImGui::TextColored(ui::notice,"Quadrado: centro da carga");
+                ImGui::TextDisabled("Planta: +X à direita, +Z para baixo.");
+            } else ImGui::TextDisabled("Ensaiar para conferir as posições");
+            ImGui::TextWrapped("Acesso: interação e descarga. Centro da carga: peso e suspensão.");
             ImGui::TextDisabled("Pontos locais em metros. X para a frente, Y para cima.");
             const std::pair<const char*,const char*> points[] = {
                 {"eye","Olhos"},{"seat","Motorista"},{"passenger","Passageiro"},{"exit","Desembarque"},
-                {"cargo","Acesso à caçamba"},{"hold","Compartimento"},{"shoulder","Sobre o ombro"},
+                {"cargo","Acesso externo à caçamba"},{"hold","Centro da carga"},{"shoulder","Sobre o ombro"},
                 {"chase","Câmera externa"},{"com","Centro de massa"},{"shift","Alavanca"}};
             for (auto [key,name] : points) vector(d.at(key),name);
             for (int i = 0; i < 2; ++i) {
@@ -500,8 +546,22 @@ Json LibraryPanel::vehiclePanel() {
             }
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem("Chegada e vaga")) {
+            ImGui::TextWrapped("A chegada a pé ou embarcada e a vaga pertencem ao manifesto da ocorrência, não ao veículo.");
+            if (ImGui::Button("Abrir Ponto de chegada")) route = {{"op","vehicle_arrival"}};
+            ImGui::TextWrapped("Terminal: ./bar occurrence parking para a vaga; ./bar occurrence save para o manifesto.");
+            ImGui::EndTabItem();
+        }
     }
     if (ImGui::BeginTabItem("Modelo e peças")) {
+        if (const auto& bounds = field(vehicleData,"bounds"); bounds.is_array()) {
+            ImGui::Text("Dimensões do GLB: %.2f × %.2f × %.2f m",
+                        bounds[1][0].get<double>()-bounds[0][0].get<double>(),
+                        bounds[1][1].get<double>()-bounds[0][1].get<double>(),
+                        bounds[1][2].get<double>()-bounds[0][2].get<double>());
+            ImGui::TextDisabled("+X frente, +Y acima");
+        }
+        ImGui::TextWrapped("Do GLB: nós, materiais e pivôs. Ajustes: posição base, volume, eixos e cursos.");
         vector(data.at("posicao"),"Posição de origem");
         auto& volume = data.at("volume");
         vector(volume.at("centro"),"Centro XZ");
@@ -511,7 +571,21 @@ Json LibraryPanel::vehiclePanel() {
         auto& glass = data.at("vidro");
         for (size_t i = 0; i < glass.size(); ++i) {
             ImGui::PushID(int(i));
-            changed |= inputText(" Vidro","Material",glass[i].get_ref<std::string&>(),px(220));
+            const auto& materials = field(vehicleData,"materials");
+            auto& material = glass[i].get_ref<std::string&>();
+            if (!vehicleFile.empty() && materials.is_array() && !materials.empty()) {
+                ImGui::SetNextItemWidth(px(220));
+                if (ImGui::BeginCombo(" Vidro",material.empty() ? "Escolher material" : material.c_str())) {
+                    for (const auto& option : materials) {
+                        const auto& name = option.get_ref<const std::string&>();
+                        if (ImGui::Selectable(name.c_str(),name == material)) {
+                            material = name;
+                            changed = true;
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+            } else changed |= inputText(" Vidro","Material",material,px(220));
             ImGui::SameLine();
             const bool remove = ImGui::Button("Remover vidro");
             ImGui::PopID();
@@ -577,19 +651,26 @@ Json LibraryPanel::vehiclePanel() {
         vehicleData.erase("trial");
         vehicleNote = "Ajustes não salvos.";
     }
-    return {};
+    return route;
 }
 
 Json LibraryPanel::draw(const Contents& contents) {
-    constexpr const char* names[Categories] = {"Modelos","Prefabs","Materiais","Sons","Blueprints","Prontos","Criaturas","Personagens","Veículos","Animações"};
+    constexpr const char* names[Categories] = {"Modelos","Prefabs","Materiais","Sons","Blueprints","Prontos","Criaturas","Personagens","Veículos","Animações","Inteligência"};
     Json action;
     ImGui::PushID("biblioteca");
-    constexpr const char* icons[Categories] = {ICON_BOX,ICON_BOXES,ICON_PALETTE,ICON_AUDIO_LINES,ICON_WORKFLOW,"",ICON_BUG,ICON_USERS,ICON_ROUTE,ICON_PLAY};
+    constexpr const char* icons[Categories] = {ICON_BOX,ICON_BOXES,ICON_PALETTE,ICON_AUDIO_LINES,ICON_WORKFLOW,"",ICON_BUG,ICON_USERS,ICON_ROUTE,ICON_PLAY,ICON_WORKFLOW};
     if (ImGui::BeginChild("##categorias",{px(136),0}))
         for (int i = 0; i < Categories; ++i) {
             if (i == Ready) continue; // É a segunda aba de Blueprints.
             const bool current = open == i || (i == Blueprints && open == Ready);
             if (ui::row(names[i],current,{.icon = icons[i]}) && !current) open = i;
+            if (i == Characters && open == Animations && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                const auto* payload = ImGui::GetDragDropPayload();
+                if (payload && payload->IsDataType("VENN_CLIP") &&
+                    ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem |
+                                         ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_NoSharedDelay))
+                    open = Characters;
+            }
         }
     ImGui::EndChild();
     ImGui::SameLine();
@@ -600,10 +681,19 @@ Json LibraryPanel::draw(const Contents& contents) {
 }
 
 Json LibraryPanel::items(const Contents& contents) {
+    if (open == Intelligence) {
+        Json action = intelligence.draw();
+        if (action.is_object()) return {{"op","intelligence"},{"request",std::move(action)}};
+        return {};
+    }
     constexpr const char* hints[Categories] = {"Buscar modelo","Buscar prefab","Buscar material","Buscar som","Buscar blueprint","Buscar blueprint pronto","Buscar criatura","Buscar personagem"};
     if (open == Vehicles) return vehiclePanel();
     if (open == Animations) return animations.draw();
-    if (open == Characters) return contents.cast ? contents.cast->draw(contents.blocked) : Json{};
+    if (open == Characters) {
+        Json action = contents.cast ? contents.cast->draw(contents.blocked) : Json{};
+        if (!action.is_null() && action.value("op", "") == "animation") open = Animations;
+        return action;
+    }
     if (open == Blueprints || open == Ready) {
         const auto side = [&](int which, const char* label) {
             ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(open == which ? ImGuiCol_Header : ImGuiCol_WindowBg));
@@ -844,7 +934,7 @@ void LibraryPanel::show(const std::string& name, bool prefab) {
 }
 
 bool LibraryPanel::inspector(const Contents& contents, Json& action) {
-    if (shown.empty()) return false;
+    if (open == Intelligence || shown.empty()) return false;
     const auto& item = field(shownPrefab ? field(contents.draft,"prefabs") : contents.catalog,shown);
     if (!item.is_object()) return false;
     const auto& name = text(item,"name");

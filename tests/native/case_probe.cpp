@@ -98,18 +98,6 @@ Demolition Demolition::load(const std::filesystem::path&, const std::filesystem:
 Demolition::Result Demolition::rebuild(std::span<const Impact>, size_t, uint32_t) { intact(); }
 bool Demolition::embed(glm::vec3&, float) const { intact(); }
 
-namespace ragdoll {
-struct Falls::Impl {};
-Falls::Falls() : impl(std::make_unique<Impl>()) {}
-Falls::~Falls() = default;
-void Falls::clear() {}
-bool Falls::has(std::string_view) const { return false; }
-std::optional<glm::vec3> Falls::hips(std::string_view) const { return std::nullopt; }
-nlohmann::json Falls::save(const OriginFrame&) const { throw std::logic_error("quedas sem física neste banco de prova"); }
-void Falls::load(const nlohmann::json&, const std::function<const Rig*(std::string_view model)>&, const Room&, const View&) {
-    throw std::logic_error("quedas sem física neste banco de prova");
-}
-} // namespace ragdoll
 } // namespace venn
 
 namespace venn {
@@ -248,6 +236,7 @@ int main(int argc, char** argv) try {
     const std::string mode = argv[1];
     bool comAna = true;
     bool comNota = false;
+    std::string_view result;
     Note note;
     Json fixture;
     if (mode != "banco") {
@@ -260,7 +249,8 @@ int main(int argc, char** argv) try {
             } else if (extra.starts_with("ficha=")) {
                 std::ifstream input(std::string(extra.substr(6)));
                 fixture = Json::parse(input);
-            } else throw std::runtime_error("argumento desconhecido: " + std::string(extra));
+            } else if (extra.starts_with("resultado=")) result = extra.substr(10);
+            else throw std::runtime_error("argumento desconhecido: " + std::string(extra));
         }
     }
     Room room = cena(comAna);
@@ -286,11 +276,16 @@ int main(int argc, char** argv) try {
         room.hasNavigation = true;
         room.reindex();
         for (const auto& id : fixture.at("cena").at("studio").at("rules").items()) spec.rules.push_back(id.key());
-        const auto species = std::make_shared<const Species>(Species::parse(fixture.at("especie")));
-        if (fixture.at("manifesto") == true) spec.creatures.push_back({species,Individual::parse(fixture.at("individuo"))});
-        spec.cast = "venn";
-        spec.castSpecies = species;
+        if (!fixture.value("sem_ameaca",false)) {
+            const auto species = std::make_shared<const Species>(Species::parse(fixture.at("especie")));
+            if (fixture.at("manifesto") == true) spec.creatures.push_back({species,Individual::parse(fixture.at("individuo"))});
+            spec.cast = "venn";
+            spec.castSpecies = species;
+        } else {
+            spec.traces.push_back({"placa", "Placa", "Pista sintética da bancada", {5,0,5}, 2.f});
+        }
     }
+    if (mode == "desfecho") spec.payment = 750;
     if (mode == "banco") {
         if (argc < 4) throw std::runtime_error("uso: probe banco <quem> <caminho-pagamento.json>");
         std::ifstream bpFile(argv[3]);
@@ -356,7 +351,7 @@ int main(int argc, char** argv) try {
     }
     const WorldRegion region{"pátio",{1,-4,20,4}};
     const SceneStage stage{systems, player, gpu, acoustics, audio, view, dust, package, targets, nullptr, &spec.creatures,
-                           car.get(),std::span(&region,1)};
+                           car.get(),std::span(&region,1),spec.id};
     std::vector<std::unique_ptr<Domain>> opened;
     for (const OpenDomain make : freeWorld ? domainOpeners : occurrenceOpeners) {
         opened.push_back(make(stage));
@@ -482,11 +477,13 @@ int main(int argc, char** argv) try {
         Incident incident({}, gpu, acoustics, audio, spec);
         systems.house->share(incident);
         auto& wild = *game.habitat();
-        for (auto& actor : game.state.actors) actor.visible = false;
-        game.state.actors[Mara].visible = true;
-        game.state.actors[Mara].feet = {16,0,20};
-        game.state.actors[Parasite].visible = true;
-        game.state.actors[Parasite].feet = {-16,0,20};
+        if (spec.hasCast()) {
+            for (auto& actor : game.state.actors) actor.visible = false;
+            game.state.actors[Mara].visible = true;
+            game.state.actors[Mara].feet = {16,0,20};
+            game.state.actors[Parasite].visible = true;
+            game.state.actors[Parasite].feet = {-16,0,20};
+        }
         if (!wild.empty()) {
             const Habitat::PartBox part{1, {-.2f,.2f,-.2f}, {.2f,.9f,.2f}};
             wild.shape(wild.creature(0).species().id,std::span(&part,1));
@@ -547,7 +544,12 @@ int main(int argc, char** argv) try {
                     errors.push_back(systems.beasts->state(target,state));
                 results.push_back(std::move(errors));
             } else if (verb == "estado") results.push_back(inspect());
-            else if (verb == "evento") {
+            else if (verb == "acao") {
+                const auto action = actions.find(arg.get_ref<const std::string&>());
+                if (!action) throw std::runtime_error("ação de prova desconhecida");
+                player.request(*action,false);
+                frames(5);
+            } else if (verb == "evento") {
                 Signal signal{.event = eventNamed("evento.recebido"),.filter = arg.at(0).get_ref<const std::string&>()};
                 if (arg.size() > 1) signal.out[0].target = target(arg[1]);
                 if (arg.size() > 2) signal.out[1].number = arg[2];
@@ -622,6 +624,12 @@ int main(int argc, char** argv) try {
         out["pago_pct"] = venn.consequences_.paidPercent();
         stepFrames(420);
         out["tentativas_final"] = session.payAttempts;
+    } else if (mode == "desfecho") {
+        out["aberto"] = game.fact("a_receber");
+        game.story().finish(result, "");
+        out["a_receber"] = game.fact("a_receber");
+        out["contrato"] = game.payout();
+        for (const auto& line : game.reportLines()) out["relatorio"].push_back(line.text);
     } else if (mode == "salvar") {
         out["feedback"] = game.save(player, view, nullptr);
     } else if (mode == "carregar") {

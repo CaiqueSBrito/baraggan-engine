@@ -18,6 +18,8 @@ class Traffic;
 enum class Act : uint8_t { Walk, Wait, Cross, Pause, Window, Look, Flee };
 // Tiro ou barulho: quem está a `reach` do ponto se assusta. `shot` tira a chance de ficar paralisado.
 struct Threat { glm::vec2 p; float reach; bool shot; };
+// Atenção breve sem substituir a decisão de andar, ceder ou atravessar.
+enum class StreetCue : uint8_t { None, Horn, Headlights };
 
 // Uma pessoa na calçada. `side` é o lado relativo ao sentido de andar (+1 é a direita).
 struct Walker {
@@ -29,6 +31,12 @@ struct Walker {
     Act act{Act::Walk};
     bool alive{}, umbrella{}, scared{}, frozen{}, fleeing{};
     std::vector<int> route; // Nós a visitar; o último é o próximo a alcançar.
+    glm::vec2 streetLook{};
+    float streetGlance{}, beamGrace{};
+    StreetCue streetCue{};
+#ifdef VIGILIA_DEVELOPMENT
+    unsigned heardHorns{}, seenBeams{};
+#endif
 };
 
 class Passersby {
@@ -36,8 +44,9 @@ public:
     Passersby(const City& city, const RoomGeometry& room, std::span<const CharacterInfo> models);
 
     void alarm(const Threat& threat);
+    void notice(size_t index, StreetCue cue, glm::vec2 source);
     void step(float dt, float hour, float rain, glm::vec2 player, std::span<const Mover> movers,
-              std::span<const Body> cars, const Traffic* traffic, const Seen& seen);
+              std::span<const Body> cars, const Traffic* traffic, const Seen& seen, std::span<const Mover> vehicle = {});
 
     std::span<const Crosswalk> crosswalks() const { return crosswalks_; }
     void movers(std::vector<Mover>& out) const;
@@ -80,7 +89,7 @@ private:
     // Estado do passo atual, válido só dentro de step().
     glm::vec2 player_{};
     float rain_{}, hour_{};
-    std::span<const Mover> movers_;
+    std::span<const Mover> movers_, vehicle_;
     std::span<const Body> cars_;
     const Traffic* traffic_{};
 

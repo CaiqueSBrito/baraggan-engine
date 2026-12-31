@@ -9,6 +9,7 @@
 #include "incident.hpp"
 #include "pilot.hpp"
 #include "../world/navigation.hpp"
+#include "../world/weather_exposure.hpp"
 #include "../blueprint/nodes/casa.hpp"
 #include "../blueprint/nodes/som.hpp"
 #include "../blueprint/nodes/tela.hpp"
@@ -63,6 +64,18 @@ Case::Case(const Room& room, const OccurrenceSpec& spec, Playable who, std::span
     if (cast.size() > size_t(castSlots)) throw std::logic_error("o save só tem lugar para " + std::to_string(castSlots) + " no elenco");
     for (std::size_t i = 0; i < spec_.watch.size(); ++i) watchIds_.push_back("vigilia-"+std::to_string(i+1));
     samples_.reserve(maximumSamples);
+    for (std::size_t i = 0; i < spec_.traces.size(); ++i) {
+        const auto& trace = spec_.traces[i];
+        if (trace.group == decltype(trace.group){}) ++traceTotal_;
+        else {
+            hasTraceGroups_ = true;
+            const auto end = spec_.traces.begin() + i;
+            if (std::ranges::none_of(spec_.traces.begin(), end, [&](const auto& earlier) {
+                    return earlier.group == trace.group;
+                })) ++traceTotal_;
+        }
+        if (trace.washMinutes) traceRain_.push_back({i});
+    }
     feedback_ = spec_.notice;
 }
 
@@ -176,7 +189,7 @@ void Case::beings(std::vector<Being>& out) const {
                        .group = "disjuntor",.grip = *spec_.breaker});
     if (systems_) for (size_t i = 0; i < spec_.traces.size(); ++i) { // Registrado, o vestígio sai da cena.
         const auto& trace = spec_.traces[i];
-        if (!collected(i))
+        if (traceAvailable(i))
             out.push_back({.id = trace.id,.name = trace.title,.kind = Target::Kind::Placed,.index = firstPoint+1+uint32_t(i),
                            .feet = trace.position,.group = "vestigio",.note = trace.note,.reach = trace.reach});
     }
@@ -306,6 +319,21 @@ void Case::skip(double gameSeconds) {
     skipped_ += float(gameSeconds);
 }
 
+void Case::sampleRain(double total, bool align) {
+    if (traceRain_.empty() || (!rainAligned_ && !align)) return;
+    const bool restoring = !rainAligned_;
+    rainAligned_ = true;
+    const double delta = total - lastRain_.value_or(total);
+    lastRain_ = total;
+    if (delta <= 0.) return;
+    for (TraceRain& row : traceRain_) {
+        if (!traceAvailable(row.index)) continue;
+        const auto& trace = spec_.traces[row.index];
+        if (restoring ? row.exposedWhenSaved : weatherExposed(room_, trace.position))
+            row.dose = std::min(*trace.washMinutes, row.dose + delta);
+    }
+}
+
 // Teclas que `Case` guarda na fila: chegam às regras em `act`, depois de o jogador andar. As outras valem na hora.
 bool Case::queues(SDL_Scancode key) {
     switch (key) {
@@ -400,6 +428,11 @@ void Case::updatePrompt(const Exploration& player, const View& view) {
     else if (aid()) prompt_ = "Socorro em andamento; segure [E] e permaneça junto ao morador.";
     if (!prompt_.empty()) return;
     prompt_ = gadgets().windowOpen() ? gadgets().prompt() : invite(player,view);
+    if (prompt_.empty() && car_ && !seated() && !car_->transitioning() && !gadgets().windowOpen() &&
+        !player.usable() && (car_->nearDoor(false) || car_->nearDoor(true))) {
+        const auto key = systems_->actions->key("cab");
+        if (!key.empty()) prompt_ = "[" + key + "] Reembarcar";
+    }
 }
 
 // Terminado o contrato, a dica de receber cede à da casa.
@@ -413,17 +446,49 @@ Case::Outcome Case::outcome() const {
 }
 
 double Case::fact(std::string_view name) const {
-    if (name == "vestigios") return double(spec_.traces.size());
-    return name == "a_receber" && finished() && received() == 0 ? spec_.payout(state.damaged) : 0;
+    if (name == "vestigios") return double(traceTotal_);
+    if (name == "vestigios_pendentes") return hasTraceGroups_ ? double(traceTotal_ - tracesCollected()) : 0.;
+    return name == "a_receber" && received() == 0 ? due() : 0;
+}
+
+int Case::due() const {
+    return !finished() || outcome() == Outcome::Failure ? 0 : spec_.payout(state.damaged);
 }
 
 int Case::received() const { return systems_ ? int(story().received()) : 0; }
 
 bool Case::collected(std::size_t trace) const { return story().recorded(spec_.traces[trace].id); }
 
+bool Case::traceAvailable(std::size_t index) const {
+    const auto& trace = spec_.traces[index];
+    if (trace.group == decltype(trace.group){}) {
+        if (collected(index)) return false;
+    } else {
+        for (std::size_t i = 0; i < spec_.traces.size(); ++i)
+            if (spec_.traces[i].group == trace.group && collected(i)) return false;
+    }
+    if (!trace.washMinutes) return true;
+    return std::ranges::find(traceRain_, index, &TraceRain::index)->dose < *trace.washMinutes;
+}
+
+bool Case::allowsRecord(std::string_view kind, std::string_view id) const {
+    if (!hasTraceGroups_) return true;
+    const auto trace = std::ranges::find(spec_.traces, id, &OccurrenceTrace::id);
+    if (trace == spec_.traces.end() || trace->group == decltype(trace->group){}) return true;
+    return kind == "prova" && traceAvailable(std::size_t(trace - spec_.traces.begin()));
+}
+
 std::size_t Case::tracesCollected() const {
     std::size_t count = 0;
-    for (std::size_t i = 0; i < spec_.traces.size(); ++i) count += collected(i);
+    for (std::size_t i = 0; i < spec_.traces.size(); ++i) {
+        if (!collected(i)) continue;
+        const auto& trace = spec_.traces[i];
+        bool counted = false;
+        if (trace.group != decltype(trace.group){})
+            for (std::size_t j = 0; j < i; ++j)
+                if (spec_.traces[j].group == trace.group && collected(j)) { counted = true; break; }
+        if (!counted) ++count;
+    }
     return count;
 }
 
@@ -434,7 +499,7 @@ std::vector<std::string> Case::evidence() const {
 }
 
 std::vector<Requirement> Case::successRequirements() {
-    const auto found = tracesCollected(), total = spec_.traces.size();
+    const auto found = tracesCollected(), total = traceTotal_;
     return {{"traces", found == total, total, found, "Colete os vestígios que faltam. [O]"}};
 }
 

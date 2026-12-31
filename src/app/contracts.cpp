@@ -1,5 +1,6 @@
 #include "contracts.hpp"
 #include "../ui/theme.hpp"
+#include "../ui/weather_forecast.hpp"
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
@@ -133,7 +134,7 @@ std::optional<ContractChoice> drawContracts(const ContractSheet& sheet, std::str
         if (!current) theme::fieldHint("Nenhum contrato por enquanto. Ligações chegam aqui; o que você encontrar no caminho também.");
         else {
             theme::fieldHeading(std::string(current->title).c_str());
-            ImGui::TextWrapped("%.*s · R$ %d", int(current->contractor.size()), current->contractor.data(), current->payment);
+            ImGui::TextWrapped("%.*s · %s", int(current->contractor.size()), current->contractor.data(), current->payment.c_str());
             ImGui::TextWrapped("%.*s", int(current->address.size()), current->address.data());
             ImGui::TextWrapped("%.*s", int(current->request.size()), current->request.data());
             if (current->here) ImGui::TextColored(theme::fieldAmber, "Você está no local.");
@@ -144,6 +145,27 @@ std::optional<ContractChoice> drawContracts(const ContractSheet& sheet, std::str
         if (!sheet.notice.empty()) ImGui::TextWrapped("%.*s", int(sheet.notice.size()), sheet.notice.data());
         theme::fieldHeading("Mapa");
         drawMap(sheet, selected);
+        if (sheet.weather && ImGui::CollapsingHeader("Previsão do tempo")) {
+            theme::fieldHint("Tendências; mudanças locais podem fugir da previsão.");
+            if (ImGui::BeginTable("##contract-weather", 3, ImGuiTableFlags_SizingStretchProp)) {
+                ImGui::TableSetupColumn("Período");
+                ImGui::TableSetupColumn("Tendência");
+                ImGui::TableSetupColumn("Confiança");
+                ImGui::TableHeadersRow();
+                for (const auto& entry : sheet.weather->forecast()) {
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::Text("+%02d h", entry.hoursAhead);
+                    ImGui::TableSetColumnIndex(1);
+                    const auto tendency = ui::weatherTendency(entry.tendency);
+                    ImGui::TextUnformatted(tendency.data(), tendency.data() + tendency.size());
+                    ImGui::TableSetColumnIndex(2);
+                    const auto confidence = ui::weatherConfidence(entry.confidence);
+                    ImGui::TextUnformatted(confidence.data(), confidence.data() + confidence.size());
+                }
+                ImGui::EndTable();
+            }
+        }
         theme::fieldHint("F4 ou Esc fecha. O relógio continua correndo.");
     }
     ImGui::End();

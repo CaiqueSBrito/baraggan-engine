@@ -24,6 +24,7 @@
 
 namespace venn {
 class Audio;
+struct BanePose;
 struct View;
 class Machine;
 class Navigator;
@@ -32,7 +33,8 @@ struct NpcState;
 class Exploration {
 public:
     // `cited`: as regras desligadas que esta partida usa. Lança std::runtime_error se uma delas não está na casa.
-    Exploration(const Room& room, const View& start, Playable playable = {}, std::vector<std::string> cited = {});
+    // Com `freePlay`, os IDs de regras `free` se juntam a `cited`.
+    Exploration(const Room& room, const View& start, Playable playable = {}, std::vector<std::string> cited = {}, bool freePlay = true);
     // Gente e carros da rua: o corpo do jogador os desliza como paredes. Guarda só o span; quem o dá vive junto.
     void crowd(std::span<const Body> people) { crowd_ = people; }
     // Quem se joga: os números e o equipamento do personagem.
@@ -54,11 +56,20 @@ public:
     // A partida acabou de voltar do arquivo: os nós que esperavam rodam outra vez, e as regras ouvem partida.carregou.
     void returned(View& view);
     void circuits(View& view, float dt);
-    // Máquina de estados de animação dos NPCs, com o pacote preparado em `folder` (animacao.json); sem ele, nada
-    // muda. Avança o estado de todos, vistos ou não.
+    // Liga o pacote antes do primeiro evento de uma partida ou da restauração da candidata.
+    void bindCognition(const std::filesystem::path& folder);
+    const std::shared_ptr<const intelligence::Package>& cognitionPackage() const { return cognitivePackage; }
+    void bindAnimations(const std::filesystem::path& folder);
+    // Candidato explícito; nulo inicia uma sessão sem perfil.
+    void bindAnimations(const std::filesystem::path& folder, std::shared_ptr<const intelligence::Package> candidate);
+    // Avança e entrega o estado de todos, vistos ou não.
     void animate(const std::filesystem::path& folder, float dt);
+    void animatePlayer(BanePose&, float dt);
+    // Troca só por um controlador preparado para o modelo do NPC. Falso mantém o vínculo e a execução.
+    bool changeController(std::string_view npc, std::string_view id);
     // Parâmetros e gatilhos do NPC; nulo: sem controlador.
     animation::Instance* controller(std::string_view npc) { return controllers.find(npc); }
+    const animation::Instance* controller(std::string_view npc) const { return controllers.find(npc); }
     void hear(); // As regras respondem já ao que os sistemas avisaram, sem esperar o próximo quadro.
     // Liga a gravação das falas, para a duração real.
     void attach(const Audio* audio) { sound = audio; }
@@ -89,6 +100,8 @@ public:
     const Machine::Halt& haltedAt() const { return haltAt; }
     // Máquina em execução, com as falas e poses dos NPCs; nula sem blueprints.
     const Machine* blueprintMachine() const { return machine.get(); }
+    // Registra percepção do domínio, fora da execução de um nó.
+    bool observeNpc(std::string_view npc, intelligence::Observation observed);
     // O lugar tem regras de cena. Sem casa não há onde vinculá-las, e a partida salva e carrega sozinha.
     bool ruled() const;
     // NPCs com modelo, onde os blueprints os deixaram.
@@ -188,6 +201,9 @@ private:
     friend class CaseControl;
     friend struct Snapshot;
 
+    void bindCognition(std::shared_ptr<const intelligence::Package> approved);
+    void bindAnimationState(const std::filesystem::path& folder, const std::shared_ptr<const intelligence::Package>* candidate);
+
     const Room& room;
     Playable who_;
     std::vector<Body> moving;
@@ -250,8 +266,31 @@ private:
     std::vector<PlacedActor> bodies;
     // Estado lógico da animação por NPC; a cópia da partida leva o seu e partilha as definições.
     std::shared_ptr<const animation::Bank> bank;
+    std::shared_ptr<const intelligence::Package> cognitivePackage;
     std::optional<std::pair<std::filesystem::path, uint32_t>> animated; // Pasta e revisão da casa já vinculadas.
     animation::Controllers controllers;
+    std::optional<animation::Instance> playerController;
+    std::map<std::string, std::string, std::less<>> animationChoices; // Só escolhas da partida.
+    struct RootRig { const animation::ModelPoses* poses{}; float scale{1.f}; };
+    std::map<std::string, RootRig, std::less<>> rootRigs;
+    void bindRoot(const PlacedActor&, const animation::Bank::Use&);
+    std::optional<glm::vec2> npcRoot(std::string_view, float);
+    void syncAnimations();
+    void restoreAnimations(const nlohmann::json&);
+    void checkAnimationWaits();
+    AnimationReply commandAnimation(const AnimationOrder&);
+    AnimationOutcome animationOutcome(std::string_view, std::uint32_t);
+    void animationFacts(std::span<const std::pair<std::string, animation::Event>>);
+    // Snapshot e anfitriões sem animação não precisam ligar o módulo que abre o banco.
+    struct AnimationOps {
+        nlohmann::json (*save)(const Exploration&);
+        void (*restore)(Exploration&, const nlohmann::json&);
+        AnimationReply (*command)(Exploration&, const AnimationOrder&);
+        AnimationOutcome (*outcome)(Exploration&, std::string_view, std::uint32_t);
+        std::optional<glm::vec2> (*root)(Exploration&, std::string_view, float);
+        void (*cutVoice)(const Audio&, int);
+    };
+    const AnimationOps* animationOps = nullptr;
     std::function<bool(std::string_view)> reserved;
     std::set<std::string, std::less<>> unseen; // NPCs e peças que uma regra escondeu.
     std::vector<std::string> cited;            // Regras desligadas que esta partida usa.

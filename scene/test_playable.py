@@ -149,6 +149,22 @@ class Playable(unittest.TestCase):
         self.assertAlmostEqual(eye_at_end(frames, 4), crouched, delta=.03)
         self.assertAlmostEqual(eye_at_end(frames, 6), crouched, delta=.03)
 
+    def test_zero_sway_keeps_the_eye_at_the_same_height_at_rest_and_walking(self):
+        plan = [walk(4, (0, 0)), walk(2, (0, 1)), walk(4, (0, 0))]
+        steady, normal = [self.ask(players=dict(ana=dict(ANA, sway=sway)), quem='ana', passos=plan)['frames']
+                          for sway in (0, 1)]
+        self.assertEqual([frame.feet for frame in steady], [frame.feet for frame in normal])
+        self.assertAlmostEqual(travelled(steady, 4 * SECOND, 2 * SECOND), 2 * ANA['walk'], delta=1e-3)
+        for frame in steady:
+            self.assertAlmostEqual(frame.eye[0], frame.feet[0], delta=1e-6)
+            self.assertAlmostEqual(frame.eye[1] - frame.feet[1], ANA['eye'], delta=1e-6)
+            self.assertAlmostEqual(frame.eye[2], frame.feet[2], delta=1e-6)
+        normal_eye = [frame.eye[1] - frame.feet[1] for frame in normal]
+        for section, minimum in ((normal_eye[:4 * SECOND], .006),
+                                 (normal_eye[4 * SECOND:6 * SECOND], .025),
+                                 (normal_eye[8 * SECOND:], .006)):
+            self.assertGreater(max(section) - min(section), minimum)
+
     def test_without_espingarda_in_carries_it_cannot_be_carried(self):
         who = self.ask(players=dict(ana=ANA), quem='ana')['who']
         self.assertNotIn('espingarda', who.carries)

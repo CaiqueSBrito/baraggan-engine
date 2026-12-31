@@ -66,7 +66,7 @@ def write_json(path, data):
 
 
 def _shader_source(stage):
-    return ENGINE / 'shaders' / (re.sub(r'^probe\.', 'room.', stage) + '.slang')
+    return ENGINE / 'shaders' / (re.sub(r'^(probe|opaque_atlas|opaque_model|opaque_sector)\.', 'room.', stage) + '.slang')
 
 
 def _expand_glob(pattern):

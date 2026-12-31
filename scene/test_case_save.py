@@ -1,7 +1,7 @@
 """Save do personagem (`caso.jogador`) no Case de verdade (src/case/case_save.cpp), no banco de prova `case_probe.cpp`.
 Rodar: `python3 -m unittest test_case_save`. Compila com a build existente (ver test_ragdoll.compile_probe).
 Cada teste grava e carrega numa pasta temporária (VIGILIA_PASTA_SALVA), nunca na do jogador. Sala sintética;
-som, GPU, quedas, escombros e Incident são dublês de ligação. A física do veículo usa o Jolt.
+som, GPU, escombros e Incident são dublês de ligação. A física do veículo e das quedas usa o Jolt.
 """
 import json
 import os
@@ -12,7 +12,7 @@ import unittest
 
 import project
 from test_blueprint_machine import graph
-from test_ragdoll import ENGINE, compile_probe
+from test_ragdoll import ENGINE, RAGDOLL_SOURCES, compile_probe
 from test_criaturas_blueprint import make_scene, test_species as synthetic_species
 
 FERA = 'criatura/fera'
@@ -66,12 +66,12 @@ def creature_fixture(manifesto, steps):
     return dict(especie=species, manifesto=manifesto, individuo=member, cena=cena, passos=steps)
 
 # Fora do banco de prova: entrada, telas e GPU (main, menu, title, renderer, camera, gamepad, audio), Incident e Demolition
-# dublês, as quedas e escombros, o contador de alocações (profile, que define o mesmo wrap de new), o editor e
+# dublês, escombros, o contador de alocações (profile, que define o mesmo wrap de new), o editor e
 # a entrada independente do validador de animação (state_check).
 NATIVE = project.ROOT / 'nativo'
 LEFT_OUT = {'main.cpp', 'module.cpp', 'menu.cpp', 'windows_game.cpp', 'title.cpp', 'camera.cpp', 'gamepad.cpp', 'renderer.cpp',
-            'audio.cpp', 'incident.cpp', 'demolition.cpp', 'rubble.cpp', 'ragdoll.cpp', 'profile.cpp', 'state_check.cpp'}
-PHYSICS = ('src/physics/vehicle.cpp', 'src/physics/solids.cpp')
+            'audio.cpp', 'incident.cpp', 'demolition.cpp', 'rubble.cpp', 'profile.cpp', 'state_check.cpp'}
+PHYSICS = ('src/physics/vehicle.cpp', *RAGDOLL_SOURCES)
 SOURCES = ('tests/native/case_probe.cpp',
            *(str(p) for p in sorted(NATIVE.glob('*.cpp')) if p.name != 'modulo.cpp'),
            *(p.relative_to(ENGINE).as_posix() for p in sorted((ENGINE / 'src').rglob('*.cpp'))
@@ -184,6 +184,69 @@ class CaseSave(unittest.TestCase):
         for state in (before, after, result['atualizado']):
             self.assertNotIn('combustivel', state)
             self.assertNotIn('gasto', state)
+
+    def test_elenco_humano_sem_ameaca_nao_adquire_conhecimento(self):
+        contact, witness = 'A/npc/lia', 'A/npc/nilo'
+        greeting = 'Saudação de prova'
+        invalid_notice = 'A ação recusada prosseguiu.'
+        greet = graph({
+            'request': ('acao.pedida', {'acao': 'interact'}),
+            'person': ('pessoa.estado', {'pessoa': 'person'}),
+            'check': ('fluxo.condicao', {}),
+            'notice': ('tela.avisar', {'texto': greeting, 'segundos': 4}),
+        }, 'request.saida check.entrada', 'person.viva check.teste', 'check.verdadeiro notice.entrada',
+           parameters={'person': 'alvo'})
+        harm = graph({
+            'request': ('acao.pedida', {'acao': 'watch'}),
+            'harm': ('criatura.ferir', {'criatura': 'person', 'agente': 'tiro', 'dano': 1}),
+            'notice': ('tela.avisar', {'texto': invalid_notice, 'segundos': 4}),
+        }, 'request.saida harm.entrada', 'harm.saida notice.entrada', parameters={'person': 'alvo'})
+        scene = make_scene(
+            npcs={
+                contact: dict(name='Lia', position=[5, 0, 7], height=1.7, radius=.25, yaw=180, model='mara'),
+                witness: dict(name='Nilo', position=[7, 0, 7], height=1.7, radius=.25, yaw=180, model='mara'),
+            },
+            rules={'A/regra/saudacao': (greet, {'person': contact}),
+                   'A/regra/ameaca-invalida': (harm, {'person': contact})},
+        )
+        fixture = Path(self.saves.name) / 'elenco-humano.json'
+
+        def play(*steps):
+            fixture.write_text(json.dumps(dict(sem_ameaca=True, cena=scene, passos=steps)), encoding='utf-8')
+            return self.run_probe('criaturas', 'bane', f'ficha={fixture}')['roteiro']
+
+        before, greeted, saved, refused = play(
+            ('estado', 0), ('acao', 'interact'), ('estado', 0), ('salvar', 0), ('acao', 'watch'), ('estado', 0),
+        )
+        self.assertEqual(before['pessoas'].keys(), {contact, witness})
+        for person in before['pessoas'].values():
+            self.assertEqual((person['estado'], person['causa']), ('saudavel', ''))
+        self.assertEqual(before['alvos'], {})
+        self.assertGreater(before['vida_jogador'], 0)
+        self.assertEqual(before['feridas_jogador'], 0)
+        self.assertEqual(before['amostras'], [])
+        self.assertEqual(before['desfecho'], '')
+        self.assertEqual(before['falha'], '')
+        self.assertEqual(greeted['aviso'], greeting)
+        self.assertEqual(greeted['falha'], '')
+        self.assertIn('criatura.ferir: o alvo não é uma criatura', refused['falha'])
+        self.assertNotEqual(refused['aviso'], invalid_notice)
+        self.assertEqual(saved, '')
+        document = json.loads(self.save_file().read_text(encoding='utf-8'))
+        self.assertNotIn('individuos', document.get('mundo', {}).get('inteligencia', {}))
+
+        # Outro processo abre a mesma ocorrência antes de carregar o arquivo.
+        loaded, restored, greeted_again = play(('carregar', 0), ('estado', 0), ('acao', 'interact'), ('estado', 0))
+        self.assertEqual(loaded, '')
+        self.assertNotEqual(restored['aviso'], greeting)
+        self.assertEqual(restored['falha'], '')
+        self.assertEqual(greeted_again['aviso'], greeting)
+        self.assertEqual(greeted_again['falha'], '')
+        for step, state in (('saudacao', greeted), ('recusa', refused),
+                            ('carga', restored), ('nova saudacao', greeted_again)):
+            with self.subTest(passo=step):
+                for key in ('pessoas', 'alvos', 'vida_jogador', 'feridas_jogador', 'amostras', 'desfecho'):
+                    self.assertEqual(state[key], before[key], key)
 
     def test_criaturas_da_ocorrencia_e_elenco_nao_compartilham_ficha(self):
         for manifesto in (False, True):
@@ -380,6 +443,13 @@ class CaseSave(unittest.TestCase):
         camera, trap = loaded['postos']
         self.assertEqual((camera['item'], camera['posicao'], camera['vigia']['espera'], camera['vigia']['alcance']), ('camera', [1, 1.5, 2], 1.5, 10))
         self.assertEqual((trap['item'], 'vigia' in trap), ('armadilha', False))
+
+    def test_relatorio_mostra_o_que_o_resultado_paga(self):
+        for result, due in (('sucesso', 750), ('parcial', 750), ('fracasso', 0)):
+            with self.subTest(result):
+                out = self.run_probe('desfecho', 'bane', f'resultado={result}')
+                self.assertEqual((out['aberto'], out['a_receber'], out['contrato']), (0, due, due))
+                self.assertEqual([line for line in out['relatorio'] if line.startswith('A receber')], [f'A receber: {due}'])
 
     def test_estado_dos_sistemas_da_cena(self):
         self.run_probe('salvar', 'bane', 'nota=')

@@ -64,20 +64,25 @@ endif()
 foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag actor.vert actor.frag probe_actor.vert probe_actor.frag mirror.frag shadow.vert depth.vert shadow.frag shadow_cutout.vert shadow_cutout.frag
                         screen.vert lighting.frag blend.frag glass.vert glass.frag dust.vert dust.frag meter.comp
                         resolve.frag bloom.frag defocus.frag gather.frag deform.comp fog.comp
-                        motion.frag moving.vert moving_actor.vert moving.frag reconstructed.frag rays.comp lighting_rays.frag)
+                        motion.frag moving.vert moving_actor.vert moving.frag reconstructed.frag rays.comp lighting_rays.frag
+                        opaque_atlas.frag opaque_model.frag opaque_sector.frag)
     set(source "${shader}.slang")
     set(defines)
     set(profile spirv_1_5+spvImageQuery)
     if(shader STREQUAL "rays.comp")
         set(profile spirv_1_5+spvImageQuery+spvRayQueryKHR)
     endif()
-    set(extra shaders/light.slang scene/daylight.slang)
+    set(extra shaders/light.slang scene/daylight.slang src/world/weather_cover.inc)
     if(shader MATCHES "^(probe_)?actor\\.(vert|frag)$")
         set(source "room.${CMAKE_MATCH_2}.slang")
         set(defines -DACTOR)
         if(CMAKE_MATCH_1)
             list(APPEND defines -DPROBE)
         endif()
+    elseif(shader MATCHES "^opaque_(atlas|model|sector)\\.frag$")
+        set(source room.frag.slang)
+        string(TOUPPER "${CMAKE_MATCH_1}" family)
+        set(defines -DOPAQUE_${family})
     elseif(shader STREQUAL "mirror.frag")
         set(source room.frag.slang)
         set(defines -DACTOR -DPROBE -DMIRROR)
@@ -245,10 +250,13 @@ add_executable(vigilia-engine
     src/app/settings.cpp
     src/audio/acoustics.cpp
     src/audio/audio.cpp
+    src/blueprint/blueprint_intelligence.cpp
     src/blueprint/blueprint_machine.cpp
     src/blueprint/blueprint_program.cpp
     src/blueprint/blueprint_save.cpp
     src/blueprint/blueprint_world.cpp
+    src/intelligence/decision.cpp
+    src/intelligence/package.cpp
     src/case/case.cpp
     src/case/case_creatures.cpp
     src/case/case_field.cpp
@@ -294,6 +302,7 @@ add_executable(vigilia-engine
     src/editor/animation_graph.cpp
     src/editor/animation_panel.cpp
     src/editor/animation_retarget_panel.cpp
+    src/editor/intelligence_panel.cpp
     src/editor/library_panel.cpp
     src/editor/life_panel.cpp
     src/editor/movement_panel.cpp
@@ -346,7 +355,10 @@ add_executable(vigilia-engine
     "${livre}/elenco.vig" "${livre}/movimento.vig" "${livre}/audio.pack" "${livre}/materiais.pack" ${shaders})
 if(VIGILIA_DEVELOPMENT)
     target_compile_definitions(vigilia-engine PRIVATE VIGILIA_DEVELOPMENT)
-    target_sources(vigilia-engine PRIVATE src/diagnostics/live.cpp src/case/case_control.cpp)
+    target_sources(vigilia-engine PRIVATE src/diagnostics/live.cpp src/case/case_control.cpp
+        src/diagnostics/intelligence.cpp src/diagnostics/intelligence_tool.cpp
+        src/diagnostics/intelligence_stage.cpp src/diagnostics/intelligence_metrics.cpp
+        src/diagnostics/intelligence_bench.cpp)
     # Contar apenas as chamadas de new do próprio executável no perfil Linux.
     if(NOT WIN32)
         target_link_options(vigilia-engine PRIVATE -Wl,--wrap=_Znwm,--wrap=_Znam)

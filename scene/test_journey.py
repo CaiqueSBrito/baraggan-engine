@@ -126,6 +126,124 @@ class Journey(unittest.TestCase):
         self.assertEqual([one['id'] for one in scene['mundo']['caso']['registros']], ['v'])
         self.assertEqual(scene['mundo']['caso']['partida'], 'caso')
 
+    def test_carried_creature_keeps_origin_and_destination_names_through_reopen(self):
+        wolf = {'id': 'cao-1', 'conteudo': 105,
+                'estado': {'individuo': 'cao-1', 'especie': 'cao', 'pes': [2, 0, -3], 'escondida': True}}
+        record = dict(origem=None, autor='cao-1', carregada=True, capsula=wolf)
+        origin = {'mundo': {'criaturas': {'habitat': {'lista': [wolf], 'ruidos': []},
+                                        'transportadas': {'cao-1': record}}}}
+        car = dict(carga=dict(id='cao-1', peso=40))
+        carried = self.run_steps(['mundo', dict(contexto='a', guardar=True, cena=origin, veiculo=car)])[0]
+        self.assertEqual(carried['recusa'], '')
+        self.assertEqual(carried['veiculo']['carga'], dict(id='cao-1', peso=40, origem='a', autor='cao-1'))
+        other = wolf | dict(conteudo=7, estado=wolf['estado'] | dict(especie='outra'))
+        dest = {'mundo': {'criaturas': {'habitat': {'lista': [other], 'ruidos': []}}}}
+        ready = dict(contexto='b', mundo=carried['mundo'], cena=dest, veiculo=carried['veiculo'])
+        moved, refused = self.run_steps(['mundo', ready], ['mundo', ready | {
+            'veiculo': {'carga': carried['veiculo']['carga'] | dict(autor='outro')}}])
+        self.assertEqual(moved['recusa'], '')
+        arrived = moved['cena']['mundo']['criaturas']
+        self.assertEqual(arrived['habitat']['lista'], [other])
+        self.assertEqual(arrived['transportadas'], {'a/cao-1': record | dict(origem='a')})
+        self.assertEqual(moved['veiculo']['carga']['id'], 'a/cao-1')
+        self.assertIn('não corresponde', refused['recusa'])
+        self.assertEqual(refused['veiculo']['carga']['autor'], 'outro')
+        self.assertEqual(refused['mundo'], carried['mundo'])
+        released = wolf | dict(estado=wolf['estado'] | dict(pes=[19, 0, 5], escondida=False))
+        arrived['transportadas']['a/cao-1'] |= dict(carregada=False, capsula=released)
+        stored = self.run_steps(['mundo', dict(contexto='b', guardar=True, cena=moved['cena'],
+                                              mundo=moved['mundo'], veiculo={})])[0]
+        self.assertEqual(stored['recusa'], '')
+        self.assertEqual(set(stored['mundo']['criaturas_transportadas']), {'a/cao-1'})
+        # Outra execução do processo: a origem não recria um exemplar descarregado em B.
+        returned = self.run_steps(['mundo', dict(contexto='a', cena=origin, mundo=stored['mundo'], veiculo={})])[0]
+        self.assertEqual(returned['recusa'], '')
+        away = dict(origem='a', autor='cao-1', carregada=False, capsula=released, pouso='b')
+        self.assertEqual(returned['cena']['mundo']['criaturas']['transportadas'], {'cao-1': away | dict(ausente=True)})
+        self.assertEqual(returned['veiculo'], {})
+        still = self.run_steps(['mundo', dict(contexto='a', guardar=True, cena=returned['cena'],
+                                             mundo=returned['mundo'], veiculo={})])[0]
+        self.assertEqual(still['mundo']['criaturas_transportadas'], {'a/cao-1': away})
+        back = self.run_steps(['mundo', dict(contexto='b', cena=dest, mundo=still['mundo'], veiculo={})])[0]
+        self.assertEqual(back['cena']['mundo']['criaturas']['transportadas'], {'a/cao-1': away})
+        loaded = released | dict(estado=released['estado'] | dict(escondida=True))
+        back['cena']['mundo']['criaturas']['transportadas']['a/cao-1'] |= dict(carregada=True, capsula=loaded)
+        carry_back = self.run_steps(['mundo', dict(contexto='b', guardar=True, cena=back['cena'],
+                                                   mundo=back['mundo'], veiculo={'carga': car['carga'] | dict(id='a/cao-1')})])[0]
+        on_origin = self.run_steps(['mundo', dict(contexto='a', cena=origin, mundo=carry_back['mundo'],
+                                                   veiculo=carry_back['veiculo'])])[0]
+        self.assertEqual(on_origin['recusa'], '')
+        self.assertEqual(on_origin['veiculo']['carga']['id'], 'cao-1')
+        local = on_origin['cena']['mundo']['criaturas']['transportadas']
+        self.assertEqual(local, {'cao-1': record | dict(origem='a', capsula=loaded)})
+        home = released | dict(estado=released['estado'] | dict(pes=[3, 0, -4]))
+        local['cao-1'] |= dict(carregada=False, capsula=home)
+        deposited = self.run_steps(['mundo', dict(contexto='a', guardar=True, cena=on_origin['cena'],
+                                                  mundo=on_origin['mundo'], veiculo={})])[0]
+        a, b = self.run_steps(*(['mundo', dict(contexto=context, cena=scene, mundo=deposited['mundo'], veiculo={})]
+                               for context, scene in [('a', origin), ('b', back['cena'])]))
+        self.assertEqual(a['cena']['mundo']['criaturas']['transportadas'], {
+            'cao-1': away | dict(pouso='a', capsula=home)})
+        self.assertNotIn('transportadas', b['cena']['mundo']['criaturas'])
+        self.assertEqual(set(deposited['mundo']['criaturas_transportadas']), {'a/cao-1'})
+
+    def test_transported_fall_follows_the_canonical_unloading_context(self):
+        author, alias = 'cao-1', 'a/cao-1'
+        def body(ident, x):
+            return {'id': ident, 'lugar': [x, 0, -3], 'partes': [[x, .2, -3]], 'assentado': True}
+
+        def scene(transported=None, *falls):
+            data = {'exploracao': {}, 'mundo': {'criaturas': {}}}
+            if transported:
+                data['mundo']['criaturas']['transportadas'] = transported
+            if falls:
+                data['quedas'] = {'resto': .001, 'corpos': list(falls)}
+            return data
+
+        def change(context, snapshot, world=None, *, save=False, actors=()):
+            return self.run_steps(['mundo', dict(contexto=context, guardar=save, cena=snapshot,
+                                                 mundo=world or {}, corpos=actors)])[0]
+
+        visitor, resident, street = body(alias, 9), body(author, 7), body('morador-da-rua', 12)
+        wolf = {'id': author, 'conteudo': 105, 'estado': {'individuo': author, 'pes': [9, 0, -3]}}
+        record = dict(origem='a', autor=author, carregada=False, capsula=wolf)
+        at_b = scene({alias: record}, resident, visitor, street)
+        stored = change('b', at_b, save=True, actors=[author])['mundo']
+        self.assertEqual(stored['quedas']['corpos'], [street])
+        self.assertEqual(stored['criaturas_transportadas'][alias]['pouso'], 'b')
+        # Antes da correção, o visitante também estava na seção global. Não repita a pose.
+        legacy = stored | {'quedas': {'resto': .001, 'corpos': [street, visitor]}}
+        self.assertCountEqual(change('b', at_b, legacy, actors=[author])['cena']['quedas']['corpos'],
+                              [street, resident, visitor])
+        for _ in range(2):
+            # A e o mundo livre não veem o visitante, mas também não apagam sua pose no save de B.
+            origin = change('a', scene(None, body(author, 2), street), stored, actors=[author])['cena']
+            self.assertTrue(origin['mundo']['criaturas']['transportadas'][author]['ausente'])
+            self.assertEqual(origin['quedas']['corpos'], [street])
+            free = change('', scene(None, street), stored)['cena']
+            self.assertNotIn('transportadas', free['mundo']['criaturas'])
+            self.assertEqual(free['quedas']['corpos'], [street])
+            stored = change('', free, change('a', origin, stored, save=True, actors=[author])['mundo'], save=True)['mundo']
+            restored = change('b', at_b, stored, actors=[author])['cena']
+            self.assertCountEqual(restored['quedas']['corpos'], [street, resident, visitor])
+            self.assertEqual(set(restored['mundo']['criaturas']['transportadas']), {alias})
+            at_b = restored
+            stored = change('b', at_b, stored, save=True, actors=[author])['mundo']
+
+        carrying = record | dict(carregada=True, capsula=wolf | {'estado': wolf['estado'] | {'escondida': True}})
+        stored = change('b', scene({alias: carrying}, resident, street), stored, save=True, actors=[author])['mundo']
+        self.assertCountEqual(change('b', at_b, stored, actors=[author])['cena']['quedas']['corpos'], [street, resident])
+        self.assertNotIn('pouso', stored['criaturas_transportadas'][alias])
+        # A descarga já na origem usa o ID nativo, mas a autoridade continua sendo a mesma.
+        moved = body(author, 30)
+        at_a = scene({author: record | {'capsula': wolf | {'estado': wolf['estado'] | {'pes': [30, 0, -3]}}}}, moved, street)
+        stored = change('a', at_a, stored, save=True, actors=[author])['mundo']
+        self.assertEqual(stored['criaturas_transportadas'][alias]['pouso'], 'a')
+        self.assertCountEqual(change('b', at_b, stored, actors=[author])['cena']['quedas']['corpos'], [street, resident])
+        free = change('', scene(None, street), stored)['cena']
+        stored = change('', free, stored, save=True)['mundo']
+        self.assertCountEqual(change('a', at_a, stored, actors=[author])['cena']['quedas']['corpos'], [street, moved])
+
     def test_first_contract_supplies_missing_items_without_restocking_later(self):
         free = {'lona': {'mao': 1}}
         initial = {'lona': {'deposito': 3}, 'uv': {'deposito': 1}}

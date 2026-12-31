@@ -6,7 +6,7 @@ Este guia parte da **Casa de exemplo**, joga a investigação pronta, muda uma p
 
 Com `mundo` no `projeto.json`, `./engine/run editor` abre a aba **Mundo**. O mapa inteiro é a cena de jogo. As regiões delimitam bairros; uma casa é uma instância de uma planta, não uma fase. Selecione a casa no mundo, edite o interior e volte à vista anterior. Em **Ocorrências**, crie um contrato, marque a chegada, delimite a área e vincule as casas, pistas e regras. Salve antes de jogar.
 
-Na primeira abertura sem cache, o editor mostra a região inicial com iluminação provisória. Enquanto **Cena completa** prepara o restante, você pode editar e salvar. A troca preserva o rascunho e o histórico de desfazer. A edição de relevo e os testes de jogo precisam da cena completa. Se o preparo falhar, use **Arquivo → Reabrir do disco**.
+Na primeira abertura, a tela de carregamento acompanha o preparo do mundo inteiro. O editor libera os controles quando a cena completa está pronta, sem trocar o terreno ou a iluminação durante a edição. Nas próximas aberturas, o editor reutiliza os pacotes atualizados. Durante o preparo, **Esc** volta aos projetos.
 
 Em **Mundo → Vegetação e PCG**, escolha um modelo e ajuste **Densidade** de 0% a 100%. O controle muda a quantidade de plantas sem mudar o raio. Em 0% o pincel não planta; em 100% ainda respeita o espaçamento mínimo e os obstáculos. Clique ou arraste no terreno, confira a prévia e escolha **Salvar vegetação** ou **Cancelar**. No terminal, use `./bar scatter forest` com `--path`, `--brush-radius` e `--density` de 0 a 1.
 
@@ -83,6 +83,7 @@ O canto da tela mostra o objetivo atual. Com os três vestígios, volte a Tomás
 - **Criar um objeto vazio no terreno:** na aba **Cena**, clique no chão fora da casa e escolha **Criar objeto vazio aqui** no Inspetor. Se estiver vendo o bairro inteiro, abra primeiro a casa à qual o objeto vai pertencer.
 - **Ganhar espaço:** minimize a lista, o Inspetor ou a gaveta pelo botão **−**. Para trazê-los de volta, use o menu **Ver**. **Ctrl+B** alterna a gaveta e **Ctrl+Espaço** alterna a tela limpa.
 - **Escolher onde a partida começa:** leve a câmera ao lugar, clique em **Casa A** na lista da esquerda e, em **Começo da partida**, use **Usar esta vista**.
+- **Trocar a cor da fachada de uma casa:** abra a planta do bairro, selecione a casa e escolha **Cor da fachada**. A cor vale para as paredes externas, as empenas e o muro rebocado; a tinta dos cômodos não muda. No terminal, use a operação `fields` com `color` na proposta de `change preview`.
 - **Ajustar a atmosfera do bairro:** abra o bairro inteiro e use **Exterior do bairro > Atmosfera** para controlar onde a neblina começa, o tom do entardecer, a umidade do chão e o halo das altas luzes. No terminal, os mesmos ajustes ficam em `studio.exterior.atmosphere` na proposta de `change preview`.
 
 **Ctrl+Z** desfaz e **Ctrl+S** salva.
@@ -123,6 +124,46 @@ A/wall/cozinha/north/corredor/switch -> Interruptor(A/light/cozinha)
 `--text -` lê da entrada padrão. Use IDs completos. As referências seguem a ordem dos parâmetros; o tipo padrão é `light`. Para outros tipos escreva, por exemplo, `porta:asset`. Eventos e ações lineares aceitam os IDs do catálogo e argumentos na ordem dos pinos de entrada, sem o pino de execução. Use aspas em textos, `true` ou `false` para booleanos e `#` no início de uma linha para comentários.
 
 O editor abre o grafo gerado normalmente. Para continuar depois de editar visualmente, exporte de novo com `query --compact`. Cada linha contém uma lista JSON: `grafo` (nome, parâmetros, variáveis), `no` (ID, tipo, entradas, campos visuais e de operação), `fio` (origem, destino) ou `vinculo` (ID, configuração). Essa forma preserva ramificações e posições. Reimporte com `preview --text`. Grafos e vínculos com o mesmo ID são substituídos por inteiro; os omitidos permanecem. O arquivo `.bp` não é sincronizado automaticamente.
+
+## Animações de personagens
+
+Em **Biblioteca → Animações**, escolha **Importar animações** para conferir os esqueletos e marcar clipes de um GLB, glTF ou FBX. Preencha os créditos da fonte. No clipe, use **Ensaiar clipe** para ver recorte, velocidade, inversão e repetição sem gravar; **Salvar ajustes** confirma. Os **Marcadores** usam segundos da fonte, mesmo com recorte ou inversão. **Fonte e créditos** permite reimportar pelo ID da fonte sem trocar o ID dos clipes; **Desfazer** volta a última gravação da biblioteca.
+
+```bash
+./engine/run --project "$P" animation inspect gesto.glb
+./engine/run --project "$P" animation import gesto.glb --clip Acenar --author "Nome do autor" --license CC0-1.0
+./engine/run --project "$P" animation preview "$CLIPE" --trim 0.2 1.5 --marker contato=0.8
+./engine/run --project "$P" animation reimport "$FONTE" --file gesto-revisto.glb
+```
+
+Troque `preview` por `set` para confirmar os ajustes; `animation undo` desfaz. Use os IDs devolvidos por `animation list` e `animation show "$CLIPE"`.
+
+Para ensaiar em um personagem do elenco, arraste o clipe, mantenha o botão pressionado sobre **Personagens** até os cartões aparecerem e solte no cartão. A aba **Animações** volta com **Ensaio no personagem**, que mostra o destino e o perfil usado. Uma recusa não troca a última prévia nem grava vínculo. No terminal, `cast list --json` mostra o `id` e o `file` do cartão; `--expect-file` confere que a referência não mudou. Para escolher um esqueleto diretamente, use **Experimentar em outro corpo**: escolha o **Corpo**, sugira ou corrija as correspondências, confira o mapa e ensaie. **Salvar perfil** é um passo separado. Para esqueletos não humanoides, escolha **Esqueleto próprio**.
+
+```bash
+./engine/run --project "$P" animation retarget "$CLIPE" --character "$MODELO" --expect-file "$ARQUIVO_DO_CARTAO"
+./engine/run --project "$P" animation bodies --all
+./engine/run --project "$P" animation retarget "$CLIPE" --body "$CORPO" --pair "$OSSO_DO_CORPO=$OSSO_DA_FONTE"
+./engine/run --project "$P" animation retarget "$CLIPE" --body "$CORPO" --mode proprio
+```
+
+Em **Blueprint → Animação**, abra ou crie um controlador. Arraste da biblioteca para o quadro vazio para criar um estado, ou solte sobre um estado para ajustar sua fonte. Em **Ensaio**, use **Tocar** ou **Passo** para conferir parâmetros e transições sem gravar. Antes de **Aplicar**, confira **Quem usa**: modelos e NPCs vinculados e outros controladores que o incluem. **Desfazer gravação** volta a última gravação de animação. Em **Vínculos**, escolha perfis e controlador para o modelo; os NPCs o herdam, a menos que tenham vínculo próprio. Para mudar apenas um NPC, selecione-o na cena; **Herdar do modelo** retira a escolha própria.
+
+```bash
+./engine/run --project "$P" animation controller-show "$GRAFO" --json
+./engine/run --project "$P" animation controller-preview "$GRAFO" passos.json --definition grafo.json
+./engine/run --project "$P" animation controller-apply "$GRAFO" grafo.json
+./engine/run --project "$P" animation controller-bind --model "$MODELO" --controller "$GRAFO" --profile "$PERFIL"
+./engine/run --project "$P" animation controller-bind --model "$MODELO" --instance "$NPC"
+```
+
+`passos.json` é uma lista de ações do ensaio, por exemplo `[{"step":0.25}]`; omita `--definition` para usar o grafo salvo. O último comando restabelece a herança; acrescente `--controller` para escolher outro controlador só para aquele NPC.
+
+Em **Camadas de pose**, recorte o gesto por região para somá-lo à marcha automática sem substituir as pernas. **Movimento da raiz** é opcional: por padrão a física desloca o corpo; com a opção, a colisão continua limitando o avanço. Marcadores sinalizam um momento, mas efeitos no jogo são decididos pelo **Blueprint** comum (**Gameplay**).
+
+Em **Somar à pose → Rosto e respiração**, os ajustes positivos ou negativos somam deltas à base; zero a mantém. Cada delta vai de -1 a +1, exceto respiração, de -1,5 a +1,5. O **Ensaio** mostra os valores ponderados pelo peso atual da camada, antes dos limites do corpo. Dor altera apenas o rosto, sem efeito clínico nem de áudio. Em JSON, um campo da camada pode ser `"adjustments":{"dor":0.5,"respiracao":-0.3}`. Antes de **Aplicar**, use `animation controller-check` e `animation controller-preview` para conferir e ensaiar sem gravar.
+
+Use **Validar** e confira **Problemas** antes de jogar. No teste, abra **Estatísticas → Animação em execução** e escolha o NPC para ler parâmetros, estados, pesos, contatos e eventos. No terminal, `animation controller-verify` valida sem gravar, `live animation --npc "$NPC" --json` inspeciona a sessão conectada e `animation controller-prepare` prepara o pacote nativo. **Arquivo → Exportar jogo** (ou `project export --dir "$SAIDA"`) prepara e inclui o pacote; quem recebe não precisa das ferramentas de autoria. Editor e terminal usam a mesma validação e gravação.
 
 ## 4. Começar do zero
 

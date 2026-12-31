@@ -46,9 +46,15 @@ struct Bench {
         const auto pose = car.exact();
         const auto velocity = car.velocity();
         int contacts = 0;
-        for (const auto& wheel : car.wheels()) contacts += wheel.contact;
-        return {{"x",pose.position.x},{"y",pose.position.y},{"z",pose.position.z},{"vx",velocity.x},{"vz",velocity.z},
-                {"up",(pose.rotation*glm::vec3(0,1,0)).y},{"contacts",contacts}};
+        Json travel = Json::array(), normal = Json::array();
+        for (const auto& wheel : car.wheels()) {
+            contacts += wheel.contact;
+            travel.push_back(wheel.travel);
+            normal.push_back(wheel.normalLoad);
+        }
+        return {{"x",pose.position.x},{"y",pose.position.y},{"z",pose.position.z},
+                {"vx",velocity.x},{"vy",velocity.y},{"vz",velocity.z},
+                {"up",(pose.rotation*glm::vec3(0,1,0)).y},{"contacts",contacts},{"travel",travel},{"normal",normal}};
     }
 };
 } // namespace
@@ -74,8 +80,12 @@ int main() try {
     {
         Bench bench(profile);
         bench.car.load(profile.load);
+        out["load_immediate"] = bench.state();
         bench.run(2,{});
         out["loaded"] = bench.state();
+        bench.car.load(0);
+        bench.run(3,{});
+        out["unloaded"] = bench.state();
     }
     {
         Bench bench(profile);
@@ -94,15 +104,42 @@ int main() try {
             for (const auto& wheel : bench.car.wheels()) values.push_back(wheel.grip);
             return values;
         };
+        auto resistance = [&] {
+            Json values = Json::array();
+            for (const auto& wheel : bench.car.wheels()) values.push_back(wheel.rollingResistance);
+            return values;
+        };
+        bench.run(2,{.brake = 1});
+        out["incline_empty"] = bench.state();
         out["dry"] = grip();
+        out["resistance_dry"] = resistance();
+        bench.run(2,{.brake = 1},1);
+        out["wet"] = grip();
+        out["resistance_wet"] = resistance();
         bench.car.load(profile.load);
         bench.run(2,{.handbrake = true},1);
-        out["wet"] = grip();
         out["incline"] = bench.state();
         bench.run(4,{.handbrake = true},1);
         out["parked"] = bench.state();
         bench.run(3,{.throttle = 1},1);
         out["climb"] = bench.state();
+    }
+    {
+        Bench bench(profile,true);
+        bench.room.slabs.push_back({{-4,-8},{4,0},3.f,3.2f});
+        ++bench.room.shifted;
+        bench.room.reindex();
+        bench.run(2,{.brake = 1},1);
+        out["sheltered"] = Json::array();
+        for (const auto& wheel : bench.car.wheels()) out["sheltered"].push_back(wheel.grip);
+    }
+    for (const auto& [name, wetness] : {std::pair{"brake_dry",0.f},std::pair{"brake_wet",1.f}}) {
+        Bench bench(profile);
+        bench.car.place(bench.car.exact(),{8,0,0});
+        const float start = bench.car.exact().position.x;
+        bench.run(3,{.brake = 1},wetness);
+        out[name] = bench.state();
+        out[name]["distance"] = bench.car.exact().position.x-start;
     }
     std::cout << out;
 } catch (const std::exception& error) {

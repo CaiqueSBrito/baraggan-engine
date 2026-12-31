@@ -11,7 +11,8 @@ CASE = {'case/case.cpp', 'case/case_control.cpp', 'case/case_creatures.cpp', 'ca
 LEGACY = {
     'gameplay/exploration.hpp': CASE | {'animation/avatar.cpp', 'gameplay/devices.cpp', 'blueprint/domains/casa.cpp',
                                'blueprint/domains/caso.cpp', 'blueprint/domains/caso_partida.cpp', 'blueprint/domains/criaturas.cpp',
-                               'blueprint/domains/itens.cpp', 'blueprint/domains/pessoas.cpp', 'gameplay/exploration.cpp', 'animation/hands.cpp',
+                               'blueprint/domains/itens.cpp', 'blueprint/domains/pessoas.cpp', 'blueprint/domains/inteligencia.cpp',
+                               'gameplay/exploration.cpp', 'animation/hands.cpp',
                                'diagnostics/live.cpp', 'diagnostics/profile.cpp', 'diagnostics/replay.cpp', 'gameplay/scene_targets.cpp', 'gameplay/session.cpp',
                                'gameplay/driving.cpp',
                                'gameplay/exploration_animation.cpp',  # Implementa o passo lógico da própria Exploration.

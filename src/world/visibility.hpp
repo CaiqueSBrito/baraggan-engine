@@ -31,6 +31,19 @@ struct Batch {
 };
 static_assert(sizeof(Batch) == 40);
 
+// O que entra num mapa de sombra. Still e Live repartem a cena entre o parado e o que se move; Fixed e Moving também,
+// com o tecido do lado parado, para os mapas de longe, que não o animam.
+enum class Layer { All, Still, Live, Fixed, Moving };
+inline bool layered(Layer layer, bool cloth, bool mover) {
+    switch (layer) {
+        case Layer::Still: return !cloth && !mover;
+        case Layer::Live: return cloth || mover;
+        case Layer::Fixed: return !mover;
+        case Layer::Moving: return mover;
+        default: return true;
+    }
+}
+
 struct Bounds {
     glm::vec3 center, half;
 

@@ -81,6 +81,36 @@ void clima(NodeCall& call) {
     call.go();
 }
 
+void programaClima(NodeCall& call) {
+    Session* session = call.systems.session;
+    if (!session) return call.stop("clima.programar: esta cena não tem uma partida com relógio.");
+    const Clock* clock = clockOf(call, "clima.programar");
+    if (!clock) return;
+
+    const int from = int(std::clamp(std::lround(call.number(0)), 0L, 86399L));
+    const int to = int(std::clamp(std::lround(call.number(1)), 0L, 86399L));
+    constexpr std::array<std::string_view, 4> names{"seco", "chuva", "tempestade", "natural"};
+    const auto insideName = call.text(2);
+    const auto outsideName = call.text(3);
+    const auto insideIt = std::ranges::find(names, insideName);
+    if (insideIt == names.end())
+        return call.stop(std::format("clima.programar: clima inválido \"{}\".", insideName));
+    const auto outsideIt = std::ranges::find(names, outsideName);
+    if (outsideIt == names.end())
+        return call.stop(std::format("clima.programar: clima inválido \"{}\".", outsideName));
+    const int inside = int(insideIt - names.begin());
+    const int outside = int(outsideIt - names.begin());
+
+    if (!session->dailySky(from, to, inside, outside)) {
+        double now = secondOfDay(*clock);
+        if (now < 0) now += kDay;
+        const bool isInside = from <= to ? now >= from && now < to : now >= from || now < to;
+        const int preset = isInside ? inside : outside;
+        if (preset < 3) session->sky(preset);
+    }
+    call.go();
+}
+
 void registrar(NodeCall& call) {
     Story* story = storyOf(call, "caderno.registrar");
     if (!story) return;
@@ -241,6 +271,7 @@ constexpr std::array kEntries = std::to_array<NodeEntry>({
     {"relogio.ajustar", ajustar},
     {"relogio.pular", pular},
     {"clima.mudar", clima},
+    {"clima.programar", programaClima},
     {"caderno.registrar", registrar},
     {"caderno.tem", tem},
     {"caderno.quantos", quantos},

@@ -168,6 +168,8 @@ nlohmann::json walkerJson(const Walker& w) {
         {"dir", w.dir},               {"side", w.side},             {"act", int(w.act)},
         {"alive", w.alive},           {"umbrella", w.umbrella},     {"scared", w.scared},
         {"frozen", w.frozen},         {"fleeing", w.fleeing},       {"route", w.route},
+        {"streetLook", pairJson(w.streetLook)}, {"streetGlance", w.streetGlance},
+        {"beamGrace", w.beamGrace}, {"streetCue", int(w.streetCue)},
     };
 }
 
@@ -203,6 +205,12 @@ Walker walkerFrom(const nlohmann::json& j) {
     w.frozen = j.at("frozen").get<bool>();
     w.fleeing = j.at("fleeing").get<bool>();
     w.route = j.at("route").get<std::vector<int>>();
+    if (j.contains("streetLook")) {
+        w.streetLook = pairFrom(j.at("streetLook"));
+        w.streetGlance = j.at("streetGlance").get<float>();
+        w.beamGrace = j.at("beamGrace").get<float>();
+        w.streetCue = StreetCue(j.at("streetCue").get<int>());
+    }
     return w;
 }
 }  // namespace
@@ -544,6 +552,7 @@ bool Passersby::hits(int self, glm::vec2 q) const {
 }
 
 bool Passersby::roadClear(glm::vec2 a, glm::vec2 b, float seconds) const {
+    if (!Traffic::vehicleClear(a, b, seconds, vehicle_)) return false;
     if (traffic_ && !traffic_->clear(a, b, seconds)) return false;
     for (int k = 0; k <= 5; ++k) {
         glm::vec2 q = glm::mix(a, b, k / 5.f);
@@ -755,11 +764,30 @@ void Passersby::alarm(const Threat& threat) {
     }
 }
 
+void Passersby::notice(size_t index, StreetCue cue, glm::vec2 source) {
+    Walker& w = walkers_[index];
+    if (cue == StreetCue::Headlights) {
+        const bool sameBeam = w.beamGrace > 0.f;
+        w.beamGrace = .25f;
+        if (sameBeam || (w.streetGlance > 0.f && w.streetCue == StreetCue::Horn)) return;
+    }
+    if (w.scared || w.fleeing) return;
+    w.streetCue = cue;
+    w.streetLook = source;
+    w.streetGlance = cue == StreetCue::Horn ? .9f : .55f;
+#ifdef VIGILIA_DEVELOPMENT
+    if (cue == StreetCue::Horn) ++w.heardHorns;
+    else ++w.seenBeams;
+#endif
+}
+
 void Passersby::think(int i, float dt) {
     Walker& w = walkers_[i];
     w.wet = rain_ > .25f ? w.wet + dt : 0.f;
     w.timer -= dt;
     w.recheck -= dt;
+    w.beamGrace = std::max(0.f, w.beamGrace - dt);
+    w.streetGlance = std::max(0.f, w.streetGlance - dt);
 
     if (w.scared && !w.fleeing) {
         w.v = std::max(0.f, w.v - 4.f * dt);
@@ -845,6 +873,8 @@ void Passersby::think(int i, float dt) {
         default:
             break;
     }
+    if (w.streetGlance > 0.f && e.crosswalk < 0)
+        target *= w.streetCue == StreetCue::Horn ? .65f : .85f;
     w.v = w.act == Act::Wait ? 0.f : w.v + (target - w.v) * std::min(1.f, 2.f * dt);
 }
 
@@ -973,11 +1003,12 @@ void Passersby::move(int i, float dt) {
 }
 
 void Passersby::step(float dt, float hour, float rain, glm::vec2 player, std::span<const Mover> movers,
-                     std::span<const Body> cars, const Traffic* traffic, const Seen& seen) {
+                     std::span<const Body> cars, const Traffic* traffic, const Seen& seen, std::span<const Mover> vehicle) {
     player_ = player;
     rain_ = rain;
     hour_ = hour;
     movers_ = movers;
+    vehicle_ = vehicle;
     cars_ = cars;
     traffic_ = traffic;
 
@@ -1049,6 +1080,15 @@ void Passersby::actors(float alpha, std::vector<PlacedActor>& out) const {
         a.crowd = true;
         a.face.mood = w.scared ? Mood::Fear : Mood::Neutral;
         a.face.gaze = w.fleeing ? Gaze::Ahead : (w.act == Act::Look ? Gaze::Player : Gaze::Free);
+        if (w.streetGlance > 0.f && !w.scared && !w.fleeing) {
+            const glm::vec2 toward = w.streetLook - p;
+            if (const float length = glm::length(toward); length > .01f) {
+                // O rig olha um ponto próximo na direção percebida; o alvo no mundo não muda.
+                const glm::vec2 turn = toward * (2.f / length);
+                a.attention = a.feet + glm::vec3(turn.x,1.35f * w.scale,turn.y);
+                a.face.gaze = Gaze::Perceived;
+            }
+        }
         out.push_back(a);
     }
 }

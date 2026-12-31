@@ -2,7 +2,10 @@
 
 #include "graph_editor.hpp"
 #include "../actors/actors.hpp"
+#include "../animation/state_machine.hpp"
 #include <nlohmann/json.hpp>
+#include <array>
+#include <bitset>
 #include <cstddef>
 #include <span>
 #include <string>
@@ -73,7 +76,11 @@ private:
     };
     struct Shot {
         struct Sample { std::string clip; float weight; };
-        struct Overlay { float weight, seconds; };
+        struct Overlay {
+            float weight, seconds;
+            std::array<float, animation::AdjustmentCount> adjustments{};
+            std::bitset<animation::AdjustmentCount> adjusted;
+        };
         std::string state;
         std::vector<Sample> samples; // Amostras ativas da árvore no estado de destino.
         std::vector<Overlay> overlays; // Na ordem das camadas autoradas.

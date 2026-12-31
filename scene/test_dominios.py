@@ -5,12 +5,17 @@ uma execução do jogo. Rodar: `python3 -m unittest test_dominios`. Compila com 
 """
 import copy
 import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import library_blueprints
 import test_casa
 import test_caso_blueprint
 import test_criaturas_blueprint
+import test_intelligence_memory as memory
 import test_itens
 import test_pessoas
 import test_targets
@@ -21,7 +26,8 @@ from test_targets import ANA, BOX, DOOR, PICTURE, RUG, TABLE
 
 SOURCES = tuple(dict.fromkeys(source for test in (test_casa, test_itens, test_pessoas, test_caso_blueprint, test_criaturas_blueprint)
                               for source in test.SOURCES if not source.startswith('tests/native/'))) + (
-                                  'src/blueprint/domains/veiculo.cpp', 'tests/native/dominios_probe.cpp')
+                                  'src/blueprint/domains/veiculo.cpp',
+                                  'tests/native/dominios_probe.cpp')
 ASIDE = [3, 0, -.5]  # O caixote fora do caminho: o jogador só vai para onde cabe.
 BEAST, RUI, REFUGE, YARD = 'criatura/fera', test_pessoas.RUI, test_pessoas.REFUGE, test_pessoas.YARD
 AT_ANA, OVER_ANA = ('ir', [[-1.5, 0, 1], [-1.5, 1.1, 2.3]]), ('ir', [[-1.5, 0, 1], [-1.5, .2, 2.3]])
@@ -639,6 +645,136 @@ class Scene(test_casa.Walls):
         # Quem não anda não conversa: a tecla fica livre para o socorro.
         self.assertEqual(self.play(*self.HURT, self.TALK, ('painel', 0), cena=cena), ['', ''])
 
+    def test_cognitive_interviews_finish_before_recording_and_survive_reload(self):
+        direct, reported = 'Vi a luz apagar.', 'Disseram que a luz ficou acesa.'
+        unknown, fallback = 'Ainda não ouvi falar disso.', 'Não posso afirmar.'
+        title = 'A luz do corredor'
+        help_call = graph({'called': ('evento.recebido', {'nome': 'pedido'}),
+                           'caller': ('jogador.quem', {}), 'help': ('som.pedir_ajuda', {'intensidade': .9})},
+                          'called.saida help.entrada', 'caller.jogador help.de')
+        relay, refs = memory.mutation('repassar', 'ia.informar', {'emissor': ANA, 'destinatario': RUI}, alcance=4)
+        next(node for node in relay['nodes'] if node['id'] == 'pressed').update(
+            type='evento.recebido', values={'nome': 'repassar'})
+        cena = world('conversa-por-assuntos', 'caderno',
+                     rules={'pedido': help_call, 'relatar': (relay, refs), 'efeito': heard('relatado')})
+        for npc, responses in (
+            (ANA, [(dict(fala='resposta-ana', modo='direta', perfil='morador', procedencia='Eu estava no corredor'), direct)]),
+            (RUI, [(dict(fala='resposta-rui', modo='relato', fonte=ANA, procedencia='Ouvi da Ana'), reported),
+                   (dict(fala='resposta-rui-sem-relato', modo='desconhece', procedencia='Não ouvi ninguém'), unknown)]),
+        ):
+            question = dict(id='noite', title=title, text=fallback,
+                            when={'entrevista': dict(fato=memory.FACT, variantes=[rule for rule, _ in responses])})
+            cena['studio']['npcs'][npc].update(
+                categories=[dict(name='Depoimento', lines=[question])],
+                uncategorized=[dict(id=rule['fala'], text=text) for rule, text in responses])
+
+        at_rui = ('ir', [[-3.5, 0, -1], [-3.5, 1.1, .2]])
+        choose, finish = self.TOPIC
+        close, panel = ('tecla', 41), ('painel', 0)
+        records, heard_topics, flags = (('campo', field) for field in ('registros', 'ouvidos', 'depoimentos_confirmados'))
+        notebook = ('campo', 'caderno')
+        history = (records, heard_topics, flags, notebook, SHOWN)
+        empty = ({}, {}, {}, [], [])
+
+        def ask(npc):
+            return (AT_ANA if npc == ANA else at_rui), ('mira', 0), self.TALK, panel, choose, ('pessoa', npc)
+
+        def complete(npc):
+            return *ask(npc), finish, ('pessoa', npc), close
+
+        def check_answer(out, npc, text, stage):
+            aim, opened, page, chosen, person, *rest = out
+            self.assertEqual((aim['alvo'], opened, page, chosen, person['fala']),
+                             (npc, 'regra', 'conversa', True, text), stage)
+            return rest
+
+        def check_completed(out, npc, text, stage):
+            silent, closed, *rest = check_answer(out, npc, text, stage)
+            self.assertEqual((silent['fala'], closed), ('', True), stage)
+            return rest
+
+        def take_history(out):
+            entries, topics, confirmed, book, notices, *rest = out
+            return (entries, topics, confirmed, book['depoimentos'], notices), rest
+
+        def account(name, provenance, response):
+            return f'{name} · {title}\nProcedência declarada: {provenance}\n{response}'
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            mid, done = str(root / 'durante.json'), str(root / 'concluida.json')
+            plain = dict(cena=cena, arquivo=done, jogador=memory.PLAYER)
+            out = self.play(*complete(ANA), *complete(RUI), records, **plain)
+            out = check_completed(out, ANA, fallback, 'Ana sem pacote')
+            entries, = check_completed(out, RUI, fallback, 'Rui sem pacote')
+            self.assertEqual([(entry['tipo'], entry['texto']) for entry in entries],
+                             [('relato', account(name, 'Fonte não declarada', fallback)) for name in ('Ana', 'Rui')])
+
+            profiles = memory.profiles_document()
+            people = profiles['individuos']
+            profiles['individuos'] = {ANA: people[memory.WITNESS], RUI: people[memory.LISTENER]}
+            grants = memory.grants_document()
+            for field in ('fatos', 'vozes'):
+                grants[field] = {ANA: grants[field][memory.WITNESS]}
+            grants['memoria'][memory.FACT].update(validade=300, relatos=[[ANA, RUI]])
+            memory.write_json(root / 'projeto.json', {'nome': 'Sonda de entrevistas', 'planta': 'casa.json'})
+            with patch.dict(os.environ, {'UMBRA_PROJECT': str(root)}):
+                profile_path, grants_path = memory.intelligence_source.source_files()
+                profile_path.parent.mkdir()
+                memory.write_json(profile_path, profiles)
+                memory.write_json(grants_path, grants)
+                published = memory.intelligence_compiler.compile_project()
+            self.assertEqual(published['status'], 'published', published)
+            options = dict(plain, diretorio_inteligencia=str(Path(published['arquivo']).parent))
+
+            # Antes da transmissão, só Ana pode responder pelo que percebeu.
+            out = self.play(AT_ANA, ('avisar', ['pedido', ANA]), ('quadros', 2),
+                            *ask(ANA), close, *ask(RUI), close, *history,
+                            AT_ANA, ('avisar', ['repassar', ANA]), SHOWN,
+                            *ask(ANA), *history, close, finish, *history,
+                            *ask(ANA), ('salvar', mid), finish, ('pessoa', ANA), *history, **options)
+            closed, *out = check_answer(out, ANA, direct, 'Ana antes de repassar')
+            self.assertIs(closed, True)
+            closed, *out = check_answer(out, RUI, unknown, 'Rui antes de ouvir Ana')
+            self.assertIs(closed, True)
+            state, (relayed, *out) = take_history(out)
+            self.assertEqual(state, empty, 'perguntas interrompidas antes de repassar')
+            self.assertEqual(relayed, ['repassar:feito'])
+            state, (closed, *out) = take_history(check_answer(out, ANA, direct, 'Ana depois de repassar'))
+            self.assertEqual((state, closed), (empty, True), 'fala em curso')
+            state, out = take_history(out)
+            self.assertEqual(state, empty, 'fala interrompida depois de repassar')
+            saved, silent, *out = check_answer(out, ANA, direct, 'Ana na hora do save')
+            self.assertEqual((saved, silent['fala']), ('', ''))
+            (entries, topics, confirmed, book, notices), rest = take_history(out)
+            ana_account = account('Ana', 'Eu estava no corredor', direct)
+            self.assertEqual(([(entry['tipo'], entry['texto']) for entry in entries], topics, len(confirmed), book, notices, rest),
+                             ([('relato', ana_account)], {ANA: ['noite']}, 1, [ana_account], ['relatado Ana'], []))
+
+            # O processo novo carrega a memória, mas não termina a entrevista salva pela metade.
+            loaded, silent, page, *out = self.play(
+                ('carregar', mid), ('pessoa', ANA), panel, finish, *history,
+                *complete(ANA), *complete(RUI), *history, ('apertar', 'notebook'), panel, ('salvar', done), **options)
+            self.assertEqual((loaded, silent['fala'], page), ('', '', ''), 'reabertura da fala incompleta')
+            state, out = take_history(out)
+            self.assertEqual(state, empty, 'nenhuma concessão automática depois de carregar')
+            out = check_completed(out, ANA, direct, 'Ana ouvida até o fim')
+            out = check_completed(out, RUI, reported, 'Rui depois de ouvir Ana')
+            (entries, topics, confirmed, book, notices), rest = take_history(out)
+            accounts = [ana_account, account('Rui', 'Ouvi da Ana', reported)]
+            self.assertEqual([(entry['tipo'], entry['texto']) for entry in entries], [('relato', text) for text in accounts])
+            self.assertEqual((topics, len(confirmed), book, notices, rest),
+                             ({ANA: ['noite'], RUI: ['noite']}, 2, accounts, ['relatado Ana', 'relatado Rui'],
+                              ['regra', 'caderno', '']))
+
+            loaded, *out = self.play(('carregar', done), *history, *complete(ANA), *complete(RUI), *history, **options)
+            state, out = take_history(out)
+            retained = (entries, topics, confirmed, accounts, [])
+            self.assertEqual((loaded, state), ('', retained), 'save concluído reaberto')
+            out = check_completed(out, ANA, direct, 'Ana perguntada novamente')
+            out = check_completed(out, RUI, reported, 'Rui perguntado novamente')
+            self.assertEqual(take_history(out), (retained, []), 'nenhuma concessão repetida')
+
     def test_restricted_topic_waits_for_the_record(self):
         cena = world('conversa-por-assuntos',
                      values={'conversa-por-assuntos': dict(assunto_restrito='noite', registro_exigido='quadro')})
@@ -703,6 +839,14 @@ class Scene(test_casa.Walls):
             'Nenhuma fotografia para mostrar.', 'Nenhum vestígio ou amostra para apresentar.',
             'Nenhuma pergunta disponível.', 'Nenhuma pergunta disponível.',
         ])
+
+    def test_rule_hides_a_topic_of_the_npc_it_cites(self):
+        hide = graph({'pedido': ('evento.recebido', {'nome': 'esconder'}),
+                      'some': ('conversa.liberar', {'npc': 'quem', 'assunto': 'noite', 'liberado': False})},
+                     'pedido.saida some.entrada', parameters={'quem': 'npc'})
+        cena = world('conversa-por-assuntos', rules={'esconder': (hide, {'quem': ANA})})
+        *_, records = self.play(('avisar', ['esconder', ANA]), AT_ANA, self.TALK, *self.TOPIC, ('campo', 'registros'), cena=cena)
+        self.assertEqual([one['texto'] for one in records], ['Ana: Ninguém sobe lá.'])
 
     def test_speech_goes_on_after_loading(self):
         cena = world('conversa-por-assuntos')

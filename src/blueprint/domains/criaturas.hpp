@@ -21,7 +21,7 @@ void beastsBeings(const Beasts& beasts, std::vector<Being>& out);
 Habitat* beastsHabitat(Beasts& beasts);
 const Habitat* beastsHabitat(const Beasts& beasts);
 std::string_view beastsPresence(const Beasts& beasts, int presence);
-void beastsDowned(const Beasts& beasts, std::vector<Downed>& out);
+void beastsDowned(Beasts& beasts, std::vector<Downed>& out);
 bool beastsLay(Beasts& beasts, std::string_view id, glm::vec3 feet);
 
 } // namespace venn

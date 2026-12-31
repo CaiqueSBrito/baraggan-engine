@@ -363,6 +363,375 @@ void locomotion(const char* package, const std::filesystem::path& folder) {
     for (const auto& [name, w] : windows)
         check(w->legs <= 1.5f * sprint.legs, std::string{"salto de pose em "} + name);
 }
+
+// Camadas no caminho do jogo: a mesma caminhada sem controlador e com ele. O caminhante anda pela locomoção, leva o
+// gravador do elenco na mão (PlacedActor::held), com os braços na pose de um clipe e o tronco curvado por uma camada
+// aditiva, olhando para outro lugar; depois solta. Os clipes também dobram as pernas e descem o quadril: a máscara tem
+// de os deixar de fora. Não prova inventário nem nó de gameplay: o campo é posto pela sonda.
+constexpr int Unladen = 90, Laden = 180, Released = 120;
+constexpr const char* Cargo = "gravador";
+struct Shot {
+    std::vector<ragdoll::Pose> world;
+    std::array<glm::vec3, 2> palms{};
+    std::optional<glm::vec3> grip; // A pega do aparelho como foi desenhado; vazio: nenhum corpo a mais.
+    float head{};                  // Guinada da cabeça, em graus; positiva para a direita.
+};
+
+float degreesBetween(glm::quat a, glm::quat b) {
+    return glm::degrees(2.f * std::acos(std::min(1.f, std::abs(glm::dot(a, b)))));
+}
+
+// A pose de pé com juntas giradas em volta do eixo direito do corpo (graus; positivo leva para a frente o que pende)
+// e o quadril `crouch` metros abaixo.
+std::vector<float> bent(const ragdoll::Rig& rig, const ragdoll::Figure& standing,
+                        std::initializer_list<std::pair<motion::Joint, float>> turns, float crouch) {
+    std::vector<float> frame = pose(rig, standing, nullptr, 0.f, 0.f);
+    const glm::vec3 right = axes(rig, standing).first;
+    for (const auto& [role, degrees] : turns) {
+        const uint32_t j = rig.roles[role];
+        check(j != motion::None && rig.parents[j] >= 0, "rig sem a junta da pose");
+        const glm::quat above = standing.world[size_t(rig.parents[j])].rotation;
+        float* v = frame.data() + size_t(j) * 7;
+        const glm::quat turned = glm::normalize(glm::conjugate(above) * glm::angleAxis(glm::radians(degrees), right) *
+                                                above * glm::quat{v[6], v[3], v[4], v[5]});
+        v[3] = turned.x, v[4] = turned.y, v[5] = turned.z, v[6] = turned.w;
+    }
+    frame[size_t(rig.roles[motion::Hips]) * 7 + 1] -= crouch;
+    return frame;
+}
+
+void writeLayers(const std::filesystem::path& folder, const ragdoll::Rig& rig, const ragdoll::Figure& standing,
+                 const std::string& model) {
+    const std::pair<const char*, std::vector<float>> poses[]{
+        {"carga", bent(rig, standing,
+                       {{motion::LeftShoulder, 35.f}, {motion::LeftElbow, 75.f}, {motion::RightShoulder, 35.f},
+                        {motion::RightElbow, 75.f}, {motion::LeftKnee, -40.f}, {motion::RightHip, 30.f}}, .15f)},
+        {"curvado", bent(rig, standing, {{motion::Chest, -10.f}, {motion::LeftHip, 25.f}}, .1f)},
+        {"parado", pose(rig, standing, nullptr, 0.f, 0.f)}};
+    std::ofstream data(folder / "animacao.bin", std::ios::binary);
+    json timings, clips;
+    uint64_t offset = 0;
+    for (const auto& [id, frame] : poses) {
+        timings[id] = {{"duration", 1}, {"loop", true}};
+        clips[id] = {{"frames", 2}, {"offset", offset}};
+        for (int i = 0; i < 2; ++i)
+            data.write(reinterpret_cast<const char*>(frame.data()), std::streamsize(frame.size() * sizeof(float)));
+        offset += 2 * frame.size() * sizeof(float);
+    }
+    const json graph = json::parse(R"({"entry":"auto","states":{"auto":{"type":"auto"}},
+      "parameters":{"leva":{"type":"bool"}},
+      "layers":[{"id":"carga","clip":"carga","mode":"override","param":"leva","mask":{"bracos":1}},
+                {"id":"curvado","clip":"curvado","mode":"additive","param":"leva","mask":{"tronco":1},
+                 "reference":{"clip":"parado"}}]})");
+    std::ofstream(folder / "animacao.json")
+        << json{{"format", 1}, {"clips", timings}, {"controllers", {{"carregador", graph}}},
+                {"models", {{model, "carregador"}}},
+                {"poses", {{model, {{"parents", rig.parents}, {"clips", clips}}}}}};
+}
+
+std::vector<Shot> carried(const char* package, const std::filesystem::path& folder, bool controlled) {
+    Actors actors(package);
+    const std::string model = actors.characters()[0].id;
+    const ragdoll::Rig& rig = *actors.rig(model);
+    const auto standing = *actors.figure(model, glm::vec3{0.f}, glm::quat{1, 0, 0, 0});
+    const auto [right, forward] = axes(rig, standing);
+    const uint32_t head = rig.roles[motion::Head];
+    const glm::vec3 face = glm::conjugate(standing.world[head].rotation) * forward;
+    const HeldInfo* cargo = actors.held(Cargo);
+    check(cargo, "o elenco preparado não tem o aparelho");
+    Room room;
+    PlacedActor walker;
+    walker.id = "caminhante";
+    walker.modelId = model;
+    room.npcs.push_back(walker);
+    Exploration player(room, View{{0, 1.6f, -3}, {0, 0, 1}});
+    BanePose nobody{};
+    nobody.visible = false;
+    constexpr float dt = 1.f / 60.f;
+    std::vector<Shot> shots;
+    glm::vec3 feet{0.f};
+    float speed = 0.f;
+    for (int i = 0; i < Unladen + Laden + Released; ++i) {
+        const bool holding = i >= Unladen && i < Unladen + Laden;
+        speed = std::min(1.f, speed + 2.f * dt);
+        feet += forward * speed * dt;
+        if (auto* control = player.controller("caminhante"))
+            check(control->set("leva", float(holding)), "peso das camadas");
+        player.animate(folder, dt);
+        check(bool(player.controller("caminhante")) == controlled, "vínculo do caminhante");
+        const auto live = player.npcs();
+        std::vector<PlacedActor> placed(live.begin(), live.end());
+        check(placed.size() == 1, "um caminhante");
+        placed[0].feet = feet;
+        placed[0].face.gaze = Gaze::Player;
+        if (holding && controlled) placed[0].held = Cargo;
+        // Olha para a esquerda enquanto carrega; depois de soltar, o alvo passa para o outro lado.
+        const float side = i < Unladen + Laden ? -2.f : 2.f;
+        actors.animate(feet + forward * 1.2f + right * side + glm::vec3{0.f, 1.6f, 0.f}, dt, nobody, placed);
+        const auto figure = actors.figure("caminhante");
+        const auto palms = actors.palms("caminhante");
+        check(figure && palms, "caminhante sem corpo ou mãos");
+        const glm::vec3 look = figure->world[head].rotation * face;
+        std::optional<glm::vec3> grip;
+        const auto bodies = actors.bodies();
+        check(bodies.size() == (holding && controlled ? 2u : 1u), "corpos desenhados: " + std::to_string(bodies.size()));
+        if (bodies.size() == 2) {
+            const auto& item = bodies[1];
+            check(item.deformation.count && item.deformation.count < bodies[0].deformation.count &&
+                      (item.bands[0] || item.bands[1] || item.bands[2]),
+                  "o aparelho não foi desenhado");
+            // Linhas da transformação da única junta dele.
+            const glm::mat3x4& joint = actors.palette()[item.deformation.palette];
+            grip = item.deformation.origin + glm::vec3{joint[0].w, joint[1].w, joint[2].w} +
+                   glm::transpose(glm::mat3(joint)) * cargo->main.grip;
+        }
+        shots.push_back({figure->world, *palms, grip,
+                         glm::degrees(std::atan2(glm::dot(look, right), glm::dot(look, forward)))});
+    }
+    return shots;
+}
+
+struct ExpressionShot {
+    Expression expression{};
+    glm::vec3 gaze{};
+    std::array<ragdoll::Pose, 6> joints{};
+    bool footIk{};
+    std::array<float, 2> footContact{}, weights{};
+};
+
+void expressionLayers(const char* package, const std::filesystem::path& folder, const std::string& model) {
+    const auto bank = animation::loadBank(folder);
+    check(bool(bank), "banco das camadas ausente");
+    const auto& poses = bank->models.at(model);
+    json graph = json::parse(R"({"entry":"auto","states":{"auto":{"type":"auto"}},
+      "parameters":{"mais":{"type":"bool"},"menos":{"type":"bool"}},
+      "layers":[
+        {"id":"mais","clip":"parado","reference":{"clip":"parado"},"mode":"additive",
+         "param":"mais","mask":{"tronco":1},"fade":0.20,
+         "adjustments":{"dor":1,"alegria":0.8,"medo":1,"raiva":-1,"sobrancelha":0.4,"respiracao":1.5}},
+        {"id":"menos","clip":"parado","reference":{"clip":"parado"},"mode":"additive",
+         "param":"menos","mask":{"tronco":1},"fade":0.20,
+         "adjustments":{"dor":-0.8,"alegria":0.8,"medo":0.5,"raiva":-0.75,"sobrancelha":-0.25,"respiracao":-1.25}}]})");
+    const json clips{{"parado", {{"duration", 1}, {"loop", true}}}};
+    const auto definition = animation::compile(json{{"expressao", graph}}, clips, "expressao");
+    for (auto& layer : graph["layers"]) layer["adjustments"].erase("respiracao");
+    const auto faceDefinition = animation::compile(json{{"expressao", graph}}, clips, "expressao");
+
+    const auto capture = [&](float life, bool controlled, bool faceOnly, bool distant, bool detachOnFall = false) {
+        Actors actors(package);
+        actors.setResidentPosePolicy(distant, false);
+        const auto& rig = *actors.rig(model);
+        const auto standing = *actors.figure(model, glm::vec3{0.f}, glm::quat{1, 0, 0, 0});
+        const auto [right, forward] = axes(rig, standing);
+        uint32_t root = rig.roles[motion::Hips];
+        check(root != motion::None, "rig sem quadril para expressão");
+        while (rig.parents[root] >= 0) root = uint32_t(rig.parents[root]);
+        const std::array joints{rig.roles[motion::Hips], rig.roles[motion::LeftAnkle],
+                                rig.roles[motion::RightAnkle], rig.roles[motion::Chest], rig.roles[motion::Head], root};
+        for (const auto j : joints) check(j != motion::None, "rig sem junta para expressão");
+        animation::Instance instance(faceOnly ? faceDefinition : definition);
+        PlacedActor walker;
+        walker.id = "caminhante";
+        walker.modelId = model;
+        walker.face.life = life;
+        walker.face.mood = Mood::Pain;
+        walker.face.amount = .4f;
+        walker.face.gaze = Gaze::Player;
+        walker.talk = .7f;
+        walker.mouth = Utterance{.6f, .3f, .4f, .5f, true};
+        BanePose nobody{};
+        nobody.visible = false;
+        std::vector<ExpressionShot> shots;
+        Expression evaluated{};
+        bool hasEvaluated = false, reusedActive = false;
+        const auto step = [&](int tick, float dt, ResidentMotion motion, bool enabled) {
+            check(instance.set("mais", float(enabled && (tick >= 8 && tick < 28 || tick >= 56))) &&
+                  instance.set("menos", float(enabled && (tick >= 18 && tick < 38 || tick >= 56))),
+                  "parâmetros de expressão");
+            instance.step(dt);
+            if (controlled && !(detachOnFall && tick >= 60))
+                walker.controller = {instance.sources(), &poses, instance.boneLayers()};
+            else walker.controller = {};
+            walker.motion = motion;
+            walker.feet = forward * (.05f * float(std::min(tick + 1, 56)));
+            const float side = tick <= 25 ? -2.f : 2.f;
+            const glm::vec3 viewer = walker.feet + forward * (distant ? -40.f : 1.2f) + right * side +
+                                     glm::vec3{0.f, 1.6f, 0.f};
+            actors.animate(viewer, dt, nobody, std::span{&walker, size_t(1)});
+            const auto figure = actors.figure(walker.id);
+            const auto debug = actors.motionDebug(walker.id);
+            check(figure && debug && actors.bodies().size() == 1, "corpo de expressão ausente");
+            ExpressionShot shot;
+            shot.expression = actors.bodies()[0].deformation.expression;
+            shot.gaze = actors.bodies()[0].deformation.gaze;
+            shot.footIk = debug->footIk;
+            shot.footContact = debug->footContact;
+            for (size_t i = 0; i < joints.size(); ++i) shot.joints[i] = figure->world[joints[i]];
+            for (size_t i = 0; i < shot.weights.size(); ++i) shot.weights[i] = instance.boneLayers()[i].weight;
+            if (distant) {
+                if (debug->poseEvaluated) {
+                    evaluated = shot.expression;
+                    hasEvaluated = true;
+                } else {
+                    check(hasEvaluated && shot.expression == evaluated, "reuso mudou a expressão publicada");
+                    reusedActive |= shot.weights[0] > 0.f || shot.weights[1] > 0.f;
+                }
+            }
+            shots.push_back(shot);
+        };
+        for (int i = 0; i < 56; ++i) step(i, distant ? .025f : .05f, ResidentMotion::Auto, controlled);
+        if (distant) check(reusedActive, "nenhum reuso com camada ativa");
+        if (!distant && !faceOnly && life == .75f) {
+            for (int i = 0; i < 4; ++i) step(56 + i, .05f, ResidentMotion::Auto, controlled);
+            for (const auto motion : {ResidentMotion::Fall, ResidentMotion::Die, ResidentMotion::Carried})
+                for (int i = 0; i < 8; ++i) step(60 + i, .05f, motion, controlled);
+        }
+        return shots;
+    };
+
+    const auto base = capture(.75f, false, false, false);
+    const auto breathless = capture(0.f, false, false, false);
+    const auto full = capture(.75f, true, false, false);
+    const auto faceOnly = capture(.75f, true, true, false);
+    capture(.75f, true, false, true);
+    constexpr std::array face{Shape::Pain, Shape::Joy, Shape::Fear, Shape::Anger, Shape::Brow};
+    constexpr std::array<float, 5> more{1.f, .8f, 1.f, -1.f, .4f};
+    constexpr std::array<float, 5> less{-.8f, .8f, .5f, -.75f, -.25f};
+    const auto angle = [](glm::quat chest, glm::quat without) {
+        const glm::quat rel = chest * glm::conjugate(without);
+        return 2.f * std::atan2(glm::length(glm::vec3{rel.x, rel.y, rel.z}), std::abs(rel.w));
+    };
+    float peak = 0.f, talk = 0.f, headTurn = 0.f;
+    for (size_t i = 0; i < 56; ++i) {
+        const auto& a = base[i];
+        const auto& b = full[i];
+        const auto& c = faceOnly[i];
+        const float wm = b.weights[0], wn = b.weights[1];
+        const auto expectedWeight = [i](int start, int end) {
+            return std::clamp(std::min(float(int(i) - start + 1), float(end + 3 - int(i))) * .25f, 0.f, 1.f);
+        };
+        check(std::abs(wm - expectedWeight(8, 28)) < 1e-5f &&
+              std::abs(wn - expectedWeight(18, 38)) < 1e-5f, "rampa de expressão");
+        for (size_t j = 0; j < face.size(); ++j) {
+            const auto channel = size_t(face[j]);
+            const float expected = std::clamp(a.expression[channel] + wm * more[j] + wn * less[j], 0.f, 1.f);
+            check(std::abs(b.expression[channel] - expected) < 1e-5f &&
+                  std::abs(c.expression[channel] - expected) < 1e-5f, "composição facial");
+        }
+        for (const Shape shape : {Shape::Talk, Shape::Round, Shape::Wide, Shape::Shut, Shape::Blink,
+                                  Shape::LookUp, Shape::LookDown})
+            check(std::abs(a.expression[size_t(shape)] - c.expression[size_t(shape)]) < 1e-5f &&
+                  (shape == Shape::LookUp || shape == Shape::LookDown ||
+                   std::abs(a.expression[size_t(shape)] - b.expression[size_t(shape)]) < 1e-5f),
+                  "fala, piscada ou olhar mudaram");
+        talk = std::max(talk, a.expression[size_t(Shape::Talk)]);
+        check(glm::distance(a.gaze, c.gaze) < 1e-5f &&
+              degreesBetween(a.joints[4].rotation, c.joints[4].rotation) < .1f, "olhar mudou");
+        headTurn = std::max(headTurn, degreesBetween(a.joints[4].rotation, base[0].joints[4].rotation));
+        for (const size_t j : {size_t(0), size_t(1), size_t(2), size_t(5)})
+            check(glm::distance(a.joints[j].origin, b.joints[j].origin) < 1e-4f &&
+                  degreesBetween(a.joints[j].rotation, b.joints[j].rotation) < .1f, "apoio mudou");
+        check(a.footIk == b.footIk && a.footContact == b.footContact, "IK mudou");
+        const float baseAngle = angle(a.joints[3].rotation, breathless[i].joints[3].rotation);
+        const float fullAngle = angle(b.joints[3].rotation, breathless[i].joints[3].rotation);
+        peak = std::max(peak, baseAngle);
+        const float amplitude = std::clamp(.75f + 1.5f * wm - 1.25f * wn, 0.f, 1.5f);
+        check(std::abs(fullAngle - baseAngle * amplitude / .75f) < 1e-4f, "amplitude de respiração");
+    }
+    check(peak > .002f && talk > 0.f && headTurn > 1.f &&
+          degreesBetween(base[25].joints[4].rotation, base[55].joints[4].rotation) > 1.f,
+          "respiração, fala ou troca de olhar ausente");
+    check(full[8].weights[0] == .25f && full[11].weights[0] == 1.f &&
+          full[28].weights[0] == .75f && full[31].weights[0] == 0.f, "subida e retorno da camada");
+    check(std::abs(base[21].expression[size_t(Shape::Pain)] - .4f) < .1f &&
+          std::abs(full[21].expression[size_t(Shape::Pain)] - .6f) < .1f &&
+          full[21].expression[size_t(Shape::Joy)] == 1.f &&
+          full[21].expression[size_t(Shape::Fear)] == 1.f &&
+          full[21].expression[size_t(Shape::Anger)] == 0.f, "oposição e saturação faciais");
+    // O olhar suavizado guarda a inclinação anterior do peito. Até a queda, os dois percursos precisam ser iguais.
+    const auto detached = capture(.75f, true, false, false, true);
+    for (size_t i = 60; i < full.size(); ++i)
+        check(detached[i].expression == full[i].expression &&
+              degreesBetween(detached[i].joints[3].rotation, full[i].joints[3].rotation) < .1f,
+              "camada afetou queda, morte ou transporte");
+    std::cout << "ok: ajustes aditivos de rosto e respiração no corpo desenhado\n";
+}
+
+void layered(const Actors& actors, const char* package, const std::filesystem::path& folder) {
+    const std::string model = actors.characters()[0].id;
+    const ragdoll::Rig& rig = *actors.rig(model);
+    std::filesystem::create_directories(folder / "com");
+    writeLayers(folder / "com", rig, *actors.figure(model, glm::vec3{0.f}, glm::quat{1, 0, 0, 0}), model);
+    const auto plain = carried(package, folder / "sem", false); // Sem animacao.json: o caminho sem controlador.
+    const auto with = carried(package, folder / "com", true);
+
+    // Apoio: quadril, o que fica acima dele na hierarquia e as duas pernas.
+    std::vector<uint32_t> support;
+    for (int32_t j = int32_t(rig.roles[motion::Hips]); j >= 0; j = rig.parents[size_t(j)]) support.push_back(uint32_t(j));
+    for (const motion::Joint role : {motion::LeftHip, motion::LeftKnee, motion::LeftAnkle, motion::LeftToe,
+                                     motion::RightHip, motion::RightKnee, motion::RightAnkle, motion::RightToe})
+        if (rig.roles[role] != motion::None) support.push_back(rig.roles[role]);
+    float legMoved = 0.f, legTurned = 0.f;
+    for (size_t i = 0; i < with.size(); ++i)
+        for (const uint32_t j : support) {
+            legMoved = std::max(legMoved, glm::distance(with[i].world[j].origin, plain[i].world[j].origin));
+            legTurned = std::max(legTurned, degreesBetween(with[i].world[j].rotation, plain[i].world[j].rotation));
+        }
+    check(legMoved < 1e-4f && legTurned < .1f, "as camadas mexeram no apoio: " + std::to_string(legMoved) + " m, " +
+                                                   std::to_string(legTurned) + " graus");
+
+    const size_t hand = actors.held(Cargo) && actors.held(Cargo)->left ? 0 : 1;
+    const uint32_t elbow = rig.roles[hand ? motion::RightElbow : motion::LeftElbow], chest = rig.roles[motion::Chest];
+    const auto differs = [&](size_t i, uint32_t j) {
+        return degreesBetween(with[i].world[j].rotation, plain[i].world[j].rotation);
+    };
+    float grip = 0.f, raised = 10.f, arm = 180.f, leanLeast = 180.f, leanMost = 0.f, headLeft = -180.f;
+    for (size_t i = Unladen; i < Unladen + Laden; ++i)
+        grip = std::max(grip, glm::distance(with[i].palms[hand], *with[i].grip));
+    for (size_t i = Unladen + 30; i < Unladen + Laden; ++i) {
+        raised = std::min(raised, glm::distance(with[i].palms[hand], plain[i].palms[hand]));
+        arm = std::min(arm, differs(i, elbow));
+        leanLeast = std::min(leanLeast, differs(i, chest));
+        leanMost = std::max(leanMost, differs(i, chest));
+        headLeft = std::max(headLeft, with[i].head);
+    }
+    check(grip < .002f, "o aparelho desenhado está fora da palma: " + std::to_string(grip) + " m");
+    check(arm > 20.f && raised > .1f, "o braço não tomou a pose da camada: " + std::to_string(arm) + " graus, " +
+                                         std::to_string(raised) + " m");
+    check(leanLeast > 8.f && leanMost < 12.f, "a aditiva soma 10 graus ao tronco: " + std::to_string(leanLeast) +
+                                                  " a " + std::to_string(leanMost));
+    check(headLeft < -25.f, "a cabeça não olha para o alvo à esquerda: " + std::to_string(headLeft));
+
+    const size_t release = Unladen + Laden;
+    check(differs(release, elbow) > .5f * arm, "a camada saiu de um salto");
+    float jump = 0.f;
+    for (size_t i = release; i < release + 30; ++i)
+        for (size_t j = 0; j < with[i].world.size(); ++j)
+            jump = std::max(jump, degreesBetween(with[i].world[j].rotation, with[i - 1].world[j].rotation));
+    check(jump < 20.f, "salto ao soltar: " + std::to_string(jump) + " graus num quadro");
+    float leftTurned = 0.f, leftMoved = 0.f, palmLeft = 0.f;
+    for (size_t i = release + 60; i < with.size(); ++i) {
+        for (size_t j = 0; j < with[i].world.size(); ++j) {
+            leftTurned = std::max(leftTurned, differs(i, uint32_t(j)));
+            leftMoved = std::max(leftMoved, glm::distance(with[i].world[j].origin, plain[i].world[j].origin));
+        }
+        for (size_t side = 0; side < 2; ++side)
+            palmLeft = std::max(palmLeft, glm::distance(with[i].palms[side], plain[i].palms[side]));
+    }
+    check(leftTurned < .5f && leftMoved < .005f, "depois de solto, a pose não volta à de quem não carregou: " +
+                                                     std::to_string(leftTurned) + " graus, " +
+                                                     std::to_string(leftMoved) + " m");
+    check(palmLeft < .005f, "a mão ficou onde carregava: " + std::to_string(palmLeft) + " m");
+    check(with.back().head > 25.f, "a cabeça ficou no alvo antigo: " + std::to_string(with.back().head));
+
+    std::cout << "ok: camadas no corpo desenhado: apoio difere " << legMoved * 100.f << " cm e " << legTurned
+              << " graus; aparelho desenhado a " << grip * 100.f << " cm da palma; braço " << arm << " graus e palma "
+              << raised * 100.f << " cm fora da referência; aditiva "
+              << leanLeast << " a " << leanMost << " graus; cabeça " << headLeft << " graus; soltura até " << jump
+              << " graus/quadro, resto " << leftTurned << " graus e " << leftMoved * 100.f << " cm, palmas a "
+              << palmLeft * 100.f << " cm da referência, cabeça " << with.back().head << " graus\n";
+    expressionLayers(package, folder / "com", model);
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -462,6 +831,7 @@ int main(int argc, char** argv) try {
               << " juntas): meio da mistura +" << middle << " m, clipe +" << anaHigh - anaAuto
               << " m, diferença entre clipes " << apart << " m\n";
     locomotion(argv[1], folder / "mistura");
+    layered(actors, argv[1], folder / "camadas");
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

@@ -1,4 +1,7 @@
 #include "blueprint_machine.hpp"
+#include "../intelligence/help_save.hpp"
+
+#include <glm/geometric.hpp>
 
 #include <algorithm>
 #include <set>
@@ -8,6 +11,40 @@ namespace venn {
 namespace {
 
 using Json = nlohmann::json;
+
+constexpr std::pair<intelligence::Phase, std::string_view> phases[] = {
+    {intelligence::Phase::Running, "em_curso"}, {intelligence::Phase::Completed, "concluida"},
+    {intelligence::Phase::Failed, "falhou"}, {intelligence::Phase::Interrupted, "interrompida"}
+};
+constexpr std::pair<intelligence::Reason, std::string_view> reasons[] = {
+    {intelligence::Reason::Eligible, "eligible"}, {intelligence::Reason::Physical, "physical"},
+    {intelligence::Reason::Reserved, "reserved"}, {intelligence::Reason::Explicit, "explicit"},
+    {intelligence::Reason::MissingBinding, "missing_binding"}, {intelligence::Reason::TargetUnavailable, "target_unavailable"},
+    {intelligence::Reason::NavigationUnavailable, "navigation_unavailable"},
+    {intelligence::Reason::CapabilityUnavailable, "capability_unavailable"},
+    {intelligence::Reason::ConditionUnknown, "condition_unknown"}, {intelligence::Reason::ConditionFalse, "condition_false"},
+    {intelligence::Reason::StateUnavailable, "state_unavailable"},
+    {intelligence::Reason::ObservationMissing, "observation_missing"},
+    {intelligence::Reason::ObservationExpired, "observation_expired"},
+    {intelligence::Reason::PathBlocked, "path_blocked"},
+    {intelligence::Reason::DestinationUnreachable, "destination_unreachable"}
+};
+
+template<class T, std::size_t N>
+std::string_view savedName(T value, const std::pair<T, std::string_view> (&names)[N]) {
+    for (const auto& [entry, name] : names) if (entry == value) return name;
+    fail("Estado cognitivo inválido");
+    return {};
+}
+
+template<class T, std::size_t N>
+T savedValue(const Json& value, const std::string& where, const std::pair<T, std::string_view> (&names)[N]) {
+    if (value.is_string())
+        for (const auto& [entry, name] : names)
+            if (value.get_ref<const std::string&>() == name) return entry;
+    fail(where + ": valor inválido");
+    return names[0].first;
+}
 
 glm::vec3 localPosition(const Json& value, const std::string& where, const OriginFrame& origin, std::size_t width = 3) {
     if (!value.is_array() || value.size() != width) fail(where + ": esperado [x, y, z]");
@@ -85,8 +122,9 @@ void saveWire(const Instance& instance, std::size_t w, const Targets* targets, J
         if (interval) entry["intervalo"] = wire.elapsed;
         if (wire.waiting) {
             // Quem espera um sistema ou segura uma ação roda de novo ao voltar: o nó está no topo da pilha.
-            const bool again = wire.ticket || wire.holding;
+            const bool again = wire.ticket || wire.holding || wire.animation;
             entry["espera"] = again ? 0. : wire.remaining;
+            if (wire.animation) entry["animacao"] = {{"npc", wire.animation->npc}, {"execucao", wire.animation->execution}};
             if (wire.clocked) entry["relogio"] = true;
             Json stack = Json::array();
             for (auto it = wire.stack.rbegin(); it != wire.stack.rend(); ++it) {
@@ -153,7 +191,8 @@ void loadWires(const Json& saved, const std::string& where, Instance& instance, 
     for (const auto& [name, entry] : saved["fios"].items()) {
         const std::uint32_t w = wireNamed(program, name, where);
         const std::string here = where + ", fio " + name;
-        checkFields(entry, here, {}, {"intervalo", "espera", "pilha", "relogio"});
+        checkFields(entry, here, {}, {"intervalo", "espera", "pilha", "relogio", "animacao"});
+        if (entry.contains("animacao") && !entry.contains("espera")) fail(here + ": animação sem espera");
         Wire& wire = instance.wires[w];
         const auto seconds = [&](const char* field, const char* problem) {
             if (!entry[field].is_number() || !std::isfinite(entry[field].get<double>()) || entry[field].get<double>() < 0)
@@ -181,6 +220,14 @@ void loadWires(const Json& saved, const std::string& where, Instance& instance, 
             if (!isExecutable(op) || (continues && op != Op::ForEach))
                 fail(here + ": nó da pilha não executa: " + program.ids[node]);
             wire.stack.push_back(continues ? node | kContinues : node);
+        }
+        if (const auto animation = entry.find("animacao"); animation != entry.end()) {
+            checkFields(*animation, here + ".animacao", {"npc", "execucao"});
+            const auto& execution = animation->at("execucao");
+            if (wire.stack.empty() || program.nodes[wire.stack.back() & ~kContinues].op != Op::AnimationWait ||
+                wire.clocked || wire.remaining != 0 || !execution.is_number_unsigned() || execution == 0 || execution > UINT32_MAX)
+                fail(here + ": espera de animação inválida");
+            wire.animation = AnimationWait{requireId(animation->at("npc"), here + ".animacao.npc"), execution.get<std::uint32_t>()};
         }
     }
     if (const auto all = saved.find("dados"); all != saved.end()) {
@@ -351,7 +398,21 @@ void Machine::save(nlohmann::json& out, const Targets* targets, const OriginFram
     auto npcs = Json::object();
     for (std::size_t index = 0; index < impl_->npcDefs.size(); ++index) {
         const NpcRuntime& runtime = impl_->npcRuntime[index];
-        if (!runtime.controlled) continue;
+        Json help;
+        if (runtime.perception && runtime.perception->help) {
+            const auto& request = *runtime.perception->help;
+            const auto& observation = request.observation;
+            const auto& point = observation.point.value;
+            help = {{"formato", 1}, {"instante", observation.at}, {"idade", request.age}, {"confianca", observation.confidence},
+                    {"ponto", {point.x, point.y, point.z}}, {"fonte", observation.source}, {"cumprido", request.fulfilled}};
+        }
+        if (!runtime.controlled && !runtime.cognition.serial) {
+            if (!help.is_null()) {
+                out["versao"] = intelligence::transientHelpVersion;
+                out[intelligence::transientHelpKey][impl_->npcDefs[index].id] = std::move(help);
+            }
+            continue;
+        }
         const NpcState& view = impl_->npcViews[index];
         auto saved = Json::object();
         const auto pes = origin.toGlobal(LocalPoint{view.feet}).value;
@@ -360,12 +421,20 @@ void Machine::save(nlohmann::json& out, const Targets* targets, const OriginFram
         saved["andando"] = runtime.route.assigned;
         saved["pose"] = view.pose;
         saved["pose_segundos"] = view.poseSeconds;
+        if (!help.is_null()) saved["percepcao_ajuda"] = std::move(help);
+        if (runtime.cognition.serial) {
+            const auto& profile = *impl_->intelligenceProfiles[index];
+            saved["cognicao"] = {{"formato", 1}, {"perfil", profile.id}, {"revisao", profile.revision},
+                {"regra", profile.rules[*runtime.cognition.rule].id}, {"serial", runtime.cognition.serial},
+                {"fase", savedName(runtime.cognition.phase, phases)}, {"rearmar", runtime.reconsiderCompleted},
+                {"motivo", savedName(runtime.cognitionReason, reasons)}};
+        }
         if (view.push != glm::vec3{}) saved["empurrao"] = {view.push.x, view.push.y, view.push.z};
         if (!view.mood.empty()) saved["humor"] = view.mood;
         if (!view.gesture.empty()) saved["gesto"] = view.gesture;
         if (!view.movement.empty()) saved["movimento"] = view.movement;
         if (!(view.marks == impl_->npcDefs[index].marks)) saved["marcas"] = jsonOf(view.marks);
-        if (view.speech) {
+        if (view.speech && !runtime.interview) {
             saved["fala"] = *view.speech;
             saved["fala_restante"] = view.speechRemaining;
         }
@@ -408,9 +477,11 @@ void Machine::restore(const nlohmann::json& in, const OriginFrame& origin) {
         impl_->adopt(std::move(staged));
         return;
     }
-    checkFields(in, root, {"versao", "objetos"}, {"npcs", "partida", "alvos", "prazos", "relogio"});
+    checkFields(in, root, {"versao", "objetos"}, {"npcs", "partida", "alvos", "prazos", "relogio", intelligence::transientHelpKey});
     const auto& format = in["versao"];
-    if (!format.is_number_integer() || format < 1 || format > 3) fail(root + ": versão desconhecida: " + display(in["versao"]));
+    if (!format.is_number_integer() || format < 1 || format > intelligence::transientHelpVersion ||
+        (in.contains(intelligence::transientHelpKey) && format != intelligence::transientHelpVersion))
+        fail(root + ": versão desconhecida: " + display(in["versao"]));
     checkObject(in["objetos"], root + ".objetos");
 
     std::set<std::string> dropped; // Regras do arquivo que a cena não tem mais.
@@ -468,6 +539,19 @@ void Machine::restore(const nlohmann::json& in, const OriginFrame& origin) {
     std::vector<NpcRuntime> stagedRuntime(impl_->npcDefs.size());
     stagedViews.reserve(impl_->npcDefs.size());
     for (const auto& def : impl_->npcDefs) stagedViews.push_back(def.initial());
+    const auto loadHelp = [&](std::size_t index, const Json& raw, const std::string& at, bool transient = false) {
+        if (!impl_->intelligencePackage || impl_->intelligenceProfiles.empty() || !impl_->intelligenceProfiles[index])
+            fail(at + ": NPC sem perfil de inteligência");
+        const auto* subject = impl_->intelligencePackage->subject(impl_->npcDefs[index].id);
+        const auto help = intelligence::readHelpSnapshot(raw, at, [&](std::string_view source) {
+            return subject && std::binary_search(subject->voices.begin(), subject->voices.end(), source);
+        }, transient);
+        auto& runtime = stagedRuntime[index];
+        runtime.perception = std::make_unique<NpcPerception>();
+        runtime.perception->help = HelpRequest{
+            {intelligence::Stimulus::Help, intelligence::Sense::Hearing, help.instant,
+             help.confidence, GlobalPoint{help.global}, std::string(help.source)}, help.age, help.fulfilled};
+    };
     if (in.contains("npcs")) {
         checkObject(in["npcs"], root + ".npcs");
         for (const auto& [id, saved] : in["npcs"].items()) {
@@ -475,7 +559,7 @@ void Machine::restore(const nlohmann::json& in, const OriginFrame& origin) {
             const std::string where = root + ".npcs." + id;
             if (index == static_cast<std::size_t>(-1)) fail(where + ": NPC desconhecido: " + id);
             checkFields(saved, where, {"pes", "giro", "andando", "pose", "pose_segundos"},
-                        {"humor", "gesto", "movimento", "fala", "fala_restante", "lugar", "destino", "dono", "rota", "empurrao", "marcas", "ritmo"});
+                        {"humor", "gesto", "movimento", "fala", "fala_restante", "lugar", "destino", "dono", "rota", "empurrao", "marcas", "ritmo", "cognicao", "percepcao_ajuda"});
             NpcState& view = stagedViews[index];
             NpcRuntime& runtime = stagedRuntime[index];
             runtime.controlled = true;
@@ -557,6 +641,76 @@ void Machine::restore(const nlohmann::json& in, const OriginFrame& origin) {
                 fail(where + ": rota presente com andando falso");
             }
             view.walking = runtime.route.assigned;
+            if (const auto help = saved.find("percepcao_ajuda"); help != saved.end())
+                loadHelp(index, *help, where + ".percepcao_ajuda");
+            if (saved.contains("cognicao")) {
+                const auto& cognitive = saved["cognicao"];
+                const std::string at = where + ".cognicao";
+                checkFields(cognitive, at, {"formato", "perfil", "revisao", "regra", "serial", "fase", "rearmar", "motivo"});
+                if (!cognitive["formato"].is_number_integer() || cognitive["formato"] != 1)
+                    fail(at + ".formato: versão desconhecida");
+                if (!cognitive["perfil"].is_string() || !cognitive["revisao"].is_string() ||
+                    !cognitive["regra"].is_string() || !cognitive["rearmar"].is_boolean())
+                    fail(at + ": campos inválidos");
+                const auto& serial = cognitive["serial"];
+                if (!serial.is_number_integer() ||
+                    (serial.is_number_unsigned() ? serial.get<std::uint64_t>() == 0 : serial.get<std::int64_t>() <= 0))
+                    fail(at + ".serial: esperado inteiro positivo");
+                if (impl_->intelligenceProfiles.empty() || !impl_->intelligenceProfiles[index])
+                    fail(at + ": NPC sem perfil de inteligência");
+                const auto& profile = *impl_->intelligenceProfiles[index];
+                if (cognitive["perfil"] != profile.id || cognitive["revisao"] != profile.revision)
+                    fail(at + ": perfil ou revisão divergente");
+                const auto& ruleId = cognitive["regra"].get_ref<const std::string&>();
+                const auto rule = std::find_if(profile.rules.begin(), profile.rules.end(),
+                    [&](const intelligence::Rule& entry) { return entry.id == ruleId && entry.binding.has_value(); });
+                if (rule == profile.rules.end()) fail(at + ".regra: regra executável desconhecida");
+                const auto phase = savedValue(cognitive["fase"], at + ".fase", phases);
+                const auto reason = savedValue(cognitive["motivo"], at + ".motivo", reasons);
+                if (phase == intelligence::Phase::Running) {
+                    if (rule->action == intelligence::Action::Walk) {
+                        if (!runtime.route.assigned || saved.contains("dono") || runtime.pace != rule->binding->pace)
+                            fail(at + ": marcha incompatível com o vínculo");
+                        if (rule->binding->helpValidity > 0) {
+                            if (!runtime.destinationId.empty() || !runtime.perception || !runtime.perception->help ||
+                                runtime.perception->help->fulfilled ||
+                                runtime.perception->help->age >= rule->binding->helpValidity)
+                                fail(at + ": pedido de ajuda incompatível com a marcha");
+                            const auto destination = origin.toLocal(runtime.perception->help->observation.point).value;
+                            if (glm::length(runtime.destination - destination) > .08f)
+                                fail(at + ": destino incompatível com o pedido de ajuda");
+                            runtime.destination = destination;
+                            runtime.route.goal = destination;
+                        } else {
+                            const auto place = findDef(impl_->lugarDefs, rule->binding->target);
+                            if (runtime.destinationId != rule->binding->target || place == static_cast<std::size_t>(-1))
+                                fail(at + ": marcha incompatível com o vínculo");
+                        }
+                        runtime.retryRoute = true;
+                    } else {
+                        const auto line = findDef(impl_->npcDefs[index].lines, rule->binding->target);
+                        if (runtime.route.assigned || line == static_cast<std::size_t>(-1) || !view.speech ||
+                            *view.speech != impl_->npcDefs[index].lines[line].text || !(view.speechRemaining > 0))
+                            fail(at + ": fala incompatível com o vínculo");
+                    }
+                }
+                runtime.cognition.rule = static_cast<std::size_t>(rule - profile.rules.begin());
+                runtime.cognition.serial = serial.get<std::uint64_t>();
+                runtime.cognition.phase = phase;
+                runtime.cognitionReason = reason;
+                runtime.reconsiderCompleted = cognitive["rearmar"].get<bool>();
+            }
+        }
+    }
+
+    if (const auto pending = in.find(intelligence::transientHelpKey); pending != in.end()) {
+        const std::string where = root + "." + intelligence::transientHelpKey;
+        checkObject(*pending, where);
+        for (const auto& [id, help] : pending->items()) {
+            const auto index = findDef(impl_->npcDefs, id);
+            if (index == static_cast<std::size_t>(-1)) fail(where + ": NPC desconhecido: " + id);
+            if (stagedRuntime[index].controlled) fail(where + ": percepção transitória conflita com NPC controlado: " + id);
+            loadHelp(index, help, where + "." + id, true);
         }
     }
 

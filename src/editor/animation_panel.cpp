@@ -1,6 +1,10 @@
 #include "animation_panel.hpp"
 #include "../platform/text_input.hpp"
 #include "../ui/editor_ui.hpp"
+#ifdef VIGILIA_DEVELOPMENT
+#include "../actors/actors.hpp"
+#include "../gameplay/exploration.hpp"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -198,7 +202,12 @@ Json AnimationPanel::reimport(std::string file) const {
     return {{"op","reimport"},{"source",reimportSource},{"file",std::move(file)}};
 }
 
-void AnimationPanel::refuse(std::string message) {
+void AnimationPanel::refuse(const Json& request, std::string message) {
+    if (str(request,"op") == "retarget" && request.contains("character")) {
+        bodyTrialError = "Não foi possível ensaiar "+str(request,"clip")+" em "+str(request,"character")+": "+message;
+        bodyTrialReveal = true;
+        return;
+    }
     notice = std::move(message);
 }
 
@@ -219,6 +228,15 @@ void AnimationPanel::select(const Json& clip) {
 
 void AnimationPanel::reply(const Json& request, Json result) {
     const auto& op = str(request,"op");
+    if (op == "retarget" && request.contains("character")) {
+        bodyTrial.load(result.at("preview"));
+        bodyTrialSummary = str(result,"character_name")+" ("+str(result,"character")+") · "+str(result,"clip")
+            +"\nCorpo: "+str(result,"body")+" · Perfil: "
+            +(result.at("profile").is_null() ? "sugestão validada" : str(result,"profile"));
+        bodyTrialError.clear();
+        bodyTrialReveal = true;
+        return;
+    }
     notice.clear();
     if (op == "inspect") {
         inspection = std::move(result);
@@ -422,6 +440,19 @@ Json AnimationPanel::listAction() const {
     return action({{"op","list"},{"search",search},{"category",category}});
 }
 
+void AnimationPanel::drawBodyTrial() {
+    if (bodyTrialSummary.empty() && bodyTrialError.empty()) return;
+    if (std::exchange(bodyTrialReveal,false)) ImGui::SetNextItemOpen(true);
+    if (ImGui::TreeNode("Ensaio no personagem")) {
+        if (!bodyTrialError.empty()) ImGui::TextWrapped("%s",bodyTrialError.c_str());
+        if (!bodyTrialSummary.empty()) {
+            ImGui::TextWrapped("%s",bodyTrialSummary.c_str());
+            bodyTrial.draw({});
+        }
+        ImGui::TreePop();
+    }
+}
+
 Json AnimationPanel::draw() {
     // Um ajuste em edição não é trocado pela leitura.
     if ((shelf.is_null() && notice.empty()) || (outdated && !asking && !clipDirty && !creditDirty)) {
@@ -461,6 +492,7 @@ Json AnimationPanel::draw() {
     const auto& clips = shelf.at("clips");
     if (clips.empty()) {
         ImGui::TextDisabled("Nenhum clipe nesta busca.");
+        drawBodyTrial();
         return {};
     }
     Json chosen;
@@ -472,9 +504,10 @@ Json AnimationPanel::draw() {
                 select(clip);
                 chosen = action({{"op","preview"},{"id",id}});
             }
-            if (ImGui::BeginDragDropSource()) { // Vira ou troca um estado no quadro de animação.
+            if (ImGui::BeginDragDropSource()) { // Envia o clipe ao grafo ou ao cartão de personagem.
                 ImGui::SetDragDropPayload("VENN_CLIP",id.c_str(),id.size()+1);
                 ImGui::TextUnformatted(str(clip,"name").c_str());
+                ImGui::TextDisabled("Solte no grafo ou mantenha sobre Personagens.");
                 ImGui::EndDragDropSource();
             }
             const ImVec2 p = ImGui::GetItemRectMin();
@@ -494,10 +527,179 @@ Json AnimationPanel::draw() {
     ImGui::SameLine();
     Json result;
     if (ImGui::BeginChild("##detalhes")) {
+        drawBodyTrial();
         if (!draft.is_null()) result = clipForm();
         else ImGui::TextDisabled("Selecione um clipe para ensaiar.");
     }
     ImGui::EndChild();
     return result;
 }
+#ifdef VIGILIA_DEVELOPMENT
+Json inspectNpcAnimation(const Exploration* player, const Actors* actors,
+                         std::span<const PlacedActor> npcs, std::string_view npc) {
+    const std::string id(npc);
+    if (!player) return {{"ok",false},{"npc",id},{"error","Nenhuma partida em execução."}};
+    if (npc.empty() || std::ranges::find(npcs,npc,&PlacedActor::id) == npcs.end())
+        return {{"ok",false},{"npc",id},{"error","NPC inexistente: " + id}};
+
+    Json result = {{"controller",nullptr},{"parameters",Json::object()},{"states",Json::array()},
+                   {"transition",nullptr},{"layers",Json::array()},{"events",Json::array()}};
+    if (const auto* controller = player->controller(npc)) result = controller->inspect();
+    result.update({{"ok",true},{"npc",id},{"pose",nullptr},{"contacts",nullptr},{"ik",nullptr}});
+    const auto motion = actors ? actors->motionDebug(npc,true) : std::nullopt;
+    result["pose_status"] = !motion ? "absent" : !motion->poseEvaluated ? "reused" : "evaluated";
+    if (motion && motion->poseEvaluated) {
+        Json matching = nullptr;
+        if (motion->clip != ~0u)
+            matching = {{"clip",motion->clip},{"frame",motion->frame},{"style",std::string(motion->style)},
+                        {"mirrored",motion->mirrored},{"gait",motion->gait},{"rate",motion->rate}};
+        result["pose"] = {{"feet",{motion->feet.x,motion->feet.y,motion->feet.z}},
+                          {"yaw",motion->yaw},{"motion_matching",std::move(matching)}};
+        const auto foot = [&](std::size_t side) -> Json {
+            return {{"weight",motion->footContact[side]},{"held",motion->footHeld[side]},
+                    {"stepping",motion->footStepping[side]}};
+        };
+        result["contacts"] = {{"left",foot(0)},{"right",foot(1)}};
+        result["ik"] = {{"feet",{{"active",motion->footIk},{"weight",motion->footing},{"sink",motion->sink}}}};
+    }
+    return result;
+}
+
+void drawAnimationInspection(const Exploration& player, const Actors* actors,
+                             std::span<const PlacedActor> npcs, bool left, float top, float bottom) {
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    const float inset = std::min(px(24),screen.x*.1f);
+    const float width = std::min(px(370),screen.x*.39f);
+    const float height = std::min(px(420),bottom-top);
+    if (width <= 0 || height <= 0) return;
+    ImGui::SetNextWindowPos({left ? inset : screen.x-inset,top},ImGuiCond_Always,{left ? 0.f : 1.f,0.f});
+    ImGui::SetNextWindowSize({width,height},ImGuiCond_Always);
+    ImGui::SetNextWindowCollapsed(true,ImGuiCond_Once);
+    constexpr auto flags = ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                           ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
+                           ImGuiWindowFlags_NoBringToFrontOnFocus;
+    if (!ImGui::Begin("Animação em execução",nullptr,flags)) {
+        ImGui::End();
+        return;
+    }
+    if (npcs.empty()) {
+        ImGui::TextUnformatted("Nenhum NPC neste lugar.");
+        ImGui::End();
+        return;
+    }
+
+    static std::string selected;
+    if (selected.empty()) selected = npcs.front().id;
+    Json snapshot = inspectNpcAnimation(&player,actors,npcs,selected);
+    if (!snapshot.at("ok").get<bool>()) {
+        selected = npcs.front().id;
+        snapshot = inspectNpcAnimation(&player,actors,npcs,selected);
+    }
+    if (ImGui::BeginCombo("NPC",selected.c_str())) {
+        for (const auto& npc : npcs) {
+            const bool current = npc.id == selected;
+            if (ImGui::Selectable(npc.id.c_str(),current) && !current) {
+                selected = npc.id;
+                snapshot = inspectNpcAnimation(&player,actors,npcs,selected);
+            }
+            if (current) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+
+    const auto show = [](const Json& object, const char* key, const char* label) {
+        const auto it = object.find(key);
+        if (it == object.end() || it->is_null()) return;
+        const std::string value = it->is_string() ? it->get<std::string>() : it->dump();
+        ImGui::TextWrapped("%s: %s",label,value.c_str());
+    };
+    if (snapshot.at("controller").is_null()) ImGui::TextUnformatted("Sem controlador — movimento nativo");
+    else show(snapshot,"controller","Controlador");
+
+    if (ImGui::CollapsingHeader("Estados")) {
+        for (const auto& state : snapshot.at("states")) {
+            show(state,"id","ID");
+            show(state,"active","Ativo");
+            show(state,"execution","Execução");
+            show(state,"weight","Peso");
+            show(state,"seconds","Segundos");
+            show(state,"phase","Fase");
+            show(state,"sources","Fontes");
+            ImGui::Separator();
+        }
+    }
+    if (ImGui::CollapsingHeader("Transição")) {
+        const auto& transition = snapshot.at("transition");
+        if (!transition.is_null()) {
+            show(transition,"from","De");
+            show(transition,"to","Para");
+            show(transition,"progress","Progresso linear");
+            show(transition,"curve","Curva");
+            show(transition,"weight","Peso");
+        }
+    }
+    if (ImGui::CollapsingHeader("Camadas")) {
+        for (const auto& layer : snapshot.at("layers")) {
+            show(layer,"id","ID");
+            show(layer,"weight","Peso");
+            show(layer,"target","Peso alvo");
+            show(layer,"seconds","Relógio");
+            ImGui::Separator();
+        }
+    }
+    if (ImGui::CollapsingHeader("Parâmetros")) {
+        for (const auto& [id,parameter] : snapshot.at("parameters").items()) {
+            ImGui::TextWrapped("ID: %s",id.c_str());
+            show(parameter,"type","Tipo");
+            show(parameter,"value","Valor");
+            ImGui::Separator();
+        }
+    }
+    const auto& status = str(snapshot,"pose_status");
+    if (status == "reused") ImGui::TextWrapped("Sem pose avaliada neste quadro (reutilizada)");
+    else if (status == "absent") ImGui::TextWrapped("Sem corpo avaliado neste quadro");
+    else {
+        if (ImGui::CollapsingHeader("Pose")) {
+            const auto& pose = snapshot.at("pose");
+            show(pose,"feet","Pés");
+            show(pose,"yaw","Yaw (rad)");
+            const auto& matching = pose.at("motion_matching");
+            if (!matching.is_null()) {
+                ImGui::TextUnformatted("Motion Matching");
+                show(matching,"clip","Clipe");
+                show(matching,"frame","Quadro");
+                show(matching,"style","Estilo");
+                show(matching,"mirrored","Espelhado");
+                show(matching,"gait","Marcha");
+                show(matching,"rate","Taxa");
+            }
+        }
+        if (ImGui::CollapsingHeader("Contatos e IK")) {
+            const auto& contacts = snapshot.at("contacts");
+            for (const auto& [key,label] : {std::pair{"left","Esquerdo"},std::pair{"right","Direito"}}) {
+                ImGui::TextUnformatted(label);
+                const auto& foot = contacts.at(key);
+                show(foot,"weight","Peso");
+                show(foot,"held","Fixo");
+                show(foot,"stepping","Passo");
+            }
+            const auto& ik = snapshot.at("ik").at("feet");
+            show(ik,"active","IK ativo");
+            show(ik,"weight","Peso IK");
+            show(ik,"sink","Ajuste vertical");
+        }
+    }
+    if (ImGui::CollapsingHeader("Eventos")) {
+        for (const auto& event : snapshot.at("events")) {
+            show(event,"kind","Tipo");
+            show(event,"source","Fonte");
+            show(event,"marker","Marcador");
+            show(event,"execution","Execução");
+            show(event,"cycle","Ciclo");
+            ImGui::Separator();
+        }
+    }
+    ImGui::End();
+}
+#endif
 } // namespace venn

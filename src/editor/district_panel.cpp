@@ -1105,6 +1105,9 @@ void DistrictPanel::inspector(const Lot* chosen, const Json& district, std::stri
         const auto plan = text(chosen->row->at("plan"));
         ImGui::TextWrapped("Planta: %.*s",int(plan.size()),plan.data());
         ImGui::Text("Pavimentos: %d",chosen->row->at("floors").get<int>());
+        Json color;
+        if (choose("Cor da fachada",options.at("colors"),chosen->row->at("color"),"Padrão (cal)",color)) action = fields(chosen->id,"color",color);
+        ImGui::SetItemTooltip("Pinta as paredes externas, as empenas e o muro rebocado. Os cômodos não mudam.");
         if (commit("Abrir esta casa",chosen->id != open,"Esta casa já está aberta.")) action = {{"op","open"},{"id",chosen->id}};
     } else if (chosen->type == Type::Street) street(*chosen,options,action);
     else scenery(*chosen,options,action);

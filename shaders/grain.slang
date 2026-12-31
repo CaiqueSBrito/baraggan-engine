@@ -1,6 +1,7 @@
 // Chamar para todos os fragmentos antes de qualquer ramo/retorno por material.
 // Código da camada: família 3 madeira, 4 reboco, 5 trama, 6 reboco com tinta descascada,
 // 8 assoalho de tábuas, 9 madeira pintada; +16 marca aresta gasta (só 3, 8 e 9).
+// 22 é a 6 na fachada: só descasca na base e onde o vértice marca desgaste.
 // 7 é luz e fica fora. layer é a camada de microssuperfície (3/4/5), não a do atlas.
 // relief é a inclinação em espaço de mundo a somar à normal final.
 
@@ -139,6 +140,9 @@ void refine(inout float4 albedo, inout float4 detail, Surface s, float distanceT
                 float fine = plasterField(q, chipFine, float2(.13), max(2.5, level0 - 1.7)).g;
                 float coarse = plasterField(q, chipCoarse, float2(.57), max(3., level0 - .27)).g;
                 float field = .55 * fine + .45 * coarse + .30 * grouping - (level ? CEIL_FAIL : WALL_FAIL);
+                float exposure = code == facadeFamily ?
+                    max(s.diffuse.z,.8 * (1. - smoothstep(.10,.85,world.y))) : 1.;
+                field -= .30 * (1. - exposure);
                 float edgeWidth = .02 + 1.4 * footprint;
                 peeled = dielectric * smoothstep(-edgeWidth, edgeWidth, field);
                 float3 gradient = fieldGradient(n, worldDx, worldDy, field);
@@ -146,7 +150,7 @@ void refine(inout float4 albedo, inout float4 detail, Surface s, float distanceT
                 float dist = steep > 1e-20 ? abs(field) * rsqrt(steep) : 1e3;
                 rim = dielectric * (1. - peeled) * (1. - smoothstep(.002,.006,dist));
                 contact = peeled * (1. - smoothstep(.003,.005,dist));
-                stain = dielectric * smoothstep(.50,.72,.5 * grouping + .5 * w2.a);
+                stain = lerp(.25,1.,exposure) * dielectric * smoothstep(.50,.72,.5 * grouping + .5 * w2.a);
                 // A tinta é mais alta que a massa: a borda inclina para a falha.
                 if (steep > 1e-20)
                     relief += (2. * peeled * (1. - peeled) * (1. - smoothstep(.004,.02,footprint)) * rsqrt(steep)) * gradient;
@@ -155,7 +159,7 @@ void refine(inout float4 albedo, inout float4 detail, Surface s, float distanceT
                 float near = 1. - smoothstep(.02,.08,abs(field));
                 // Só uma parte da parede racha: a máscara larga soma a vizinhança da falha.
                 float wide = smoothstep(.45,.65,.5 * grouping + .5 * w2.a);
-                crackVis = dielectric * crack * (.35 + .65 * near) * saturate(wide + near);
+                crackVis = lerp(.2,1.,exposure) * dielectric * crack * (.35 + .65 * near) * saturate(wide + near);
                 float3 crackGradient = fieldGradient(n, worldDx, worldDy, crack);
                 float crackSteep = dot(crackGradient,crackGradient);
                 if (crackSteep > 1e-20)

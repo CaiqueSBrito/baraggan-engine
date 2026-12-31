@@ -1,9 +1,11 @@
 """Geração incremental e atômica dos pacotes de execução de um projeto em .umbra/."""
 import argparse
 import contextlib
+from functools import lru_cache
 from host import DAYLIGHT, directory_lock_fd, lock_file, unlock_file
 import hashlib
 import stat
+import struct
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,7 @@ import signal
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 
 import acoustics
 import cast
@@ -30,10 +33,10 @@ PACKAGES = ('casa', 'studio', 'audio', 'elenco', 'movimento')
 _SMALL_FILE_LIMIT = 65536
 _CASA_MODULES = (
     'bake.py', 'engraving.py', 'scene.json', 'architecture.py', 'drapery.py',
-    'valley.py', 'grain.py', 'upholstery.py', 'evidence.py', 'house.py',
+    'grain.py', 'upholstery.py', 'evidence.py', 'house.py',
     'partitions.py', 'damage.py', 'unity_finishes.py', 'structure.py',
     'grounds.py', 'case_pickup.py', 'joinery.py', 'scans.py', 'acoustics.py',
-    'sectors.py', 'project.py', 'vehicle.py', 'vehicle_visual.py', 'material_bank.py',
+    'sectors.py', 'vehicle.py', 'vehicle_visual.py', 'material_bank.py',
 )
 _CASA_TEXTURE_PREFIXES = (
     'paredes', 'reboco', 'plaster', 'verniz', 'wood', 'ladrilho',
@@ -42,7 +45,7 @@ _CASA_TEXTURE_PREFIXES = (
 _STUDIO_MODULES = (
     'stage.py', 'studio.py', 'models.py', 'editing.py', 'library.py',
     'blueprint.py', 'acoustics.py', 'mirrors.py', 'seats.py', 'house.py', 'structure.py',
-    'project.py', 'scene.json', 'cast.py', 'motion_base.py', 'vehicle.py', 'vehicle_visual.py',
+    'scene.json', 'cast.py', 'motion_base.py', 'vehicle.py', 'vehicle_visual.py',
 )
 _AUDIO_MODULES = ('voices.py', 'speech.py', 'acoustics.py', 'project.py')
 _ELENCO_MODULES = (
@@ -63,7 +66,7 @@ _WORLD_MODULES = (
     'pcg_space.py', 'regional_changes.py', 'regional_city.py', 'regional.py', 'world_delta.py', 'sectors.py',
     'house_mesh.py', 'house_index.py', 'atlas.py', 'world_sources.py', 'terrain_resize.py', 'vehicle_swap.py',
 )
-_BASE_MODULES = tuple(sorted({*_CASA_MODULES, *_WORLD_MODULES}))
+_BASE_MODULES = tuple(sorted({*_CASA_MODULES, *_WORLD_MODULES, 'blocks.cpp'}))
 _JOURNAL_FILE = 'publicacao.json'
 _PACKAGE_OUTPUTS = {
     'casa': ('casa.vig', 'casa.edit.json', 'casa.estrutura'),
@@ -103,6 +106,11 @@ def _sha256_file(path):
         for chunk in iter(lambda: handle.read(65536), b''):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+@lru_cache(maxsize=8)
+def _sky_hdr_digest(path, *identity):
+    return _sha256_file(path)
 
 
 def _entry_token(path):
@@ -162,12 +170,41 @@ def _collect_file_fast(hasher, label, path):
     _update_entry(hasher, label, _entry_token(path))
 
 
-def base_signature(library):
-    """Código e biblioteca que fazem a geometria e a luz da base, por conteúdo: tocar um arquivo não a refaz."""
+def _geometry_signature(library):
+    """Código e biblioteca que fazem a geometria e a luz da base."""
     hasher = hashlib.sha256()
+    _update_entry(hasher, 'engine/base-geometry', 2)
     for name in _BASE_MODULES:
         _collect_file_sha256(hasher, f'engine/scene/{name}', SCENE / name)
+    _update_entry(hasher, 'project/geometry-paths-v1', project.geometry_paths())
     _collect_file_sha256(hasher, f'engine/build/{DAYLIGHT}', library)
+    return hasher.hexdigest()
+
+
+def _sky_signature():
+    import sky_pages
+
+    hasher = hashlib.sha256()
+    for name in ('sky_pages.py', 'valley.py', 'blocks.cpp'):
+        _collect_file_sha256(hasher, f'engine/scene/{name}', SCENE / name)
+    path = sky_pages.HDR_SKY
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        token = None
+    else:
+        token = (['sha256', info.st_size, _sky_hdr_digest(
+            path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+        )] if stat.S_ISREG(info.st_mode) else None)
+    _update_entry(hasher, 'engine/sky/hdr', token)
+    _update_entry(hasher, 'engine/sky/village', sky_pages.painted_village())
+    return hasher.hexdigest()
+
+
+def base_signature(library):
+    hasher = hashlib.sha256()
+    _update_entry(hasher, 'engine/geometry', _geometry_signature(library))
+    _update_entry(hasher, 'engine/sky', _sky_signature())
     return hasher.hexdigest()
 
 
@@ -242,6 +279,8 @@ def _digest_free(pkg):
 
 def _digest_casa():
     hasher = hashlib.sha256()
+    _update_entry(hasher, 'engine/sky', _sky_signature())
+    _update_entry(hasher, 'project/geometry-paths-v1', project.geometry_paths())
     _update_entry(hasher, 'project/plan', _shell(project.PLAN))
     _update_entry(hasher, 'project/vehicle', str(project.VEHICLE))
     _collect_tree(hasher, 'project/models', project.MODELS)
@@ -264,17 +303,23 @@ def _digest_casa():
     return hasher.hexdigest()
 
 
-def _digest_world(*, dependencies=False):
-    """Entradas do pacote do mundo, lidas por arquivo para não montar o mundo só para conferir.
+class _WorldRevision(NamedTuple):
+    dependencies: str
+    without_sky: str
+    sky: str
+    digest: str
+    active: bool
 
-    Com `dependencies`, só o que troca a base: o conteúdo do projeto é publicado sobre ela, e o índice de
-    cada pacote confere texturas, modelos e veículo."""
+
+def _world_revision():
+    """Entradas do mundo separadas entre geometria, conteúdo e céu."""
+    import sky_pages
+
     hasher = hashlib.sha256()
     world = project.WORLD
-    _update_entry(hasher, 'engine/base', base_signature(ENGINE_BUILD / DAYLIGHT))
-    if dependencies:
-        _update_entry(hasher, 'project/path', [str(world), str(project.PLAN)])
-        return hasher.hexdigest()
+    dependencies = _geometry_signature(ENGINE_BUILD / DAYLIGHT)
+    _update_entry(hasher, 'engine/base', dependencies)
+    active = False
     _collect_file_sha256(hasher, 'project/world', world)
     try:
         data = json.loads(world.read_text(encoding='utf-8'))
@@ -291,7 +336,8 @@ def _digest_world(*, dependencies=False):
                             if isinstance(item, dict) and isinstance(item.get('file'), str)}):
             _collect_file_fast(hasher, f'project/imports/{name}', world.parent / name)
         terrain = data.get('world')
-        if isinstance(terrain, dict) and terrain.get('enabled') and 'surface' in terrain:
+        active = isinstance(terrain, dict) and bool(terrain.get('enabled'))
+        if active and 'surface' in terrain:
             import terrain_tiles
             _update_entry(hasher, 'project/terrain', terrain_tiles.signature(terrain))
     _update_entry(hasher, 'project/vehicle', str(project.VEHICLE))
@@ -304,8 +350,16 @@ def _digest_world(*, dependencies=False):
     for name in sorted({*_STUDIO_MODULES, 'life.py', 'seats.py'} - set(_BASE_MODULES)):
         _collect_file_sha256(hasher, f'engine/scene/{name}', SCENE / name)
     _collect_file_sha256(hasher, 'engine/src/blueprint/blueprint.inc', ENGINE / 'src/blueprint/blueprint.inc')
-    _collect_tree(hasher, 'engine/assets/Source', ENGINE / 'assets' / 'Source')
-    return hasher.hexdigest()
+    _collect_tree(hasher, 'engine/assets/Source', ENGINE / 'assets' / 'Source',
+                  skip={sky_pages.HDR_SKY.resolve()})
+    without_sky = hasher.hexdigest()
+    sky = _sky_signature()
+    _update_entry(hasher, 'engine/sky', sky)
+    return _WorldRevision(dependencies, without_sky, sky, hasher.hexdigest(), active)
+
+
+def _digest_world(*, dependencies=False):
+    return _geometry_signature(ENGINE_BUILD / DAYLIGHT) if dependencies else _world_revision().digest
 
 
 def _read_plan_data():
@@ -318,6 +372,7 @@ def _read_plan_data():
 
 def _digest_studio(edit_index_path=None):
     hasher = hashlib.sha256()
+    _update_entry(hasher, 'project/geometry-paths-v1', project.geometry_paths())
     index_path = Path(edit_index_path) if edit_index_path is not None else (project.BUILD / 'casa.edit.json')
     _collect_file_fast(hasher, 'package/casa.edit.json', index_path)
     _collect_file_sha256(hasher, 'project/plan', project.PLAN)
@@ -467,6 +522,119 @@ def _write_json_atomic(target, data):
             tmp_path.unlink(missing_ok=True)
 
 
+def intelligence_publication() -> dict | None:
+    import intelligence_compiler as compiler
+    import intelligence_schema as schema
+    from pantry import IntelligencePantry
+
+    target = schema.package_path()
+    try:
+        lock = (target.parent / '.inteligencia.lock').open('rb')
+    except FileNotFoundError:
+        return None
+    with lock:
+        lock_file(lock)
+        try:
+            try:
+                with target.open('rb') as package:
+                    payload = package.read()
+                    info = os.fstat(package.fileno())
+            except FileNotFoundError:
+                return None
+            digest = hashlib.sha256(payload).hexdigest()
+            shelf = IntelligencePantry(target.parent / 'dev' / 'inteligencia-publicada')
+            receipt = shelf.load(info, digest)
+            if receipt is None:
+                return None
+            source_digest, snapshot = receipt
+            effective, _, _ = compiler.read_package(target, include_memory=True)
+            return dict(status='valid', arquivo=str(target), individuos=len(effective), bytes=len(payload),
+                        digest=digest, source_digest=source_digest, snapshot=snapshot, payload=payload)
+        finally:
+            unlock_file(lock)
+
+
+def publish_intelligence(*, expected=None) -> dict:
+    import editing
+    import intelligence_compiler as compiler
+    import intelligence_schema as schema
+    import intelligence_source as source
+    from pantry import IntelligencePantry, intelligence_source_digest
+
+    paths = source.source_files()
+    target = schema.package_path()
+    with editing.authoring_lock(paths[0].parent):
+        try:
+            snapshot = source.read_source(paths)
+        except FileNotFoundError:
+            if expected is not None:
+                compiler._changed()
+            raise
+        if expected is not None and snapshot != expected:
+            compiler._changed()
+        payload, bundle = compiler.prepare_snapshot(snapshot)
+        digest = hashlib.sha256(payload).hexdigest()
+        source_digest = intelligence_source_digest(snapshot)
+        result = dict(arquivo=str(target), individuos=len(bundle[0]), bytes=len(payload),
+                      digest=digest, source_digest=source_digest)
+
+        def check_source():
+            try:
+                current = source.read_source(paths)
+            except FileNotFoundError:
+                compiler._changed()
+            if current != snapshot:
+                compiler._changed()
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with (target.parent / '.inteligencia.lock').open('a+b') as lock:
+            lock_file(lock)
+            try:
+                try:
+                    with target.open('rb') as package:
+                        previous = package.read()
+                        info = os.fstat(package.fileno())
+                except FileNotFoundError:
+                    previous = None
+                shelf = IntelligencePantry(target.parent / 'dev' / 'inteligencia-publicada')
+                if previous == payload:
+                    receipt = shelf.load(info, digest)
+                    check_source()
+                    if receipt == (source_digest, snapshot):
+                        return dict(status='reused', **result)
+                    if compiler.read_package(target, include_memory=True) != bundle:
+                        compiler._invalid('conteúdo não corresponde à fonte aprovada')
+                    check_source()
+                    entry = shelf.store(target, digest, snapshot)
+                    shelf.keep_only(entry)
+                    return dict(status='published', **result)
+
+                staging = None
+                entry = None
+                try:
+                    with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.inteligencia-',
+                                                     suffix='.tmp', delete=False) as temporary:
+                        staging = Path(temporary.name)
+                        temporary.write(payload)
+                        temporary.flush()
+                        os.fsync(temporary.fileno())
+                    if compiler.read_package(staging, include_memory=True) != bundle:
+                        compiler._invalid('conteúdo não corresponde à fonte aprovada')
+                    check_source()
+                    entry = shelf.store(staging, digest, snapshot)
+                    check_source()
+                    os.replace(staging, target)
+                    shelf.keep_only(entry)
+                    return dict(status='published', **result)
+                finally:
+                    if staging is not None and staging.exists():
+                        if entry is not None:
+                            shelf.discard(entry)
+                        staging.unlink(missing_ok=True)
+            finally:
+                unlock_file(lock)
+
+
 def _finish_publication(journal):
     staging = project.BUILD / journal['staging']
     for source, target in journal['moves']:
@@ -560,6 +728,7 @@ def prepared_studio(doc):
 
 def stale():
     """Retorna os pacotes ausentes ou desatualizados do projeto ativo."""
+    project.refresh()
     state = _read_state()
     if state is None:
         return list(_packages())
@@ -573,6 +742,7 @@ def stale():
 
 def world_current():
     """O pacote do mundo único corresponde ao que está no disco."""
+    project.refresh()
     state = _read_state()
     return bool(state) and _package_current(state, 'casa', _compute_digest('casa'))
 
@@ -621,24 +791,145 @@ def _link_free(pkg, staging):
         _copy_or_link(LIVRE / name, staging / name)
 
 
-def _previous_base(doc, state, dependencies, signatures):
+def _previous_base(doc, state, dependencies, signatures, *, explain=False):
     """Publicação anterior de onde recompor só as regiões que mudaram: (documento dela, plantas mudadas) ou None."""
     import bake
     import world_delta
 
     previous = state['pacotes'].get('casa', {}) if state else {}
     source = project.BUILD / 'dev' / 'mundo-base.json'
-    if not (doc.world and doc.world['enabled'] and previous.get('dependencies') == dependencies
-            and _package_current(state, 'casa', previous['digest']) and source.is_file()
-            and _sha256_file(source) == previous.get('source')):
+    if not explain and previous.get('dependencies') != dependencies:
         return None
+
+    def unavailable(cause):
+        if explain:
+            raise Invalid('region', 'publication', cause, 'Execute project build antes de reconstruir uma região')
+        return None
+
+    if not (doc.world and doc.world['enabled'] and previous.get('digest') is not None and
+            _package_current(state, 'casa', previous['digest']) and source.is_file() and
+            _sha256_file(source) == previous.get('source')):
+        return unavailable('artefato ou documento publicado ausente ou inválido')
     # Uma planta removida do projeto não pode mais ser lida para recompor o estado anterior.
     if not all((doc.path.parent / name).is_file() for name in previous.get('plans', {})):
+        return unavailable('planta do documento publicado foi removida')
+    try:
+        before = doc._candidate(json.loads(source.read_bytes()))
+        if explain:
+            path = project.BUILD / 'casa.vig'
+            bake.require_base(path, path.with_suffix('.edit.json'))
+            studio_path = path.with_suffix('.studio')
+            with studio_path.open('rb') as file:
+                size = studio_path.stat().st_size
+                length = int.from_bytes(file.read(4), 'little')
+                if length <= 0 or length > size - 4:
+                    raise ValueError('cabeçalho de studio inválido')
+                table = json.loads(file.read(length))
+                if not isinstance(table, dict) or not isinstance(table.get('height_grid'), dict):
+                    raise ValueError('tabela de studio inválida')
+                for _ in range(3 if table.get('regional') else 2):
+                    raw = file.read(4)
+                    if len(raw) != 4:
+                        raise ValueError('studio truncado')
+                    length = int.from_bytes(raw, 'little')
+                    if length > size - file.tell():
+                        raise ValueError('bloco de studio truncado')
+                    file.seek(length, 1)
+                if file.tell() != size:
+                    raise ValueError('studio com bytes excedentes')
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        if not explain:
+            raise
+        return unavailable('documento ou artefato publicado incompatível ou corrompido')
+    if previous.get('dependencies') != dependencies:
         return None
-    before = doc._candidate(json.loads(source.read_bytes()))
     if not world_delta.compatible(before, doc):
+        if explain:
+            import bar_cmd_space
+            import regional
+
+            changed = (bar_cmd_space.concealed(before.data.get('studio', {})) ^
+                       bar_cmd_space.concealed(doc.data.get('studio', {}))) - bar_cmd_space.TABLE_ONLY
+            cause = ('camadas globais alteradas: ' + ', '.join(sorted(changed)) if changed else
+                     'documento incompatível com a base publicada')
+            raise regional.NeedsRebuild(cause)
         return None
     return before, {name for name, token in signatures.items() if previous.get('plans', {}).get(name) != token}
+
+
+def _sky_transition(previous, revision):
+    return (revision.active and isinstance(previous, dict)
+            and previous.get('dependencies') == revision.dependencies
+            and previous.get('without_sky') == revision.without_sky
+            and isinstance(previous.get('sky'), str) and previous['sky'] != revision.sky)
+
+
+def _sky_stamp(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _verify_sky_stamps(stamps):
+    try:
+        if any(_sky_stamp(path) != stamp for path, stamp in stamps.items()):
+            raise ValueError('O mundo mudou durante o preparo. Prepare a cena novamente.')
+    except OSError as error:
+        raise ValueError('O mundo mudou durante o preparo. Prepare a cena novamente.') from error
+
+
+def _make_sky(staging, progress, state, revision):
+    import bake
+    import sky_publication
+    import world_sources
+
+    previous = state['pacotes']['casa']
+    try:
+        outputs = previous.get('saidas')
+        integrity = previous.get('integrity')
+        allowed = set(_outputs('casa')) | {'casa.sectors', 'casa.texhi'}
+        if (not isinstance(outputs, dict) or not isinstance(integrity, dict)
+                or not isinstance(previous.get('digest'), str)
+                or not isinstance(previous.get('plans'), dict)
+                or not set(outputs) <= allowed or set(outputs) != set(integrity)
+                or not _package_current(state, 'casa', previous['digest'])):
+            raise ValueError('recibos da publicação ausentes ou incompatíveis')
+        if any((project.BUILD / name).exists() and name not in outputs
+               for name in ('casa.sectors', 'casa.texhi')):
+            raise ValueError('anexo não declarado na publicação')
+        source = project.BUILD / 'dev' / 'mundo-base.json'
+        paths = [project.BUILD / name for name in outputs] + [source]
+        stamps = {path: _sky_stamp(path) for path in paths}
+        if any(_sha256_file(project.BUILD / name) != digest for name, digest in integrity.items()):
+            raise ValueError('integridade das saídas não corresponde ao recibo')
+        if _sha256_file(source) != previous.get('source'):
+            raise ValueError('documento publicado não corresponde ao recibo')
+        path = project.BUILD / 'casa.vig'
+        index = bake.require_base(path, path.with_suffix('.edit.json'))
+        source_stamps = index['source_stamps']
+        if not isinstance(source_stamps, dict) or world_sources.changes(source_stamps):
+            raise ValueError('fontes da publicação ausentes ou alteradas')
+        _verify_sky_stamps(stamps)
+        progress('Gravando panorama do vale', .9)
+        pages = sky_publication.prepare(path, staging / 'casa.vig', ENGINE_BUILD / DAYLIGHT, index)
+        if not isinstance(pages, list) or any(type(page) is not int for page in pages):
+            raise ValueError('resultado de panorama inválido')
+    except (ValueError, struct.error, OSError, KeyError, TypeError, AttributeError) as error:
+        raise Invalid('project.build', 'panorama', str(error),
+                      'Verifique a última publicação antes de reconstruir o mundo.') from error
+    _verify_sky_stamps(stamps)
+    try:
+        changed = world_sources.changes(source_stamps)
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
+        raise Invalid('project.build', 'panorama', str(error),
+                      'Verifique a última publicação antes de reconstruir o mundo.') from error
+    if changed:
+        raise ValueError('O mundo mudou durante o preparo. Prepare a cena novamente.')
+    details = dict(dependencies=revision.dependencies, without_sky=revision.without_sky,
+                   sky=revision.sky, plans=previous['plans'], source=previous['source'],
+                   panorama=pages, _sky_guard=(stamps, source_stamps))
+    if 'regional' in previous:
+        details['regional'] = previous['regional']
+    return details
 
 
 def lacks_base(needed):
@@ -648,34 +939,71 @@ def lacks_base(needed):
     import editing
     import pantry
 
+    state = _read_state()
+    previous = state['pacotes'].get('casa') if state else None
+    revision = _world_revision()
+    if _sky_transition(previous, revision):
+        return False
     doc = editing.Document(project.WORLD, neighborhood=True)
     if not (doc.world and doc.world['enabled']):
         return False
-    state = _read_state()
-    return _previous_base(doc, state, _digest_world(dependencies=True), pantry.plan_signatures(doc)) is None
+    if not isinstance(previous, dict) or previous.get('sky') != revision.sky:
+        return True
+    return _previous_base(doc, state, revision.dependencies, pantry.plan_signatures(doc)) is None
 
 
-def _make_world(staging, progress, state):
+def _make_world(staging, progress, state, *, revision, region=None):
     import bake
     import editing
     import neighborhood
     import occurrence
     import pantry
+    import regional
+    import region_rebuild
     import studio
     import world_delta
 
+    previous = state['pacotes'].get('casa') if state else None
+    if region is None and _sky_transition(previous, revision):
+        return _make_sky(staging, progress, state, revision)
     doc = editing.Document(project.WORLD, neighborhood=True)
     output = staging / 'casa.vig'
     primary = occurrence.primary(doc)
-    dependencies = _digest_world(dependencies=True)
+    dependencies = revision.dependencies
     # Uma planta compartilhada invalida as suas instâncias, não o relevo nem o atlas do mundo.
     signatures = pantry.plan_signatures(doc)
-    details = dict(dependencies=dependencies, plans=signatures)
-    if reusable := _previous_base(doc, state, dependencies, signatures):
+    details = dict(dependencies=dependencies, without_sky=revision.without_sky, sky=revision.sky, plans=signatures)
+    candidate = doc
+    pending = False
+    reason = None
+    try:
+        reusable = (_previous_base(doc, state, dependencies, signatures, explain=region is not None)
+                    if isinstance(previous, dict) and previous.get('sky') == revision.sky else None)
+    except regional.NeedsRebuild as error:
+        reason = str(error)
+        reusable = None
+    if region is not None and reusable is None and reason is None:
+        previous = state['pacotes']['casa']
+        if previous.get('dependencies') != dependencies or previous.get('sky') != revision.sky:
+            reason = 'assinatura global do produtor alterada'
+        else:
+            reason = 'documento incompatível com a base publicada'
+    if reusable:
         before, changed = reusable
         path = project.BUILD / 'casa.vig'
         base = world_delta.Base(path, bake.require_base(path, path.with_suffix('.edit.json')))
-        delta = world_delta.publish(before, doc, base, output.with_suffix('.studio'), primary, progress, changed)
+        scope = None
+        try:
+            if region is not None:
+                candidate, pending, scope = region_rebuild.select(before, doc, region, base.index, changed)
+            delta = world_delta.publish(before, candidate, base, output.with_suffix('.studio'), primary, progress,
+                                        changed, selection=scope)
+        except regional.NeedsRebuild as error:
+            if region is None:
+                raise
+            reason = str(error)
+            candidate, pending = doc, False
+            delta = None
         if delta is not None:
             details['regional'] = delta
     shelf = name = None
@@ -689,20 +1017,25 @@ def _make_world(staging, progress, state):
         if report.is_file():
             os.replace(report, project.BUILD / 'dev' / 'bake-report.json')
     def store_base():
+        if (not shelf or _digest_world(dependencies=True) != dependencies
+                or _sky_signature() != revision.sky or pantry.plan_signatures(doc) != signatures):
+            return
         base = dict(path=str(doc.path), data=doc.data, plans=signatures)
         output.with_suffix('.source.json').write_bytes(json.dumps(base, ensure_ascii=False, separators=(',', ':')).encode())
         shelf.store(name, output)
 
     if not doc._fresh():
         # Só o documento mudou: a base continua inteira para o conteúdo que a gerou e serve à vista já aberta.
-        if shelf and _digest_world(dependencies=True) == dependencies and pantry.plan_signatures(doc) == signatures:
-            store_base()
+        store_base()
         raise ValueError('O mundo mudou durante o preparo. Prepare a cena novamente.')
     snapshot = staging / 'mundo-base.json'
-    snapshot.write_bytes(json.dumps(doc.data, ensure_ascii=False, separators=(',', ':')).encode())
+    snapshot.write_bytes(json.dumps(candidate.data, ensure_ascii=False, separators=(',', ':')).encode())
     details['source'] = _sha256_file(snapshot)
-    if shelf:
-        store_base()
+    if region is not None:
+        details['region_result'] = dict(requested=list(region), mode='global' if reason else 'regional',
+                                        reason=reason, pending=pending, delta=details.get('regional'))
+        details['region_document'] = doc
+    store_base()
     return details
 
 
@@ -769,7 +1102,7 @@ def _needs(state, pkg, digest, force):
     return force or state is None or not _package_current(state, pkg, digest)
 
 
-def _with_campaign(result):
+def _with_campaign(result, doc=None):
     """No mundo único, a campanha acompanha o pacote: muda com os manifestos, sem gerar cena."""
     if project.world_path() is None:
         # O motor entra em campanha pela presença do arquivo: o projeto que deixou o mundo não pode mantê-lo.
@@ -778,7 +1111,7 @@ def _with_campaign(result):
     import campaign
 
     result['campanha'] = str(campaign.path())
-    result['avisos'] = campaign.write()
+    result['avisos'] = campaign.write(doc)
     for warning in result['avisos']:
         print(warning, file=sys.stderr, flush=True)
     return result
@@ -796,26 +1129,41 @@ def _result(started, rebuilt, reused):
 
 
 @contextlib.contextmanager
-def _publication_guard(rebuilt, digests):
+def _publication_guard(rebuilt, digests, world):
     """Não publique uma geração ultrapassada por uma gravação do editor ou do terminal."""
-    if 'casa' not in rebuilt or project.world_path() is None:
+    if 'casa' not in rebuilt or world is None:
         yield
         return
-    fd = directory_lock_fd(project.WORLD.parent)
+    fd = directory_lock_fd(world.parent)
     try:
         lock_file(fd)
-        if _digest_world() != digests['casa']:
+        project.refresh()
+        if _compute_digest('casa') != digests['casa']:
             raise ValueError('O mundo mudou durante o preparo. Prepare a cena novamente.')
         yield
     finally:
         os.close(fd)
 
 
-def build(*, force=False, progress=None, quiet=False, editor=False, scene=True):
+def build(*, force=False, progress=None, quiet=False, editor=False, scene=True, region=None):
     """Gera de forma incremental e atômica os pacotes do projeto em project.BUILD.
 
     Sem `scene`, prepara o que o editor precisa para abrir enquanto a cena do mundo ainda não saiu."""
+    project.refresh()
+    world = project.world_path()
     started = time.monotonic()
+    if region is not None:
+        import editing
+        import region_rebuild
+        if project.world_path() is None:
+            region_rebuild.validate(None, region)
+        region_rebuild.validate(editing.Document(project.WORLD, neighborhood=True), region)
+        state = _read_state()
+        if (project.BUILD / _JOURNAL_FILE).exists() or not state or not isinstance(
+                state['pacotes'].get('casa'), dict) or not _package_current(
+                    state, 'casa', state['pacotes']['casa'].get('digest')):
+            raise Invalid('region', 'publication', 'publicação ausente ou incompleta',
+                          'Execute project build antes de reconstruir uma região')
     project.BUILD.mkdir(parents=True, exist_ok=True)
     (project.BUILD / 'dev').mkdir(parents=True, exist_ok=True)
 
@@ -823,19 +1171,35 @@ def build(*, force=False, progress=None, quiet=False, editor=False, scene=True):
     with lock_path.open('a', encoding='utf-8') as lock:
         lock_file(lock)
         try:
-            _recover()
-            packages = tuple(pkg for pkg in _packages() if scene or pkg not in ('casa', 'studio'))
+            if region is None:
+                _recover()
+            else:
+                region_rebuild.validate(editing.Document(project.WORLD, neighborhood=True), region)
+            packages = (('casa',) if region is not None else
+                        tuple(pkg for pkg in _packages() if scene or pkg not in ('casa', 'studio')))
             # A campanha acompanha a cena: sem ela publicada, fica como está.
-            finish = _with_campaign if scene else (lambda result: result)
-            state = None if force else _read_state()
-            digests = {pkg: _compute_digest(pkg) for pkg in packages}
+            finish = _with_campaign if scene and region is None else (lambda result: result)
+            state = None if force and region is None else _read_state()
+            if region is not None and ((project.BUILD / _JOURNAL_FILE).exists() or not state or
+                    not isinstance(state['pacotes'].get('casa'), dict) or
+                    not _package_current(state, 'casa', state['pacotes']['casa'].get('digest'))):
+                raise Invalid('region', 'publication', 'publicação ausente ou incompleta',
+                              'Execute project build antes de reconstruir uma região')
+            revision = _world_revision() if world is not None and 'casa' in packages else None
+            digests = {pkg: revision.digest if pkg == 'casa' and revision is not None else _compute_digest(pkg)
+                       for pkg in packages}
             needed = {pkg: _needs(state, pkg, digests[pkg], force) for pkg in packages}
+            if region is not None:
+                needed['casa'] = True
+                old_artifacts = {name: (st.st_dev, st.st_ino, st.st_size)
+                                 for name in state['pacotes']['casa']['saidas']
+                                 if (path := project.BUILD / name).is_file() and (st := path.stat())}
             if not any(needed.values()):
                 return finish(_result(started, [], list(packages)))
 
             free = {pkg: _is_free(pkg) for pkg in packages}
             # A abertura usa a última publicação íntegra; a Shelf prepara a nova fora da janela.
-            if editor and needed['elenco'] and not free['elenco']:
+            if editor and region is None and needed['elenco'] and not free['elenco']:
                 previous = state['pacotes'].get('elenco') if state else None
                 if previous and _package_current(state, 'elenco', previous['digest'], check_inputs=False):
                     needed['elenco'] = False
@@ -845,7 +1209,7 @@ def build(*, force=False, progress=None, quiet=False, editor=False, scene=True):
             for pkg in packages:
                 if needed[pkg] and free[pkg]:
                     _check_free(pkg)
-            uses_library = needed.get('casa') or (needed['elenco'] and not free['elenco'])
+            uses_library = needed.get('casa') or (needed.get('elenco') and not free['elenco'])
             if uses_library and not (ENGINE_BUILD / DAYLIGHT).is_file():
                 raise Invalid(
                     'project.build',
@@ -862,6 +1226,10 @@ def build(*, force=False, progress=None, quiet=False, editor=False, scene=True):
             completed = 0
             rebuilt = []
             reused = []
+            panorama = None
+            sky_guard = None
+            region_result = None
+            region_document = None
             new_state = {
                 'formato': FORMAT,
                 'pacotes': dict(state['pacotes']) if state is not None else {},
@@ -888,29 +1256,45 @@ def build(*, force=False, progress=None, quiet=False, editor=False, scene=True):
                         # Os geradores imprimem avisos; o stdout pode ser o canal JSON de --progress-json.
                         with contextlib.redirect_stdout(sys.stderr):
                             if pkg == 'casa' and project.world_path() is not None:
-                                details = _make_world(staging, report, state)
+                                details = _make_world(staging, report, state, revision=revision, region=region)
                             else:
                                 details = _GENERATORS[pkg](staging, report) or {}
                         if pkg == 'elenco' and digests[pkg] != _compute_digest(pkg):
                             raise ValueError('O elenco mudou durante o preparo. Atualize os personagens novamente.')
                         completed += weight
                     rebuilt.append(pkg)
-                    if 'regional' in details:
+                    panorama = details.pop('panorama', None) if pkg == 'casa' else panorama
+                    sky_guard = details.pop('_sky_guard', None) if pkg == 'casa' else sky_guard
+                    if 'regional' in details or panorama is not None:
                         outputs = dict(state['pacotes'][pkg]['saidas'])
                         for name in {*outputs, 'casa.texhi'}:  # A troca do veículo pode criá-lo.
                             if (staging / name).is_file():
                                 outputs[name] = (staging / name).stat().st_size
-                        for name in details['regional'].get('dropped', ()):
-                            outputs.pop(name, None)
+                        if panorama is None:
+                            for name in details['regional'].get('dropped', ()):
+                                outputs.pop(name, None)
                     else:
                         outputs = _record_outputs(pkg, staging)
-                    new_state['pacotes'][pkg] = {'digest': digests[pkg], 'saidas': outputs, **details}
+                    region_result = details.pop('region_result', None)
+                    region_document = details.pop('region_document', None)
+                    recorded_digest = ('regional-pending:' + digests[pkg]
+                                       if region_result and region_result['pending'] else digests[pkg])
+                    if region_result and region_result['pending']:
+                        details['without_sky'] = None
+                    if pkg == 'casa' and world is not None:
+                        previous_integrity = (state['pacotes'][pkg].get('integrity', {})
+                                              if state and pkg in state['pacotes'] else {})
+                        details['integrity'] = {
+                            name: _sha256_file(staging / name) if (staging / name).is_file()
+                            else previous_integrity.get(name) for name in outputs
+                        }
+                    new_state['pacotes'][pkg] = {'digest': recorded_digest, 'saidas': outputs, **details}
 
                 moves, removals = [], []
                 for pkg in rebuilt:
                     entry = new_state['pacotes'][pkg]
                     moves.extend((name, name) for name in entry['saidas']
-                                 if 'regional' not in entry or (staging / name).is_file())
+                                 if ('regional' not in entry and panorama is None) or (staging / name).is_file())
                 if (staging / 'mundo-base.json').is_file():
                     moves.append(('mundo-base.json', 'dev/mundo-base.json'))
                 if 'casa' in rebuilt:
@@ -924,7 +1308,21 @@ def build(*, force=False, progress=None, quiet=False, editor=False, scene=True):
                             moves.append((name, f'dev/{name}'))
                 # A geração inteira está pronta: daqui em diante uma interrupção se completa na próxima vez. O nome
                 # novo a tira da faxina de preparos abandonados, que o menu faz ao cancelar.
-                with _publication_guard(rebuilt, digests):
+                with _publication_guard(rebuilt, digests, world):
+                    if sky_guard is not None:
+                        import world_sources
+
+                        stamps, source_stamps = sky_guard
+                        _verify_sky_stamps(stamps)
+                        try:
+                            changed = world_sources.changes(source_stamps)
+                        except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
+                            raise Invalid('project.build', 'panorama', str(error),
+                                          'Verifique a última publicação antes de reconstruir o mundo.') from error
+                        if changed:
+                            raise ValueError('O mundo mudou durante o preparo. Prepare a cena novamente.')
+                    if region is not None and not region_document._fresh():
+                        raise ValueError('O mundo mudou durante o preparo. Prepare a cena novamente.')
                     staging = staging.rename(staging.with_name(staging.name.replace('.build-', '.publish-', 1)))
                     journal = dict(staging=staging.name, moves=moves, removals=removals, state=new_state)
                     _write_json_atomic(project.BUILD / _JOURNAL_FILE, journal)
@@ -934,16 +1332,31 @@ def build(*, force=False, progress=None, quiet=False, editor=False, scene=True):
                     shutil.rmtree(staging, ignore_errors=True)
 
             _emit(progress, quiet, 'Pacotes prontos', 1.0)
-            return finish(_result(started, rebuilt, reused))
+            result = finish(_result(started, rebuilt, reused))
+            if panorama is not None:
+                result['panorama'] = {'paginas': panorama}
+            if region is not None:
+                artifacts = {}
+                for name in new_state['pacotes']['casa']['saidas']:
+                    st = (project.BUILD / name).stat()
+                    token = st.st_dev, st.st_ino, st.st_size
+                    artifacts[name] = dict(bytes=st.st_size, inode=st.st_ino, reused=old_artifacts.get(name) == token)
+                result['region'] = {**region_result, 'artifacts': artifacts}
+            return result
         finally:
             unlock_file(lock)
+
+
+def refresh_campaign(doc=None):
+    """Atualiza só os manifestos da campanha após confirmar que os pacotes estão em dia."""
+    return _with_campaign(_result(time.monotonic(), [], list(_packages())), doc)
 
 
 def ensure(*, progress=None, announce=True, quiet=False):
     """Garante que todos os pacotes do projeto existam e estejam atualizados."""
     needed = stale()
     if not needed:
-        return _with_campaign(_result(time.monotonic(), [], list(_packages())))
+        return refresh_campaign()
     if announce:
         print(
             f'Pacotes do projeto "{project.name()}" ausentes ou desatualizados ({", ".join(needed)}); preparando...',
@@ -977,8 +1390,6 @@ def main(argv=None):
     build_cmd.add_argument('--force', action='store_true', help='Gerar todos os pacotes novamente')
     build_cmd.add_argument('--editor', action='store_true', help='Verificar o módulo antes de preparar o editor')
     build_cmd.add_argument('--progress-json', action='store_true', help='Emitir progresso em JSON por linha no stdout')
-    build_cmd.add_argument('--no-scene', action='store_true',
-                           help='Preparar tudo menos a cena; o editor a conclui com a janela aberta')
     args = parser.parse_args(argv)
 
     progress_json = bool(getattr(args, 'progress_json', False))
@@ -1009,8 +1420,6 @@ def main(argv=None):
 
         result = build(
             force=args.force,
-            editor=args.editor,
-            scene=not args.no_scene,
             progress=on_progress if progress_json else None,
             quiet=progress_json,
         )

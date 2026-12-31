@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import tempfile
 
 import bar_cmd_space
 import editing
@@ -13,8 +14,89 @@ import house
 import pack
 import project
 import unity_finishes
+from structure import Invalid
 
 KEEP = 4
+
+
+def intelligence_source_digest(snapshot):
+    digest = hashlib.sha256()
+    for part in snapshot:
+        digest.update(len(part).to_bytes(8, 'little'))
+        digest.update(part)
+    return digest.hexdigest()
+
+
+class IntelligencePantry:
+    def __init__(self, directory):
+        self.directory = directory
+
+    def entry(self, info):
+        return self.directory / f'{info.st_dev:x}-{info.st_ino:x}'
+
+    def load(self, info, digest):
+        entry = self.entry(info)
+        try:
+            entry.lstat()
+        except FileNotFoundError:
+            return None
+
+        def pairs(items):
+            result = {}
+            for key, value in items:
+                if key in result:
+                    raise ValueError('campo duplicado')
+                result[key] = value
+            return result
+
+        try:
+            if not entry.is_dir() or not os.path.samestat(info, (entry / 'pacote.vig').stat()):
+                raise ValueError('vínculo inválido')
+            data = json.loads((entry / 'recibo.json').read_text(encoding='utf-8'), object_pairs_hook=pairs)
+            if (not isinstance(data, dict)
+                    or data.keys() != {'formato', 'digest', 'source_digest', 'snapshot'}
+                    or type(data['formato']) is not int or data['formato'] != 1
+                    or not isinstance(data['digest'], str) or data['digest'] != digest
+                    or not isinstance(data['source_digest'], str)
+                    or not isinstance(data['snapshot'], list) or len(data['snapshot']) != 2
+                    or not all(isinstance(part, str) for part in data['snapshot'])):
+                raise ValueError('recibo inválido')
+            snapshot = tuple(part.encode('utf-8') for part in data['snapshot'])
+            if intelligence_source_digest(snapshot) != data['source_digest']:
+                raise ValueError('fonte divergente')
+            return data['source_digest'], snapshot
+        except (OSError, ValueError, TypeError, UnicodeError, RecursionError) as error:
+            raise Invalid('inteligencia.vig', 'ancora', 'âncora de inteligência inválida',
+                          'Publique novamente a inteligência', code='invalid_intelligence_package') from error
+
+    def store(self, package, digest, snapshot):
+        entry = self.entry(package.stat())
+        receipt = json.dumps(dict(formato=1, digest=digest, source_digest=intelligence_source_digest(snapshot),
+                                  snapshot=[part.decode('utf-8') for part in snapshot]),
+                             ensure_ascii=False, indent=2) + '\n'
+        if entry.exists():
+            editing._replace(entry / 'recibo.json', receipt)
+            return entry
+        self.directory.mkdir(parents=True, exist_ok=True)
+        fresh = Path(tempfile.mkdtemp(prefix='.inteligencia-', dir=self.directory))
+        try:
+            (fresh / 'pacote.vig').hardlink_to(package)
+            editing._replace(fresh / 'recibo.json', receipt)
+            fresh.rename(entry)
+        finally:
+            shutil.rmtree(fresh, ignore_errors=True)
+        return entry
+
+    def discard(self, entry):
+        shutil.rmtree(entry, ignore_errors=True)
+
+    def keep_only(self, entry):
+        try:
+            for path in self.directory.iterdir():
+                if path != entry:
+                    shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
 
 
 def content(doc, plan, d, *, plans=None):

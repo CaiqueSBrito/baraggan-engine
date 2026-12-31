@@ -151,7 +151,9 @@ bool editable(const Json& surface) {
     if (!surface.is_object() || !text(surface,"base") || !list(surface,"palette") || !list(surface,"rules") || !list(surface,"water")) return false;
     for (const auto& entry : surface.at("palette"))
         if (!entry.is_object() || !text(entry,"id") || !text(entry,"source") || !text(entry,"file") || !text(entry,"step") || !real(entry,"meters") ||
-            !real(entry,"dry") || !real(entry,"wet") || !entry.contains("opengl") || !entry.at("opengl").is_boolean()) return false;
+            !real(entry,"dry") || !real(entry,"wet") || !entry.contains("opengl") || !entry.at("opengl").is_boolean() ||
+            ((entry.contains("rolling_dry") || entry.contains("rolling_wet")) &&
+             (!real(entry,"rolling_dry") || !real(entry,"rolling_wet")))) return false;
     for (const auto& rule : surface.at("rules")) {
         if (!rule.is_object() || !text(rule,"material") || !real(rule,"opacity")) return false;
         for (const auto& filter : filters) if (rule.contains(filter.key) && !pair(rule.at(filter.key))) return false;
@@ -234,6 +236,21 @@ void paletteFields(Json& draft) {
             hint("Metros de terreno que uma repetição da textura cobre.");
             realField("Atrito seco","##seco",entry.at("dry"),"%.10g",0,2);
             realField("Atrito molhado","##molhado",entry.at("wet"),"%.10g",0,2);
+            bool rolling = entry.contains("rolling_dry");
+            if (ui::checkbox("Resistência de rodagem própria",&rolling)) {
+                if (rolling) {
+                    entry["rolling_dry"] = .02;
+                    entry["rolling_wet"] = .02;
+                } else {
+                    entry.erase("rolling_dry");
+                    entry.erase("rolling_wet");
+                }
+            }
+            if (rolling) {
+                realField("Rodagem no seco","##rodagem-seco",entry.at("rolling_dry"),"%.10g",0,1);
+                realField("Rodagem no molhado","##rodagem-molhado",entry.at("rolling_wet"),"%.10g",0,1);
+                hint("Resistência dos pneus à rolagem, de 0 a 1, independente do atrito.");
+            }
             textField("Som do passo","##passo","ID do efeito",entry.at("step"));
             if (ImGui::Button(ICON_TRASH_2 "  Remover material",{-FLT_MIN,0})) removed = i;
         }
@@ -650,6 +667,17 @@ void resourceFields(Json& models, const Json& params, const Json& known) {
         ImGui::PushID("raio");
         amountField(model.at("radius"),params,"%.10g m",0,1000,room());
         ImGui::PopID();
+        bool trunk = model.contains("trunk");
+        if (ImGui::Checkbox("Só o tronco barra",&trunk)) {
+            if (trunk) model["trunk"] = model.at("radius");
+            else model.erase("trunk");
+        }
+        if (trunk) {
+            caption("Raio do tronco");
+            ImGui::PushID("tronco");
+            amountField(model.at("trunk"),params,"%.10g m",.01,1000,room());
+            ImGui::PopID();
+        }
         ImGui::PopID();
     }
     if (removed >= 0) models.erase(models.begin()+removed);

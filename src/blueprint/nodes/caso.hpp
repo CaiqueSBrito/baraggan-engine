@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -27,6 +28,11 @@ struct Session {
     virtual void hurry(double times, double until) = 0;
     virtual void skip(double seconds) = 0;
     virtual void sky(int index) = 0; // Na ordem de `skies`.
+    // startSecond e endSecond: segundos de 0 a 86399; inside vale em [startSecond, endSecond).
+    // Se startSecond > endSecond, atravessa a meia-noite; iguais significam sempre fora.
+    // inside e outside: 0 seco, 1 chuva, 2 tempestade, 3 natural.
+    // true: a sessão administra a regra recorrente; false: o nó aplica o preset vigente como prévia, sem simular.
+    virtual bool dailySky(int, int, int, int) { return false; }
     // Grava ou carrega no fim deste quadro e responde ao bilhete; ver partida.salvar e partida.carregar.
     virtual void store(const Ticket& ticket, bool saving) = 0;
     virtual std::filesystem::path file() const = 0; // Vazio: esta partida não se grava.
@@ -103,6 +109,14 @@ struct Story {
     // A partida acabou de ser carregada, e os nós que esperavam rodam outra vez.
     virtual bool resuming() const = 0;
     virtual void store(const Ticket& ticket, bool saving) = 0;
+
+    struct InterviewSpeech { std::string_view line; std::uint64_t serial; };
+    virtual std::optional<InterviewSpeech> interviewSpeech(std::string_view npcId, std::string_view topicId) const = 0;
+    virtual bool interviewActive(std::uint64_t serial) const = 0;
+    virtual void interviewStarted(std::uint64_t serial, std::string_view text) = 0;
+    virtual void interviewEnded(std::uint64_t serial, bool natural) = 0;
+    virtual bool speakInterview(std::string_view npcId, std::string_view lineId, std::string_view text,
+                                float seconds, std::uint64_t serial) = 0;
 };
 
 std::span<const NodeEntry> storyNodes();

@@ -69,8 +69,45 @@ Json report(const Habitat& habitat) {
     return out;
 }
 
+Json transport(const OccurrenceSpec& spec) {
+    const auto& authored = spec.creatures.at(0);
+    Habitat origin(spec.creatures), target(spec.creatures);
+    const OriginFrame base, shifted = base.candidate(GlobalPoint{{110,0,-87}},10);
+    origin.creature(0).hit(0,.5f,Agent::Shot);
+    origin.creature(0).hold(5.f);
+    const Json cargo = origin.saveMember(0,base);
+    target.translate({-110,0,87});
+    const size_t i = target.appendMember(authored,"origem/cao-1",cargo,shifted);
+    Json loaded;
+    target.save(loaded,shifted);
+    const auto refuse = [&](const Habitat::Member& member, std::string id, const Json& capsule) {
+        std::string reason;
+        try {
+            target.appendMember(member,std::move(id),capsule,shifted);
+        } catch (const std::runtime_error& e) {
+            reason = e.what();
+        }
+        Json after;
+        target.save(after,shifted);
+        return Json{{"motivo",std::move(reason)},{"intacto",after==loaded}};
+    };
+    auto changed = std::make_shared<Species>(*authored.species);
+    changed->content ^= 1;
+    const Json refusals = Json::array({refuse({nullptr,authored.who},"ausente",cargo),
+                                      refuse({changed,authored.who},"revisao",cargo),
+                                      refuse(authored,"origem/cao-1",cargo)});
+    Habitat reopened(spec.creatures);
+    reopened.translate({-110,0,87});
+    reopened.appendMember(authored,"origem/cao-1",target.saveMember(i,shifted),shifted);
+    reopened.restore(Json::parse(loaded.dump()),shifted);
+    Json restored;
+    reopened.save(restored,shifted);
+    return {{"carga",cargo},{"destino",loaded},{"recusas",refusals},{"reaberto",restored}};
+}
+
 Json run(const Json& script) {
     const auto spec = OccurrenceSpec::load(script.at("manifesto").get<std::string>());
+    if (script.value("transporte",false)) return transport(spec);
     const Room room = hall();
     View view{{0,1.6f,0},{0,0,1}};
     view.daylight = {0,0,1};
@@ -112,6 +149,7 @@ Json run(const Json& script) {
             const auto& p = people[i];
             crowd.push_back({.id = int(i),.name = names[i],.feet = vector(p.at("pes")),.height = 1.7f,.radius = .25f,
                 .speed = p.value("velocidade",0.f),.effort = p.value("esforco",0.f),.voice = p.value("voz",0.f),
+                .blood = p.value("sangue",0.f),
                 .torch = p.value("lanterna",false),.alive = p.value("viva",true)});
         }
         std::vector<Noise> noises;
@@ -147,14 +185,20 @@ Json run(const Json& script) {
             if (reload.empty()) continue;
             Json saved;
             habitat.save(saved,view.origin);
+            // Como no jogo, quem cada criatura percebeu é salvo à parte.
+            std::vector<std::vector<int>> refs(habitat.size());
+            for (size_t k = 0; k < refs.size(); ++k) habitat.creature(k).perceivedSources(refs[k]);
+            const auto bind = [&](Habitat& h) { for (size_t k = 0; k < refs.size(); ++k) h.creature(k).restorePerceivedSources(refs[k]); };
             Habitat next(spec.creatures);
             next.restore(Json::parse(saved.dump()),view.origin);
+            bind(next);
             if (reload == "adotar") {
                 habitat.adopt(std::move(next));
                 continue;
             }
             make();
             habitat.restore(Json::parse(saved.dump()),view.origin);
+            bind(habitat);
         }
     }
     Json state;

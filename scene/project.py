@@ -11,30 +11,30 @@ _ENGINE_ASSETS = Path(__file__).resolve().parents[1] / 'assets'
 # Catálogos livres, sempre presentes na engine; o projeto soma os seus por cima.
 FREE_CAST = _ENGINE_ASSETS / 'Elenco' / 'elenco.json'
 FREE_SOUNDS = _ENGINE_ASSETS / 'Sounds' / 'sons.json'
-_ALLOWED = frozenset(('formato', 'nome', 'descricao', 'planta', 'bairro', 'mundo', 'ocorrencia_inicial', 'modulo', 'veiculo'))
+_ALLOWED = frozenset(('formato', 'nome', 'descricao', 'planta', 'bairro', 'mundo', 'ocorrencia_inicial', 'modulo', 'veiculo', 'clima'))
 _PATH_KEYS = frozenset((
     'ROOT', 'MANIFEST', 'BUILD', 'SCENES', 'OCCURRENCES', 'CREATURES', 'MODELS',
-    'VOICES', 'INTERVIEWS', 'PLAN', 'DISTRICT', 'WORLD', 'EMPTY_PLAN', 'CAST', 'CASTS', 'SOUNDS', 'VEHICLE',
+    'VOICES', 'INTERVIEWS', 'PLAN', 'DISTRICT', 'WORLD', 'EMPTY_PLAN', 'CAST', 'CASTS', 'SOUNDS', 'VEHICLE', 'CLIMATE',
 ))
 _STATE_KEY = None
 _STATE = None
 
 
-def _resolve_scene_file(root, scenes, value, field, *, required, require_files):
+def _resolve_content_file(root, folder, value, field, *, required, require_files):
     if value is None or (not required and value == ''):
         if required:
             raise Invalid(str(root), field, 'campo obrigatório ausente', f'Defina "{field}" em projeto.json.')
         return None
     if not isinstance(value, str) or not value.strip() or '\0' in value:
-        raise Invalid(str(root), field, 'caminho inválido', f'Informe um caminho relativo dentro de cenas/ para "{field}".')
+        raise Invalid(str(root), field, 'caminho inválido', f'Informe um caminho relativo dentro de {folder.name}/ para "{field}".')
     if Path(value).is_absolute():
-        raise Invalid(str(root), field, 'caminho inválido', f'Informe um caminho relativo dentro de cenas/ para "{field}".')
-    scenes_resolved = scenes.resolve()
-    candidate = (scenes_resolved / value).resolve()
-    if not candidate.is_relative_to(scenes_resolved):
-        raise Invalid(str(root), field, 'caminho escapa de cenas/', f'Mantenha "{field}" dentro de {scenes}.')
+        raise Invalid(str(root), field, 'caminho inválido', f'Informe um caminho relativo dentro de {folder.name}/ para "{field}".')
+    folder_resolved = folder.resolve()
+    candidate = (folder_resolved / value).resolve()
+    if not candidate.is_relative_to(folder_resolved):
+        raise Invalid(str(root), field, f'caminho escapa de {folder.name}/', f'Mantenha "{field}" dentro de {folder}.')
     if require_files and not candidate.is_file():
-        raise Invalid(str(root), field, f'arquivo de {field} não encontrado: {value}', f'Verifique se cenas/{value} existe.')
+        raise Invalid(str(root), field, f'arquivo de {field} não encontrado: {value}', f'Verifique se {folder.name}/{value} existe.')
     return value, candidate
 
 
@@ -70,7 +70,7 @@ def read_manifest(pasta, *, require_files=False):
     if unknown:
         field = unknown[0]
         raise Invalid(str(root), field, 'campo desconhecido',
-                      'Use apenas formato, nome, descricao, planta, mundo, bairro, modulo, ocorrencia_inicial e veiculo em projeto.json.')
+                      'Use apenas formato, nome, descricao, planta, mundo, bairro, modulo, ocorrencia_inicial, veiculo e clima em projeto.json.')
 
     if 'formato' in data:
         fmt = data['formato']
@@ -102,13 +102,13 @@ def read_manifest(pasta, *, require_files=False):
         raise Invalid(str(root), 'modulo', 'nome de módulo inválido', 'Use um identificador ASCII sem extensão.')
 
     scenes = root / 'cenas'
-    planta_rel, planta_path = _resolve_scene_file(
+    planta_rel, planta_path = _resolve_content_file(
         root, scenes, data.get('planta'), 'planta', required=True, require_files=require_files,
     )
-    bairro_info = _resolve_scene_file(
+    bairro_info = _resolve_content_file(
         root, scenes, data.get('bairro'), 'bairro', required=False, require_files=require_files,
     )
-    mundo_info = _resolve_scene_file(
+    mundo_info = _resolve_content_file(
         root, scenes, data.get('mundo'), 'mundo', required=False, require_files=require_files,
     )
     if mundo_info is not None and bairro_info is not None:
@@ -117,6 +117,14 @@ def read_manifest(pasta, *, require_files=False):
     mundo_rel, mundo_path = mundo_info or (None, None)
     # O mundo é um bairro: a infraestrutura de bairro o lê pelo mesmo caminho.
     bairro_rel, bairro_path = mundo_info or bairro_info or (None, None)
+
+    clima_info = _resolve_content_file(
+        root, root / 'clima', data.get('clima'), 'clima', required=False, require_files=require_files,
+    )
+    _, clima_path = clima_info or (None, None)
+    if clima_path is not None and (clima_path.suffix.lower() != '.json'
+                                   or (root / 'clima').resolve() != root / 'clima'):
+        raise Invalid(str(root), 'clima', 'caminho inválido', 'Informe um JSON relativo dentro de clima/.')
 
     vehicle = data.get('veiculo')
     if vehicle is not None:
@@ -152,6 +160,7 @@ def read_manifest(pasta, *, require_files=False):
         'PLAN': planta_path,
         'DISTRICT': bairro_path,
         'WORLD': mundo_path,
+        'CLIMATE': clima_path,
         'EMPTY_PLAN': scenes / 'plantas' / 'vazia.json',
         'CAST': cast if cast.is_file() else FREE_CAST,
         'SOUNDS': sounds if sounds.is_file() else FREE_SOUNDS,
@@ -178,6 +187,21 @@ def _load():
         _STATE = _resolve()
         _STATE_KEY = env
     return _STATE
+
+
+def refresh():
+    """Atualiza os caminhos somente após validar o manifesto atual."""
+    global _STATE_KEY, _STATE
+    state = _resolve()
+    _STATE = state
+    _STATE_KEY = os.environ.get('UMBRA_PROJECT')
+    return state
+
+
+def geometry_paths():
+    state = _load()
+    return {key: str(state[key]) if state[key] is not None else None
+            for key in ('ROOT', 'SCENES', 'PLAN', 'WORLD', 'MODELS')}
 
 
 def set_overrides():
@@ -216,6 +240,11 @@ def district_path():
 def world_path():
     """Arquivo do mundo único do projeto ou None: com ele, todas as ocorrências acontecem nele."""
     return _load()['WORLD']
+
+
+def climate_path():
+    """Devolve o catálogo climático configurado ou None quando ausente."""
+    return _load()['CLIMATE']
 
 
 def name():
@@ -263,6 +292,7 @@ def show(_args=None):
             'planta': str(state['PLAN']),
             'bairro': str(state['DISTRICT']) if state['DISTRICT'] is not None else None,
             'mundo': str(state['WORLD']) if state['WORLD'] is not None else None,
+            'clima': str(state['CLIMATE']) if state['CLIMATE'] is not None else None,
             'entrevistas': str(state['INTERVIEWS']),
             'planta_vazia': str(state['EMPTY_PLAN']),
             'elenco': str(state['CAST']),

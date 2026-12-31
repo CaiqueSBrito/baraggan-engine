@@ -212,6 +212,7 @@ def _execute_occurrence(args):
         pedido=args.pedido,
         valor=args.valor,
         desconto=args.desconto,
+        moeda=args.moeda,
         relogio=occurrence.parse_clock(args.relogio, owner, 'relogio'),
         olho=None if args.olho is None else occurrence.parse_vector(args.olho, owner, 'olho'),
         frente=None if args.frente is None else occurrence.parse_vector(args.frente, owner, 'frente'),
@@ -353,7 +354,8 @@ def _parser():
     occ_create.add_argument('--cliente', required=True, help='Nome do cliente')
     occ_create.add_argument('--endereco', required=True, help='Endereço da ocorrência')
     occ_create.add_argument('--pedido', required=True, help='Descrição do pedido no contrato')
-    occ_create.add_argument('--valor', type=int, required=True, help='Valor combinado em reais (inteiro > 0)')
+    occ_create.add_argument('--valor', type=int, required=True, help='Valor combinado (inteiro > 0)')
+    occ_create.add_argument('--moeda', default=None, help='Moeda escrita depois do valor; sem ela, só o número')
     occ_create.add_argument('--desconto', type=int, default=occurrence.DEFAULT_DISCOUNT, help='Desconto percentual por dano (0..100)')
     occ_create.add_argument('--relogio', default='20:30', help='Horário inicial HH:MM (padrão: 20:30)')
     occ_create.add_argument('--olho', default=None, help='Posição inicial do olho x,y,z (mundo)')

@@ -3,7 +3,10 @@
 #include "../gameplay/exploration.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
+#include <optional>
+#include <utility>
 
 #if defined(VIGILIA_DEVELOPMENT) && !defined(_WIN32)
 namespace {
@@ -26,6 +29,16 @@ extern "C" void* __wrap__Znam(size_t size) {
     return p;
 }
 #endif
+
+namespace venn::diagnostics {
+std::optional<std::pair<std::uint64_t, std::uint64_t>> intelligenceAllocationCounters() noexcept {
+#if defined(VIGILIA_DEVELOPMENT) && !defined(_WIN32)
+    return std::pair{allocations.calls, allocations.bytes};
+#else
+    return std::nullopt;
+#endif
+}
+}
 
 namespace venn {
 Profile::Profile(Renderer& renderer, const char* output, double startup) : output(output), startup(startup) {
@@ -84,7 +97,7 @@ void Profile::complete(Renderer& renderer, bool flashlight, const std::vector<do
     const auto& room = renderer.room();
     auto r = renderer.resources();
     const size_t n = times.size();
-    constexpr const char* names[] = {"characters", "sun", "streaming", "lamp", "beam", "probe", "materials", "glass",
+    constexpr const char* names[] = {"characters", "sectors", "sun", "streaming", "main_lamp", "lamp", "beam", "probe", "materials", "glass",
                                      "fog", "reflections", "lighting", "dust", "meter", "defocus", "bloom", "resolve"};
     static_assert(std::size(names) == EffectCount);
     json effects;

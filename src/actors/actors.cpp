@@ -4,6 +4,7 @@
 #include "../animation/motion.hpp"
 #include "../gameplay/occurrence.hpp"
 #include "../physics/ragdoll.hpp"
+#include "../platform/parallel.hpp"
 
 #include <glm/geometric.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <fstream>
 #include <limits>
 #include <numeric>
@@ -1262,6 +1264,7 @@ struct Cue {
     std::string_view state;
     std::optional<vec2> wishVelocity; // m/s desejada no mundo XZ.
     animation::Playback controller;
+    const Model* item{}; // Aparelho preso à mão; nulo: nada.
 };
 // O corpo surge pronto quando entra em cena ou é posto em outro lugar.
 bool appears(const Motion& m, vec3 feet) { return !m.seen || lengthSquared(feet - m.feet) > Leap * Leap; }
@@ -1756,7 +1759,8 @@ float hold(const Leg& leg, Foothold& h, Pose& foot, vec3 feet, float yaw, vec3 h
 // Trava os pés apoiados, assenta cada um no piso que há sob ele e desce o quadril até as pernas alcançarem.
 // `anchored`: o corpo sai do lugar com os próprios pés.
 void stand(const Model& model, Motion& m, std::span<Pose> world, vec3 feet, float yaw, const Ground& ground,
-           bool upright, bool anchored, float dt, bool snap) {
+           bool upright, bool anchored, float dt, bool snap,
+           const animation::Playback* rootPlay = nullptr, animation::RootFeet root = {}) {
     m.footing = snap ? float(upright) : moveToward(m.footing, float(upright), dt / (3.f * Settle));
     if (m.footing <= 0.f) {
         m.footholds = {};
@@ -1771,6 +1775,7 @@ void stand(const Model& model, Motion& m, std::span<Pose> world, vec3 feet, floa
         const auto &a = clip.contact[at.frame], &b = clip.contact[at.frame + 1];
         contact = {std::lerp(a[0], b[0], at.amount), std::lerp(a[1], b[1], at.amount)};
     }
+    if (root.contactWeight > 0.f) contact = contact * (1.f - root.contactWeight) + root.contact;
     std::array<Pose, 2> target{};
     float sink = 0.f;
     for (size_t i = 0; i < model.legs.size(); ++i) {
@@ -1796,8 +1801,12 @@ void stand(const Model& model, Motion& m, std::span<Pose> world, vec3 feet, floa
                                std::sqrt(std::max(0.f, reachable * reachable - tall * tall)), down,
                                m.footholds[1 - i].step >= 0.f, contact[int(1 - i)] <= .5f, dt, snap);
         // O piso é o da sola, não o do tornozelo, que avança com a ponta parada: num degrau, vale o ponto mais alto.
-        const auto under = [&](vec2 p) { return ground({p.x, feet.y, p.y}); };
-        if (!h.held || arrived || snap) h.ground = ground ? std::max(under(h.sole[0]), under(h.sole[1])) : feet.y;
+        const auto under = [&](vec2 p) {
+            if (rootPlay && rootPlay->rootGround)
+                return rootPlay->rootGround(rootPlay->rootGroundContext, {p.x, feet.y, p.y});
+            return ground ? ground({p.x, feet.y, p.y}) : feet.y;
+        };
+        if (!h.held || arrived || snap) h.ground = std::max(under(h.sole[0]), under(h.sole[1]));
         h.level += (h.ground - h.level) * approach(dt, 16.f, snap);
         tread = h.level - feet.y;
         const float clearance = bottom(leg, foot) - model.floor;
@@ -1986,15 +1995,20 @@ Expression fallenFace(const Model& model, Motion& m, bool dead, float dt) {
     return expression;
 }
 
-// Recolhe as partes que saíram do corpo à âncora delas; `at` dá onde está uma junta.
-void gather(const Model& model, std::span<const std::string_view> lost, std::span<Transform> transforms, auto&& at) {
-    if (lost.empty()) return;
-    // As juntas vêm do pai para o filho: entre duas partes perdidas, vale a âncora mais alta.
+// As juntas vêm do pai para o filho: entre duas partes perdidas, vale a âncora mais alta.
+std::array<uint8_t, MaxBones> anchorsOf(const Model& model, std::span<const std::string_view> lost) {
     std::array<uint8_t, MaxBones> anchor;
     anchor.fill(MaxBones);
     for (auto id : lost)
         if (const auto part = std::ranges::find(model.parts, id, &Part::id); part != model.parts.end())
             for (const auto [joint, to] : part->joints) anchor[joint] = std::min(anchor[joint], to);
+    return anchor;
+}
+
+// Recolhe as partes que saíram do corpo à âncora delas; `at` dá onde está uma junta.
+void gather(const Model& model, std::span<const std::string_view> lost, std::span<Transform> transforms, auto&& at) {
+    if (lost.empty()) return;
+    const auto anchor = anchorsOf(model, lost);
     for (uint32_t j = 0; j < transforms.size(); ++j)
         if (anchor[j] != MaxBones) transforms[j] = {mat3{0.f}, at(anchor[j])};
 }
@@ -2314,8 +2328,17 @@ vec3 napePoint(const Model& model, const Pose& head, const quat& facing, vec3 or
 
 // A máquina de estados sobre a pose da locomoção: cada camada entra com o peso dela; sem clipe, é a locomoção. A
 // árvore de mistura vira uma pose só antes de entrar. O clipe é procurado uma vez por fonte, não por junta.
+bool sameRig(const Model& model, const animation::ModelPoses& poses) {
+    return std::ranges::equal(poses.parents, model.bones, {}, {}, &Bone::parent);
+}
+// A junta `j` de um clipe externo, entre os dois quadros do instante.
+Pose clipJoint(const animation::ClipPoses::Span& at, uint32_t j) {
+    const auto read = [](const float* v) { return Pose{{v[0], v[1], v[2]}, quat{v[6], v[3], v[4], v[5]}}; };
+    const size_t first = size_t(j) * animation::ClipPoses::Stride;
+    return blendPose(read(at.a + first), read(at.b + first), at.amount);
+}
 void blendStates(const Model& model, const animation::Playback& play, Skeleton& local) {
-    if (!std::ranges::equal(play.poses->parents, model.bones, {}, {}, &Bone::parent)) return; // Outro esqueleto.
+    if (!sameRig(model, *play.poses)) return; // Outro esqueleto.
     const Skeleton blended = animation::fold(
         play.sources,
         [&](const animation::Source& source) {
@@ -2323,12 +2346,9 @@ void blendStates(const Model& model, const animation::Playback& play, Skeleton& 
             if (source.clip.empty()) return out;
             const auto found = play.poses->clips.find(source.clip);
             if (found == play.poses->clips.end()) return out; // Vínculo trocado antes do próximo passo.
-            const auto at = found->second.at(source.seconds, model.joints);
-            const auto read = [](const float* v) { return Pose{{v[0], v[1], v[2]}, quat{v[6], v[3], v[4], v[5]}}; };
-            for (uint32_t j = 0; j < model.joints; ++j) {
-                const size_t first = size_t(j) * animation::ClipPoses::Stride;
-                out[j] = blendPose(read(at.a + first), read(at.b + first), at.amount);
-            }
+            const auto at = found->second.at(!found->second.root.empty() && source.poseSeconds >= 0.f
+                                                 ? source.poseSeconds : source.seconds, model.joints);
+            for (uint32_t j = 0; j < model.joints; ++j) out[j] = clipJoint(at, j);
             return out;
         },
         [&](Skeleton a, const Skeleton& b, float weight) {
@@ -2338,28 +2358,133 @@ void blendStates(const Model& model, const animation::Playback& play, Skeleton& 
     local = blended;
 }
 
-void drawResident(const Model& model, Motion& m, const Cue& cue, const motion::Library& library, const Ground& ground,
-                  const Lod& mesh, Crowd& out, uint32_t seed, float dt, bool snap) {
+// Fecha os dedos de uma mão, `amount` da pega inteira.
+void curlHand(const Model& model, Skeleton& local, size_t side, float amount) {
+    for (const auto& f : model.fingers[side])
+        local[f.joint].rotation = glm::normalize(local[f.joint].rotation * glm::angleAxis(amount * f.turn, f.axis));
+}
+// Cada aparelho vai colado à mão que o leva. `id` o distingue entre um quadro e outro.
+void drawClasped(const Model& model, const Model& item, const void* id, const Skeleton& world, const quat& facing,
+                 vec3 origin, Crowd& out, float scale = 1.f) {
+    const size_t side = item.held.left ? 0 : 1;
+    const auto& clasp = item.held.main;
+    const auto& palm = model.palms[side];
+    const Pose& hand = world[model.arms[side].joints[2]];
+    const quat held = hand.rotation * palm.frame * glm::conjugate(gripFrame(clasp.palm, clasp.fingers));
+    const vec3 at = hand.origin + hand.rotation * palm.middle - held * clasp.grip;
+    const Transform place{glm::mat3_cast(facing * held), facing * at};
+    out.add(item, id, item.lods[0], {}, origin, std::span{&place, 1}, {}, 1.f, {}, vec3{1.f}, {}, scale);
+}
+
+// Peso de cada junta na máscara da camada, da região mais larga à mais específica. Nenhuma chega às pernas.
+std::array<float, MaxChannels> maskOf(const Model& model, const animation::BoneLayer& layer) {
+    using animation::Region;
+    std::array<float, MaxChannels> out{};
+    for (size_t r = 0; r < layer.mask.size(); ++r) {
+        const float weight = layer.mask[r];
+        if (weight < 0.f) continue;
+        const auto paint = [&](std::span<const uint32_t> joints) {
+            for (const uint32_t j : joints) out[j] = weight;
+        };
+        const auto region = Region(r);
+        if (region == Region::Torso) {
+            for (uint32_t j = 0; j < model.joints; ++j)
+                if (model.spineMask[j]) out[j] = weight;
+        } else if (region == Region::Head) {
+            for (const auto& part : model.nape) paint(part);
+        } else { // O braço inteiro ou só a mão, de um lado ou dos dois; arms[0] é o esquerdo.
+            const size_t part = region >= Region::Hands ? 2 : 0;
+            if (region != Region::RightArm && region != Region::RightHand) paint(model.arms[0].moves[part]);
+            if (region != Region::LeftArm && region != Region::LeftHand) paint(model.arms[1].moves[part]);
+        }
+    }
+    return out;
+}
+// As camadas autorais sobre a pose do estado, antes do apoio, das mãos e do olhar, cada uma nos ossos da máscara.
+// A normal leva a pose ao clipe; a aditiva soma o que o clipe se afastou da referência, no referencial do pai.
+void layerStates(const Model& model, const animation::Playback& play, Skeleton& local) {
+    if (!sameRig(model, *play.poses)) return;
+    for (const animation::BoneLayerState& state : play.boneLayers) {
+        const animation::BoneLayer& layer = *state.spec;
+        const auto found = play.poses->clips.find(layer.clip);
+        if (state.weight <= 0.f || found == play.poses->clips.end()) continue;
+        const auto at = found->second.at(state.seconds, model.joints);
+        const auto mask = maskOf(model, layer);
+        if (layer.mode == animation::LayerMode::Override) {
+            for (uint32_t j = 0; j < model.joints; ++j)
+                if (mask[j] > 0.f) local[j] = blendPose(local[j], clipJoint(at, j), state.weight * mask[j]);
+            continue;
+        }
+        const auto reference = play.poses->clips.find(layer.reference);
+        if (reference == play.poses->clips.end()) continue;
+        const auto base = reference->second.at(layer.referenceSeconds, model.joints);
+        for (uint32_t j = 0; j < model.joints; ++j) {
+            const float weight = state.weight * mask[j];
+            if (weight <= 0.f) continue;
+            const Pose now = clipJoint(at, j), rest = clipJoint(base, j);
+            local[j].origin += weight * (now.origin - rest.origin);
+            const quat turned = now.rotation * glm::conjugate(rest.rotation);
+            local[j].rotation = glm::normalize(glm::slerp(quat{1.f, 0.f, 0.f, 0.f}, turned, weight) * local[j].rotation);
+        }
+    }
+}
+
+struct ResidentSkin { std::vector<Transform> transforms; Expression expression{}; vec3 gaze{}, sway{}; };
+struct ResidentSample { Skeleton world; vec3 feet; float yaw; animation::RootFeet root; float external; };
+
+void prepareResident(const Model& model, Motion& m, const Cue& cue, const motion::Library& library,
+                     float dt, bool snap, ResidentSample& sample) {
     const Actor& actor = cue.actor;
-    Skeleton local{}, world{};
-    vec3 feet = actor.feet;
-    float yaw = actor.yaw;
+    Skeleton local{};
+    auto& [world, feet, yaw, root, external] = sample;
+    feet = actor.feet;
+    yaw = actor.yaw;
     settle(m, model.channels, [&](Skeleton& out) {
         if (m.source == Roam) return roam(model, library, m, 0.f, out, world);
         sampleLocal(model, model.clips[m.source], m.clipTime[m.source], out);
         lower(model, m.source, cue.seat, out);
     }, local, feet, yaw, dt, snap);
-    const float external = cue.controller.external();
+    root = cue.controller.rootFeet();
+    if (root.weight > 0.f && !sameRig(model, *cue.controller.poses)) root = {};
+    if (root.weight > 0.f) {
+        feet = m.feet = actor.feet;
+        yaw = m.yaw = actor.yaw;
+        m.feetGap = {};
+        m.yawGap = 0.f;
+    }
+    external = cue.controller.external();
     if (external > 0.f) blendStates(model, cue.controller, local);
+    if (!cue.controller.boneLayers.empty()) layerStates(model, cue.controller, local);
+    if (cue.item) { // Quem leva um aparelho fecha os dedos nele.
+        const float close = cue.item->held.main.close;
+        curlHand(model, local, cue.item->held.left ? 0 : 1, close > 0.f ? close : .5f);
+    }
     // Vida do rosto: 0 deixa gestos e respiração parados; 2 é o máximo.
     const float life = std::min(seconds(cue.face.life), 2.f);
     solveWorld(model, local, world);
     // A respiração dobra o tronco no mundo: inspirar ergue o peito; medo e dor encurtam o fôlego.
-    if (actor.alive)
-        bendSpine(model, world, glm::angleAxis(-std::min(life, 1.5f) * std::lerp(.0075f, .021f, m.strain) *
+    if (actor.alive) {
+        float amplitude = std::min(life, 1.5f);
+        if (!cue.controller.boneLayers.empty()) {
+            float delta = 0.f;
+            for (const auto& state : cue.controller.boneLayers)
+                if (state.weight > 0.f && state.spec->adjustments)
+                    delta += state.weight * (*state.spec->adjustments)[size_t(animation::Adjustment::Breath)];
+            amplitude = std::clamp(amplitude + delta, 0.f, 1.5f);
+        }
+        bendSpine(model, world, glm::angleAxis(-amplitude * std::lerp(.0075f, .021f, m.strain) *
                                                (.5f - .5f * std::cos(Tau * m.lively.breath)), Right));
-    // Os contatos são os da locomoção: com um clipe externo por cima, os pés seguem o clipe.
-    stand(model, m, world, feet, yaw, ground, standing(m.source) && external < .5f, !cue.march, dt, snap);
+    }
+}
+
+void finishResident(const Model& model, Motion& m, const Cue& cue, const Ground& ground, const Lod& mesh, Crowd& out,
+                    uint32_t seed, float dt, bool snap, ResidentSample& sample, ResidentSkin* cache) {
+    const Actor& actor = cue.actor;
+    auto& [world, feet, yaw, root, external] = sample;
+    const float life = std::min(seconds(cue.face.life), 2.f);
+    // Os contatos preparados da raiz se misturam aos da locomoção antes de assentar os pés.
+    stand(model, m, world, feet, yaw, ground, standing(m.source) && (external < .5f || root.contactWeight > 0.f),
+          !cue.march, dt, snap, root.contactWeight > 0.f ? &cue.controller : nullptr, root);
     const quat facing = glm::angleAxis(yaw, Up);
     const vec3 origin = feet - Up * model.floor;
     gesticulate(model, m, cue, world, origin, facing, seed, dt, snap);
@@ -2389,9 +2514,6 @@ void drawResident(const Model& model, Motion& m, const Cue& cue, const motion::L
         m.sight = origin + facing * (head.origin + front * *model.eyes);
     }
     const mat3 turned = glm::mat3_cast(facing);
-    std::array<Transform, MaxBones> transforms{};
-    for (uint32_t j = 0; j < model.joints; ++j)
-        transforms[j] = skinTransform(world[j], model.bones[j].bind, turned);
     const auto shape = [&](Shape s) -> float& { return expression[size_t(s)]; };
     if (actor.alive) {
         // A boca vem da gravação; as formas são Talk, Round (lábios redondos), Wide (esticados) e Shut (fechados).
@@ -2416,13 +2538,48 @@ void drawResident(const Model& model, Motion& m, const Cue& cue, const motion::L
             add(Shape::Brow, .75f * m.lively.stress * (1.f - anger));
             add(Shape::Anger, .35f * m.lively.stress * anger);
         }
+        if (!cue.controller.boneLayers.empty()) {
+            std::array<float, size_t(animation::Adjustment::Breath)> deltas{};
+            for (const auto& state : cue.controller.boneLayers)
+                if (state.weight > 0.f && state.spec->adjustments)
+                    for (size_t i = 0; i < deltas.size(); ++i)
+                        deltas[i] += state.weight * (*state.spec->adjustments)[i];
+            constexpr std::array face{Shape::Pain, Shape::Joy, Shape::Fear, Shape::Anger, Shape::Brow};
+            for (size_t i = 0; i < deltas.size(); ++i)
+                if (deltas[i] != 0.f) shape(face[i]) = scalar(shape(face[i]) + deltas[i]);
+        }
     } else {
         shape(Shape::Blink) = .88f;
     }
     // A ponta solta do cabelo acompanha a cabeça.
     const vec3 sway = dangle(m.hair, napePoint(model, world[model.head], facing, origin), dt, snap);
-    out.add(model, &m, mesh, expression, origin, std::span{transforms}.first(model.joints), actor.marks, 1.f, gaze,
-            cue.face.surface, sway, cue.scale, cue.cloth);
+    if (cache) {
+        cache->expression = expression;
+        cache->gaze = gaze;
+        cache->sway = sway;
+    }
+    const auto publish = [&](std::span<Transform> transforms) {
+        for (uint32_t j = 0; j < model.joints; ++j)
+            transforms[j] = skinTransform(world[j], model.bones[j].bind, turned);
+        out.add(model, &m, mesh, expression, origin, transforms, actor.marks, 1.f, gaze,
+                cue.face.surface, sway, cue.scale, cue.cloth);
+    };
+    if (cache) {
+        cache->transforms.resize(model.joints);
+        publish(cache->transforms);
+    } else {
+        std::array<Transform, MaxBones> transforms;
+        publish(std::span{transforms}.first(model.joints));
+    }
+    // A identidade é de quem leva: duas pessoas podem levar o mesmo modelo.
+    if (cue.item) drawClasped(model, *cue.item, &m.palms, world, facing, origin, out, cue.scale);
+}
+
+void drawResident(const Model& model, Motion& m, const Cue& cue, const motion::Library& library, const Ground& ground,
+                  const Lod& mesh, Crowd& out, uint32_t seed, float dt, bool snap) {
+    ResidentSample sample;
+    prepareResident(model, m, cue, library, dt, snap, sample);
+    finishResident(model, m, cue, ground, mesh, out, seed, dt, snap, sample, nullptr);
 }
 
 // Com a arma nas mãos, tronco e braços vêm do repouso ou do gesto, com um resto do balanço da captura; as pernas e o
@@ -2559,6 +2716,26 @@ void drawBane(const Model& model, Motion& m, const BanePose& bane, const motion:
     m.yaw = yaw;
     settle(m, model.channels, [&](Skeleton& out) {
         roam(model, library, m, 0.f, out, world);
+        const auto& play = bane.controller;
+        if (play.external() > 0.f && play.poses->parents.size() + 1 == model.joints &&
+            std::ranges::equal(play.poses->parents, std::span(model.bones).first(model.joints - 1), {}, {}, &Bone::parent)) {
+            // O pacote acrescenta uma junta de acessório. A captura conserva passo, apoio e escala.
+            const auto count = play.poses->parents.size();
+            const Skeleton mixed = animation::fold(play.sources, [&](const animation::Source& source) {
+                Skeleton layer = out;
+                const auto clip = play.poses->clips.find(source.clip);
+                if (clip == play.poses->clips.end()) return layer;
+                const auto at = clip->second.at(source.seconds, count);
+                for (uint32_t j = 0; j < count; ++j)
+                    if (model.spineMask[j] && !model.weaponMask[j]) layer[j].rotation = clipJoint(at, j).rotation;
+                return layer;
+            }, [&](Skeleton a, const Skeleton& b, float weight) {
+                for (uint32_t j = 0; j < count; ++j) a[j].rotation = blend(a[j].rotation, b[j].rotation, weight);
+                return a;
+            });
+            out = mixed;
+            solveWorld(model, out, world);
+        }
         arm(model, m, 0.f, out, world);
     }, local, feet, yaw, dt, snap);
     // A mão que toca algo larga a forma da arma: os dedos voltam ao repouso.
@@ -2649,8 +2826,7 @@ void curl(const Model& model, Skeleton& local, const HandTargets& hands) {
         const auto& hand = hands[i];
         const float held = hand.close > 0.f ? hand.close : .5f * (1.f - hand.open);
         const float amount = glm::mix(.22f, held, std::min(hand.weight, 1.f));
-        for (const auto& f : model.fingers[i])
-            local[f.joint].rotation = glm::normalize(local[f.joint].rotation * glm::angleAxis(amount * f.turn, f.axis));
+        curlHand(model, local, i, amount);
     }
 }
 // Quanto falta para os olhos do corpo chegarem ao lugar deles, um pouco atrás da câmera.
@@ -2749,17 +2925,7 @@ void drawLead(const Model& model, Motion& m, const BanePose& pose, std::span<con
     out.add(model, &m, mesh, expression, origin, std::span{transforms}.first(model.joints), pose.marks, 1.f, vec3{},
             vec3{1.f}, sway);
     if (pose.first) out.bodies.back().unseen = mesh.upper;
-    // Cada aparelho vai colado à mão que o leva.
-    for (const Model* item : items) {
-        const size_t side = item->held.left ? 0 : 1;
-        const auto& clasp = item->held.main;
-        const auto& palm = model.palms[side];
-        const Pose& hand = world[model.arms[side].joints[2]];
-        const quat held = hand.rotation * palm.frame * glm::conjugate(gripFrame(clasp.palm, clasp.fingers));
-        const vec3 at = hand.origin + hand.rotation * palm.middle - held * clasp.grip;
-        const Transform place{glm::mat3_cast(facing * held), facing * at};
-        out.add(*item, item, item->lods[0], {}, origin, std::span{&place, 1}, {});
-    }
+    for (const Model* item : items) drawClasped(model, *item, item, world, facing, origin, out);
 }
 // Os braços de primeira pessoa, com a arma, vazios, socorrendo ou carregando. Com a arma, o tiro e a bombeada somam o
 // que o clipe move desde o primeiro quadro à pose da vez, no quadril ou na mira; a recarga toma a vista inteira.
@@ -2964,7 +3130,13 @@ struct Actors::Data {
     std::vector<std::filesystem::path> speciesPaths;
     nlohmann::json motionOverlay;
     // Personagens postos na planta e criaturas: o mesmo modelo pode aparecer várias vezes.
-    struct Placed { size_t model; uint32_t seed; Motion motion; bool fine = false; };
+    struct Placed {
+        size_t model; uint32_t seed; Motion motion; bool fine = false;
+        ResidentSkin skin;
+        float poseElapsed{}, poseLeft{};
+        int poseTier = -1;
+        bool poseEvaluated = true, poseJump{}, hadItem{};
+    };
     ById<Placed> placed;
     std::optional<Placed> lead; // O corpo comum jogado; vazio com o jogável do pacote.
     Ground ground;
@@ -2984,7 +3156,23 @@ struct Actors::Data {
         float dist2;
         int lod; // -1 = fora do orçamento
         std::optional<Perch> seat; // Quem senta num assento: pés e rumo vêm dele.
+        const Model* item;         // O que leva na mão; nulo: nada, ou sem espaço nos buffers.
+        Placed* state{};
+        size_t job = std::numeric_limits<size_t>::max();
     };
+    struct ResidentJob {
+        Candidate* candidate;
+        Cue cue;
+        ResidentSample sample;
+        float dt;
+        bool snap;
+        std::exception_ptr error;
+        std::thread::id thread;
+    };
+    bool reduceResidentPoses = true, parallelResidentPoses = true;
+    ResidentPoseStats poseStats;
+    std::optional<Workers> poseWorkers;
+    std::vector<ResidentJob> poseJobs;
     std::vector<Candidate> list; // Quem disputa os buffers neste quadro.
     std::vector<CharacterInfo> street; // O que crowd() devolveu.
     std::vector<size_t> asked, settled; // Quem este quadro quer, por prioridade, e quem o último settle atendeu.
@@ -3002,7 +3190,7 @@ struct Actors::Data {
     }
     void perform(const GameState&, vec3 viewer, float dt);
     void perform(std::span<const PlacedActor>, std::span<const CreaturePose>, vec3 viewer, float dt,
-                 size_t reservedVertices, size_t reservedIndices);
+                 size_t reservedVertices, size_t reservedIndices, const Sights*);
     void act(const Model&, Motion&, const CreaturePose&, std::string_view id, vec3 feet, const Lod&, float dt, bool snap);
     void arrange();
 
@@ -3285,7 +3473,10 @@ void Actors::Data::summon(const BanePose& bane, std::span<const PlacedActor> peo
     }
     for (const auto& prop : props) want(prop.model);
     for (const auto& pose : creatures) if (pose.visible) want(pose.species);
-    for (const auto& pose : people) want(pose.modelId);
+    for (const auto& pose : people) {
+        want(pose.modelId);
+        want(pose.held);
+    }
     for (size_t i = 0; i < entries.size(); ++i) if (entries[i].staged) want(i);
     pending |= crowded && asked != settled;
     if (pending) settle();
@@ -3671,7 +3862,8 @@ bool Actors::dying(std::string_view id) const {
 }
 
 // De pé, parado, na pose de repouso: a mesma conta de `figure(id)` com a pele assentada sobre o piso em `feet`.
-std::optional<ragdoll::Figure> Actors::figure(std::string_view id, vec3 feet, quat orientation) const {
+std::optional<ragdoll::Figure> Actors::figure(std::string_view id, vec3 feet, quat orientation,
+                                            std::span<const std::string_view> detached) const {
     const auto found = data->byId.find(id);
     if (found == data->byId.end() || !data->open(found->second) || !data->models[found->second].joints) return std::nullopt;
     const auto& model = data->models[found->second];
@@ -3682,6 +3874,10 @@ std::optional<ragdoll::Figure> Actors::figure(std::string_view id, vec3 feet, qu
     const vec3 origin = feet - Up * model.floor;
     for (uint32_t j = 0; j < model.joints; ++j)
         result.world[j] = {origin + orientation * world[j].origin, glm::normalize(orientation * world[j].rotation)};
+    if (!detached.empty()) {
+        const auto anchor = anchorsOf(model, detached);
+        for (uint32_t j = 0; j < model.joints; ++j) result.lost[j] = anchor[j] != MaxBones;
+    }
     return result;
 }
 
@@ -3706,14 +3902,23 @@ nlohmann::json Actors::motionProfile(std::string_view instance, std::string_view
                                      const nlohmann::json& profiles) const {
     return data->movement().profiles.preview(profiles, instance, model);
 }
-std::optional<MotionDebug> Actors::motionDebug(std::string_view id) const {
+void Actors::setResidentPosePolicy(bool reduce, bool parallel) {
+    data->reduceResidentPoses = reduce;
+    data->parallelResidentPoses = parallel;
+}
+ResidentPoseStats Actors::residentPoseStats() const { return data->poseStats; }
+
+std::optional<MotionDebug> Actors::motionDebug(std::string_view id, bool placedOnly) const {
     const Motion* motion = nullptr;
-    if (id.empty()) {
+    bool poseEvaluated = true;
+    if (id.empty() && !placedOnly) {
         if (data->lead) motion = &data->lead->motion;
         else if (data->playerModel) motion = &data->models[*data->playerModel].motion;
     } else if (const auto at = data->placed.find(id); at != data->placed.end()) {
         motion = &at->second.motion;
-    } else if (data->lead && data->models[data->lead->model].id == id) {
+        poseEvaluated = at->second.poseEvaluated;
+    } else if (placedOnly) return std::nullopt;
+    else if (data->lead && data->models[data->lead->model].id == id) {
         motion = &data->lead->motion;
     } else if (const auto found = data->byId.find(id); found != data->byId.end()) {
         motion = &data->models[found->second].motion;
@@ -3726,6 +3931,11 @@ std::optional<MotionDebug> Actors::motionDebug(std::string_view id) const {
     out.yaw = motion->yaw;
     out.footHeld = {motion->footholds[0].held, motion->footholds[1].held};
     out.footStepping = {motion->footholds[0].step >= 0.f, motion->footholds[1].step >= 0.f};
+    out.sink = motion->sink;
+    out.footing = motion->footing;
+    out.poseEvaluated = poseEvaluated;
+    out.footIk = motion->footing > 0.f;
+    out.footContact = {motion->footholds[0].plant, motion->footholds[1].plant};
     if (motion->source != Roam) return out;
     const auto& library = data->captures->library;
     const auto& tr = motion->mover.trace();
@@ -3839,6 +4049,7 @@ void Actors::Data::perform(const GameState& state, vec3 viewer, float dt) {
 void Actors::animate(vec3 viewer, float dt, const BanePose& bane, std::span<const PlacedActor> placed,
                      const GameState* cast, std::span<const CreaturePose> creatures) {
     dt = std::isfinite(dt) ? std::max(0.f, dt) : 0.f;
+    data->poseStats = {};
     data->posed.clear();
     data->veiled.clear();
     data->crowd.clear();
@@ -3931,7 +4142,8 @@ void Actors::animate(vec3 viewer, float dt, const BanePose& bane, std::span<cons
         data->crowd.add(model, &prop, mesh, {}, prop.at, std::span{&place, 1}, {});
         data->posed.push_back(&mesh);
     }
-    data->perform(placed, creatures, viewer, dt, vertices, indices);
+    // O corpo pode estar oculto enquanto a vista de primeira pessoa está ativa.
+    data->perform(placed, creatures, viewer, dt, vertices, indices, bane.sights ? &*bane.sights : nullptr);
     data->arrange();
 }
 
@@ -3957,7 +4169,7 @@ float Actors::weaponDuration(BaneMotion motion, bool firstPerson) const {
 
 // Os buffers da GPU têm tamanho fixo: criaturas e personagens postos dividem o que o jogador e o elenco deixaram.
 void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const CreaturePose> creatures, vec3 viewer,
-                           float dt, size_t usedV, size_t usedI) {
+                           float dt, size_t usedV, size_t usedI, const Sights* sights) {
     list.clear();
     auto enlist = [&](const PlacedActor* person, const CreaturePose& creature, std::string_view id,
                       std::string_view modelId, vec3 at) {
@@ -3968,8 +4180,13 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
         // Sentado num assento, pés e rumo são os do móvel; a regra vale só aqui.
         const bool seated = person && person->motion == ResidentMotion::Sit && person->seat && has(models[it->second], RSit);
         const vec3 feet = seated ? person->seat->at : finite(at) ? at : vec3{0.f};
+        const Model* item = nullptr;
+        if (person && kind != KindCreature && !person->concealed && !person->held.empty())
+            if (const auto held = byId.find(person->held);
+                held != byId.end() && models[held->second].kind == KindHeld && drawn(held->second))
+                item = &models[held->second];
         list.push_back({person, creature, id, it->second, feet, lengthSquared(feet - viewer), -1,
-                        seated ? person->seat : std::nullopt});
+                        seated ? person->seat : std::nullopt, item});
     };
     for (const auto& pose : creatures)
         if (pose.visible) enlist(nullptr, pose, pose.id, pose.species, pose.feet);
@@ -3999,6 +4216,14 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
             c.lod = least;
             usedV += far.count;
             usedI += far.indices.size();
+            // O que ele leva entra depois do corpo; sem espaço, o corpo aparece de mãos vazias.
+            if (c.item) {
+                const Lod& lod = c.item->lods[0];
+                if (fits(usedV + lod.count, usedI + lod.indices.size())) {
+                    usedV += lod.count;
+                    usedI += lod.indices.size();
+                } else c.item = nullptr;
+            }
         }
     }
     // Passadas 2 e 3: da mais próxima à mais distante, primeiro tira todos do corpo de figurante e só
@@ -4020,10 +4245,12 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
         usedI += di;
     }
 
-    for (const auto& c : list) {
+    poseJobs.clear();
+    for (auto& c : list) {
         const auto& model = models[c.modelIndex];
         auto found = placed.find(c.id);
         if (c.lod < 0) {
+            if (c.person && model.kind != KindCreature) ++poseStats.omitted;
             if (found != placed.end()) placed.erase(found);
             continue;
         }
@@ -4031,58 +4258,161 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
             const auto count = uint32_t(placed.size());
             found = placed.emplace(c.id, Placed{c.modelIndex, count, enter(model, count)}).first;
         }
-        auto& [_, seed, m, fine] = found->second;
-        fine = c.lod == 0;
-        const auto& mesh = model.lods[c.lod];
+        c.state = &found->second;
+        auto& state = *c.state;
+        auto& m = state.motion;
+        state.fine = c.lod == 0;
+        if (!fallen(c.id, model).empty() || model.kind == KindCreature) continue;
+
+        const auto& pose = *c.person;
+        Cue cue;
+        cue.actor.feet = c.feet;
+        cue.actor.yaw = std::isfinite(pose.yaw) ? pose.yaw : 0.f;
+        if (c.seat) {
+            cue.actor.yaw = c.seat->yaw;
+            cue.seat = true;
+        }
+        cue.actor.talk = pose.talk;
+        cue.actor.marks = pose.marks;
+        cue.actor.alive = true;
+        cue.face = pose.face;
+        cue.actor.mouth = pose.mouth;
+        cue.gesture = pose.gesture;
+        cue.reach = pose.reach;
+        cue.speaking = pose.talk > 0.f || pose.mouth.known;
+        cue.scale = pose.scale;
+        cue.cloth = pose.cloth;
+        cue.state = pose.state;
+        cue.wishVelocity = pose.wishVelocity;
+        // Morte, queda e transporte são do corpo: o controlador não os encobre.
+        if (pose.motion != ResidentMotion::Die && pose.motion != ResidentMotion::Fall &&
+            pose.motion != ResidentMotion::Carried) {
+            cue.controller = pose.controller;
+            cue.item = c.item;
+        }
+        cue.target = pose.face.gaze == Gaze::Perceived ? pose.attention : onlooker;
+        constexpr std::array postures{motion::Tag::Idle, motion::Tag::Crouch, motion::Tag::Limp, motion::Tag::Armed};
+        cue.posture = postures[size_t(pose.posture)];
+        if (pose.motion == ResidentMotion::Walk) cue.march = 1.2f * model.mapping->scale();
+        else if (pose.motion == ResidentMotion::Limp) {
+            cue.march = .7f * model.mapping->scale();
+            cue.posture = motion::Tag::Limp;
+        } else if (pose.motion == ResidentMotion::Idle) cue.actor.talk = 0.f;
+        else if (pose.motion != ResidentMotion::Auto) {
+            cue.imposed = int(pose.motion) - int(ResidentMotion::Idle);
+            cue.seconds = pose.seconds;
+        }
+        ++poseStats.bodies;
+        if (cue.controller.poses) ++poseStats.controlled;
+        const vec3 previousAt = m.at;
+        const int previousSource = m.source;
         const bool snap = appears(m, c.feet);
+        advanceResident(model, m, cue, c.id, *captures, state.seed, dt, snap);
+        state.poseElapsed += dt;
+        state.poseLeft -= dt;
+        state.poseJump |= m.jumped;
+        const bool valid = !state.skin.transforms.empty();
+        int tier = 0;
+        if (reduceResidentPoses) {
+            if (c.dist2 >= 14.f * 14.f) tier = 1;
+            if (pose.concealed || (sights && c.dist2 > 6.f * 6.f &&
+                glm::dot(c.feet - sights->eye, unit(sights->forward, Forward)) < -std::max(2.f, model.height * cue.scale)))
+                tier = 2;
+        }
+        const auto critical = [](int source) {
+            return source == RDie || source == RFall || source == RCarried || source == Fallen;
+        };
+        const bool evaluate = tier == 0 || !valid || snap || tier != state.poseTier || m.changed ||
+            std::abs(std::remainder(cue.actor.yaw - m.yaw, Tau)) > .35f || pose.reach ||
+            m.gesturing.grasp[0] > 0.f || m.gesturing.grasp[1] > 0.f ||
+            !pose.held.empty() || state.hadItem || critical(m.source) || critical(previousSource) ||
+            critical(cue.imposed) || state.poseLeft <= 0.f;
+        state.poseEvaluated = evaluate;
+        state.hadItem = !pose.held.empty();
+        if (evaluate) {
+            const float period = tier == 1 ? .05f : tier == 2 ? .13333333f : 0.f;
+            const bool firstReduced = tier > 0 && (!valid || state.poseTier != tier);
+            state.poseLeft = period * (firstReduced ? .25f + .25f * float(state.seed % 4) : 1.f);
+            const bool visualSnap = snap || !valid || (state.poseTier == 2 && tier < 2);
+            m.jumped = state.poseJump;
+            c.job = poseJobs.size();
+            poseJobs.push_back({&c, cue, {}, state.poseElapsed, visualSnap, {}, {}});
+            state.poseElapsed = 0.f;
+            state.poseJump = false;
+            ++poseStats.evaluated;
+        } else {
+            const vec3 before = m.feet;
+            const auto root = cue.controller.rootFeet();
+            if (root.weight > 0.f && sameRig(model, *cue.controller.poses)) m.feet = cue.actor.feet;
+            else m.feet += cue.actor.feet - previousAt;
+            const vec3 delta = m.feet - before;
+            if (m.sight) *m.sight += delta;
+            for (auto& palm : m.palms) palm += delta;
+            ++poseStats.reused;
+        }
+        state.poseTier = tier;
+    }
+
+    auto prepare = [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            auto& job = poseJobs[i];
+            job.thread = std::this_thread::get_id();
+            try {
+                auto& c = *job.candidate;
+                prepareResident(models[c.modelIndex], c.state->motion, job.cue, captures->library,
+                                job.dt, job.snap, job.sample);
+            } catch (...) {
+                job.error = std::current_exception();
+            }
+        }
+    };
+    if (parallelResidentPoses && poseJobs.size() >= 4) {
+        if (!poseWorkers)
+            poseWorkers.emplace(std::min(3u, std::max(1u, std::thread::hardware_concurrency()) - 1));
+        poseWorkers->run(poseJobs.size(), 1, prepare);
+    } else prepare(0, poseJobs.size());
+    std::array<std::thread::id, 4> threads{};
+    for (const auto& job : poseJobs) {
+        if (job.error) std::rethrow_exception(job.error);
+        if (std::find(threads.begin(), threads.begin() + poseStats.workers, job.thread) ==
+            threads.begin() + poseStats.workers)
+            threads[poseStats.workers++] = job.thread;
+    }
+
+    for (const auto& c : list) {
+        if (!c.state) continue;
+        const auto& model = models[c.modelIndex];
+        auto& state = *c.state;
+        auto& m = state.motion;
+        const auto& mesh = model.lods[c.lod];
         const auto fall = fallen(c.id, model);
+        const Model* carried = nullptr;
         if (!fall.empty()) {
+            if (model.kind != KindCreature) {
+                state.skin.transforms.clear();
+                state.poseElapsed = state.poseLeft = 0.f;
+                state.poseTier = -1;
+                state.poseJump = state.hadItem = false;
+                state.poseEvaluated = true;
+            }
             const quat facing = glm::normalize(c.creature.orientation);
             const vec3 front = facing * Forward;
             drawFallen(model, m, fall, c.creature.lost, c.feet, facing, std::atan2(front.x, front.z),
                        fallenFace(model, m, c.person && c.person->motion == ResidentMotion::Die, dt),
                        c.person ? c.person->face.surface : vec3{1.f}, c.creature.marks, mesh, crowd);
         } else if (model.kind == KindCreature) {
+            const bool snap = appears(m, c.feet);
             act(model, m, c.creature, c.id, c.feet, mesh, dt, snap);
+        } else if (state.poseEvaluated) {
+            auto& job = poseJobs[c.job];
+            carried = job.cue.item;
+            finishResident(model, m, job.cue, ground, mesh, crowd, state.seed, job.dt, job.snap, job.sample, &state.skin);
+            if (m.footing > 0.f) ++poseStats.ik;
         } else {
             const auto& pose = *c.person;
-            Cue cue;
-            cue.actor.feet = c.feet;
-            cue.actor.yaw = std::isfinite(pose.yaw) ? pose.yaw : 0.f;
-            if (c.seat) {
-                cue.actor.yaw = c.seat->yaw;
-                cue.seat = true;
-            }
-            cue.actor.talk = pose.talk;
-            cue.actor.marks = pose.marks;
-            cue.actor.alive = true;
-            cue.face = pose.face;
-            cue.actor.mouth = pose.mouth;
-            cue.gesture = pose.gesture;
-            cue.reach = pose.reach;
-            cue.speaking = pose.talk > 0.f || pose.mouth.known;
-            cue.scale = pose.scale;
-            cue.cloth = pose.cloth;
-            cue.state = pose.state;
-            cue.wishVelocity = pose.wishVelocity;
-            // Morte, queda e transporte são do corpo: o controlador não os encobre.
-            if (pose.motion != ResidentMotion::Die && pose.motion != ResidentMotion::Fall &&
-                pose.motion != ResidentMotion::Carried)
-                cue.controller = pose.controller;
-            cue.target = onlooker;
-            constexpr std::array postures{motion::Tag::Idle, motion::Tag::Crouch, motion::Tag::Limp, motion::Tag::Armed};
-            cue.posture = postures[size_t(pose.posture)];
-            if (pose.motion == ResidentMotion::Walk) cue.march = 1.2f * model.mapping->scale();
-            else if (pose.motion == ResidentMotion::Limp) {
-                cue.march = .7f * model.mapping->scale();
-                cue.posture = motion::Tag::Limp;
-            } else if (pose.motion == ResidentMotion::Idle) cue.actor.talk = 0.f;
-            else if (pose.motion != ResidentMotion::Auto) {
-                cue.imposed = int(pose.motion) - int(ResidentMotion::Idle);
-                cue.seconds = pose.seconds;
-            }
-            advanceResident(model, m, cue, c.id, *captures, seed, dt, snap);
-            drawResident(model, m, cue, captures->library, ground, mesh, crowd, seed, dt, snap);
+            const auto& skin = state.skin;
+            crowd.add(model, &m, mesh, skin.expression, m.feet - Up * model.floor, skin.transforms,
+                      pose.marks, 1.f, skin.gaze, pose.face.surface, skin.sway, pose.scale, pose.cloth);
         }
         if (c.person && c.person->concealed) {
             veiled.push_back(uint32_t(posed.size()));
@@ -4091,6 +4421,7 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
             body.unseen = {};
         }
         posed.push_back(&mesh);
+        if (carried) posed.push_back(&carried->lods[0]);
     }
 }
 

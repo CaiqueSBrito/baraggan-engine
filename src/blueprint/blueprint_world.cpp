@@ -337,8 +337,14 @@ void Machine::Impl::expire(double seconds, double clockSeconds, Host& host) {
 bool Machine::Impl::hears(Instance& instance, std::uint32_t wireIndex, const Signal& signal) {
     const EventInfo& event = instance.program->events[wireIndex];
     beginConsumption(instance, wireIndex);
-    if (event.filter >= 0 && given(instance, event.node, event.filter) &&
-        read(instance, event.node, event.filter).text != signal.filter) return false;
+    if (event.animatedNpc >= 0 && given(instance, event.node, event.animatedNpc)) {
+        std::uint32_t npc = 0;
+        if (!reference(instance, event.node, event.animatedNpc, npc) || npcDefs[npc].id != signal.out[0].text) return false;
+    }
+    if (event.filter >= 0 && given(instance, event.node, event.filter)) {
+        const auto wanted = read(instance, event.node, event.filter).text;
+        if (wanted != signal.filter && !(event.animatedNpc >= 0 && wanted.empty())) return false;
+    }
     if (event.group >= 0 && given(instance, event.node, event.group)) {
         const Targets* all = targets(instance, event.node);
         const std::string_view group = read(instance, event.node, event.group).text;
@@ -348,6 +354,9 @@ bool Machine::Impl::hears(Instance& instance, std::uint32_t wireIndex, const Sig
 }
 
 bool Machine::Impl::deliver(const Signal& signal, Host& host) {
+    static const EventId ended = eventNamed("animacao.terminou"), interrupted = eventNamed("animacao.interrompida");
+    if (signal.event == ended || signal.event == interrupted)
+        finishAnimation(signal.out[0].text, static_cast<std::uint32_t>(signal.out[3].number), signal.event == ended, host);
     bool heard = false;
     for (const Listener& listener : listeners[signal.event]) {
         Instance& instance = instances[listener.instance];

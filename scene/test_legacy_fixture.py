@@ -13,7 +13,10 @@ SOURCE = Path(__file__).resolve().parents[2] / 'projeto'
 def build(root):
     """Monta em `root` um projeto de casa e bairro com o conteúdo do projeto de exemplo, sem o mundo."""
     for item in SOURCE.iterdir():
-        if item.name not in ('projeto.json', 'cenas', 'ocorrencias', '.umbra', 'exportado'):
+        if item.name == 'clima':
+            # O catálogo só é válido dentro do próprio projeto, sem alias para a origem.
+            shutil.copytree(item, root / item.name)
+        elif item.name not in ('projeto.json', 'cenas', 'ocorrencias', '.umbra', 'exportado'):
             (root / item.name).symlink_to(item)
     manifest = json.loads((SOURCE / 'projeto.json').read_text(encoding='utf-8'))
     manifest.pop('mundo', None)

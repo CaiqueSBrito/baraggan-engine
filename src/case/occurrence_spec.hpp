@@ -30,6 +30,8 @@ struct OccurrenceTrace {
     std::string note;
     glm::vec3 position{};
     float reach{};
+    std::string group; // Vazio quando independente.
+    std::optional<double> washMinutes; // Ausente quando não lavável.
 };
 
 struct OccurrenceParking { glm::vec3 position{}; float degrees{}; }; // Global; o giro é de +X para +Z.
@@ -47,6 +49,7 @@ struct OccurrenceSpec {
     std::vector<std::string> rules; // Regras da cena que esta ocorrência cita, `<casa>/regra/<chave>`; vazia se nenhuma.
     std::string notice;
     int payment{};
+    std::string currency; // Escrita depois do valor; vazia: só o número.
     int damageDiscount{};
     int clock{};
     int medical{};
@@ -70,6 +73,7 @@ struct OccurrenceSpec {
     // NPC da planta que a ocorrência já encarna com o próprio elenco.
     bool embodies(std::string_view npc) const;
     std::string upperId() const;
+    std::string money(int amount) const { return std::to_string(amount) + (currency.empty() ? "" : " " + currency); }
     int payout(bool damaged) const { return payment * (damaged ? 100 - damageDiscount : 100) / 100; }
     // O ponto do mundo está na área do caso ou, sem área, a até `reach` metros da chegada.
     bool covers(glm::vec3 at, float reach) const;

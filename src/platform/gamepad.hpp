@@ -13,6 +13,7 @@ struct SDL_Window;
 
 namespace venn {
 struct Movement;
+struct VehicleAxes;
 
 enum class PadButton : uint8_t { A, B, X, Y, LB, RB, L3, R3, Back, Start, Up, Down, Left, Right, LT, RT, Count };
 
@@ -57,9 +58,10 @@ public:
     // No lugar de SDL_PollEvent: devolve também as teclas que o controle apertou ou soltou.
     bool poll(SDL_Event& event, const PadScene& scene);
     // Analógicos do quadro. Devolve quanto virar o olhar, em radianos: direita e baixo.
-    glm::vec2 turn(float dt, float zoom);
+    glm::vec2 turn(float dt, float zoom, bool swapVehicleHorizontal);
     void steer(Movement& movement) const; // Soma-se ao teclado, que tem preferência.
-    glm::vec2 triggers() const;           // Curso dos gatilhos esquerdo e direito, de 0 a 1.
+    struct VehicleAnalog { float steer{}, throttle{}, brake{}; };
+    VehicleAnalog vehicle(const VehicleAxes& axes) const;
     // Vibração curta, de 0 a 1 por motor; a mais forte em curso prevalece.
     void rumble(float low, float high, float seconds);
     void calm();

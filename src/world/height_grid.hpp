@@ -3,6 +3,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -51,6 +52,7 @@ struct TerrainMaterial {
     std::string step;
     float dry;
     float wet;
+    std::optional<glm::vec2> rolling{}; // Resistência de rodagem: seco (x), molhado (y).
 };
 
 // Apoio colhido sobre a grade: altura, normal geométrica, inclinação em graus e material do chão.
@@ -120,6 +122,8 @@ struct HeightGrid {
         int64_t di, dj;
     };
 
+    struct CorridorMeasure { uint32_t pages{}, missing{}, obsolete{}; bool queued{}; };
+
     // Descritor do `.studio` que contém as alturas brutas: lido linha a linha, sem reabrir o caminho do pacote.
     struct FileSource {
         static constexpr uint32_t pageSide = 128;
@@ -140,9 +144,20 @@ struct HeightGrid {
         struct Request {
             uint32_t pi, pj, nx, nz;
             uint64_t seq;
+            size_t cursor{};
+        };
+        struct Corridor {
+            std::array<uint64_t, capacity / 2> keys{};
+            size_t count{}, cursor{};
+            uint32_t nx{}, nz{};
+            bool dirty{};
+            uint64_t revision{};
         };
         std::condition_variable_any cv;
         std::optional<Request> pending{};
+        Corridor corridor{};
+        uint64_t generation{};
+        double latency{};
         std::optional<std::pair<uint32_t, uint32_t>> lastCenter{};
         // Recortes regravados, sob `io`: valem sobre o arquivo, que fica intacto.
         struct Edit {
@@ -231,7 +246,9 @@ struct HeightGrid {
             frame = moved;
             pages.clear();
             pending.reset();
+            corridor = {};
             lastCenter.reset();
+            ++generation;
             ++submitted; // O pedido em curso mediu a grade anterior.
         }
 
@@ -248,6 +265,15 @@ struct HeightGrid {
                 const uint64_t x0 = uint64_t(uint32_t(page.key)) * pageSide, z0 = (page.key >> 32) * pageSide;
                 return x0 < uint64_t(e.x) + e.width && e.x < x0 + pageSide && z0 < uint64_t(e.z) + e.depth && e.z < z0 + pageSide;
             });
+            for (size_t k = 0; k < corridor.count; ++k) {
+                const uint64_t x0 = uint64_t(uint32_t(corridor.keys[k])) * pageSide;
+                const uint64_t z0 = (corridor.keys[k] >> 32) * pageSide;
+                if (x0 < uint64_t(e.x) + e.width && e.x < x0 + pageSide &&
+                    z0 < uint64_t(e.z) + e.depth && e.z < z0 + pageSide) {
+                    corridor.dirty = true;
+                    break;
+                }
+            }
             lastCenter.reset();
         }
 
@@ -292,6 +318,8 @@ struct HeightGrid {
                 const auto [ci, cj] = *lastCenter;
                 if (adjacent(vi, ci) && adjacent(vj, cj)) lastCenter.reset();
             }
+            for (size_t k = 0; k < corridor.count; ++k)
+                if (corridor.keys[k] == victim->key) corridor.dirty = true;
             *victim = std::move(page);
             ++evictions;
         }
@@ -328,55 +356,102 @@ struct HeightGrid {
             return value;
         }
 
-        // Verdadeiro enquanto `seq` é o pedido vigente; chamado sem `lock`.
-        bool isCurrent(uint64_t seq) {
-            std::lock_guard guard(lock);
-            return submitted == seq;
-        }
-
-        // Pré-carrega o centro e os vizinhos válidos; página já no cache não é promovida e erro especulativo é ignorado.
-        void warm(const Request& req, std::stop_token st) {
-            static constexpr std::array<std::pair<int, int>, 9> offsets{{{0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}}};
-            for (const auto [di, dj] : offsets) {
-                if (st.stop_requested() || !isCurrent(req.seq)) return;
-                const int64_t pi = int64_t(req.pi) + di, pj = int64_t(req.pj) + dj;
-                if (pi < 0 || pj < 0) continue;
-                if (uint64_t(pi) * pageSide > req.nx || uint64_t(pj) * pageSide > req.nz) continue;
-                const uint32_t x = uint32_t(pi), z = uint32_t(pj);
-                std::lock_guard io_guard(io);
-                if (!isCurrent(req.seq)) return; // Um resize segura `io` enquanto troca a grade.
-                {
-                    std::lock_guard guard(lock);
-                    if (contains(keyOf(x, z))) continue;
-                }
-                std::optional<Page> page;
-                try {
-                    page = loadPage(x, z, req.nx, req.nz);
-                } catch (const std::exception&) {
-                    continue;
-                }
-                std::lock_guard guard(lock);
-                publish(std::move(*page));
-                ++preloads;
-            }
-        }
-
-        // Laço do worker: consome o pedido pendente e para quando `st` pede parada.
+        // Escolhe uma página por vez; corredor tem prioridade sem cancelar os vizinhos do ponto.
         void run(std::stop_token st) {
+            static constexpr std::array<std::pair<int, int>, 9> offsets{{{0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}}};
             for (;;) {
-                Request req{};
+                uint64_t key{}, gen{}, revision{};
+                uint32_t nx{}, nz{};
+                bool priority = false, selected = false;
                 {
                     std::unique_lock guard(lock);
-                    cv.wait(guard, st, [this] { return pending.has_value(); });
-                    if (!pending) return;
-                    req = *pending;
-                    pending.reset();
+                    cv.wait(guard, st, [this] { return corridor.cursor < corridor.count || pending.has_value(); });
+                    if (st.stop_requested()) return;
+                    while (corridor.cursor < corridor.count && !selected) {
+                        key = corridor.keys[corridor.cursor++];
+                        if (!contains(key)) {
+                            nx = corridor.nx; nz = corridor.nz;
+                            revision = corridor.revision;
+                            priority = selected = true;
+                        }
+                    }
+                    while (!selected && pending) {
+                        Request& req = *pending;
+                        if (req.cursor == offsets.size()) { pending.reset(); break; }
+                        const auto [di, dj] = offsets[req.cursor++];
+                        const int64_t x = int64_t(req.pi) + di, z = int64_t(req.pj) + dj;
+                        if (x < 0 || z < 0 || uint64_t(x) * pageSide > req.nx || uint64_t(z) * pageSide > req.nz)
+                            continue;
+                        key = keyOf(uint32_t(x), uint32_t(z));
+                        if (contains(key)) continue;
+                        nx = req.nx; nz = req.nz;
+                        revision = req.seq;
+                        selected = true;
+                    }
+                    if (!selected) continue;
+                    gen = generation;
                     working = true;
                 }
-                warm(req, st);
+                {
+                    std::lock_guard io_guard(io);
+                    bool valid;
+                    {
+                        std::lock_guard guard(lock);
+                        valid = generation == gen && !contains(key) &&
+                            (priority ? corridor.revision == revision : pending && pending->seq == revision);
+                        if (valid && !priority && corridor.cursor < corridor.count) {
+                            --pending->cursor;
+                            valid = false;
+                        }
+                    }
+                    if (valid && !st.stop_requested()) {
+                        const auto start = std::chrono::steady_clock::now();
+                        std::optional<Page> page;
+                        try {
+                            page = loadPage(uint32_t(key), uint32_t(key >> 32), nx, nz);
+                        } catch (const std::exception&) {
+                            // Falha especulativa não bloqueia as páginas seguintes.
+                        }
+                        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                        if (page) {
+                            std::lock_guard guard(lock);
+                            publish(std::move(*page));
+                            ++preloads;
+                            if (priority) latency = std::max(elapsed, latency * .95);
+                        } else if (priority) {
+                            std::lock_guard guard(lock);
+                            if (corridor.revision == revision) corridor.dirty = true;
+                        }
+                    }
+                }
                 std::lock_guard guard(lock);
                 working = false;
             }
+        }
+
+        // Troca somente listas efetivamente diferentes ou invalidadas por edição/evicção.
+        void queueCorridor(const Corridor& next, CorridorMeasure* measured) {
+            std::lock_guard guard(lock);
+            if (measured) {
+                measured->pages = uint32_t(next.count);
+                for (size_t i = 0; i < next.count; ++i) measured->missing += !contains(next.keys[i]);
+            }
+            if (!corridor.dirty && corridor.nx == next.nx && corridor.nz == next.nz &&
+                corridor.count == next.count &&
+                std::equal(corridor.keys.begin(), corridor.keys.begin() + corridor.count, next.keys.begin())) return;
+            if (measured) {
+                measured->queued = true;
+                for (size_t i = corridor.cursor; i < corridor.count; ++i) {
+                    const auto key = corridor.keys[i];
+                    measured->obsolete += !contains(key) &&
+                        std::find(next.keys.begin(),next.keys.begin()+next.count,key) == next.keys.begin()+next.count;
+                }
+            }
+            const uint64_t revision = corridor.revision + 1;
+            corridor = next;
+            corridor.revision = revision;
+            if (!worker.joinable()) worker = std::jthread([this](std::stop_token st) { run(st); });
+            cv.notify_one();
         }
 
         // Pede pré-carga da página central (i, j) sem I/O na chamadora; repetir o mesmo centro é ignorado.
@@ -397,7 +472,8 @@ struct HeightGrid {
         };
         Stats stats() {
             std::lock_guard guard(lock);
-            return {static_cast<uint64_t>(pages.size()), loads, evictions, blockingMisses, preloads, pending.has_value() || working};
+            return {static_cast<uint64_t>(pages.size()), loads, evictions, blockingMisses, preloads,
+                    pending.has_value() || corridor.cursor < corridor.count || working};
         }
     };
     std::shared_ptr<FileSource> fileSource{};
@@ -417,6 +493,88 @@ struct HeightGrid {
     }
 
     enum class Availability { Ready, Pending, Failed };
+
+    // A polilinha global prioriza as páginas de apoio antes dos vizinhos especulativos.
+    void prefetchCorridor(std::span<const glm::dvec2> xz, double halfWidth, CorridorMeasure* measured = nullptr) const {
+        if (!heights.empty() || !fileSource || xz.empty() || !std::isfinite(halfWidth) || halfWidth < 0 ||
+            !std::isfinite(spacing) || spacing <= 0 || !std::isfinite(origin.x) || !std::isfinite(origin.y)) return;
+        for (const auto& p : xz)
+            if (!std::isfinite(p.x) || !std::isfinite(p.y)) return;
+        const auto cx = detail::cellCoord(xz.front().x, origin.x, spacing, nx);
+        const auto cz = detail::cellCoord(xz.front().y, origin.y, spacing, nz);
+        if (!cx || !cz) return;
+
+        constexpr double side = FileSource::pageSide;
+        FileSource::Corridor next{};
+        next.nx = nx; next.nz = nz;
+        const double margin = halfWidth / spacing + 1.0;
+        const auto add = [&](int64_t x, int64_t z) {
+            if (x < 0 || z < 0 || uint64_t(x) > nx / FileSource::pageSide ||
+                uint64_t(z) > nz / FileSource::pageSide) return;
+            const uint64_t key = FileSource::keyOf(uint32_t(x), uint32_t(z));
+            if (std::find(next.keys.begin(), next.keys.begin() + next.count, key) ==
+                next.keys.begin() + next.count && next.count < next.keys.size())
+                next.keys[next.count++] = key;
+        };
+        const auto scan = [&](glm::dvec2 a, glm::dvec2 b) {
+            const auto page = [&](double v, uint32_t limit) {
+                return int64_t(std::clamp(v, 0.0, double(limit)) / side);
+            };
+            const int64_t cx = page(a.x, nx), cz = page(a.y, nz);
+            const int64_t xmin = page(std::min(a.x, b.x) - margin, nx);
+            const int64_t xmax = page(std::max(a.x, b.x) + margin, nx);
+            const int64_t zmin = page(std::min(a.y, b.y) - margin, nz);
+            const int64_t zmax = page(std::max(a.y, b.y) + margin, nz);
+            add(cx, cz);
+            // Anéis limitados pelo orçamento mesmo quando a largura cobre o mundo inteiro.
+            for (int64_t r = 1; r <= int64_t(next.keys.size()) && next.count < next.keys.size(); ++r) {
+                for (int64_t dz = -r; dz <= r && next.count < next.keys.size(); ++dz)
+                    for (int64_t dx = -r; dx <= r && next.count < next.keys.size(); ++dx) {
+                        if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
+                        const int64_t x = cx + dx, z = cz + dz;
+                        if (x >= xmin && x <= xmax && z >= zmin && z <= zmax) add(x, z);
+                    }
+                if (cx - r <= xmin && cx + r >= xmax && cz - r <= zmin && cz + r >= zmax) break;
+            }
+        };
+        glm::dvec2 a{*cx, *cz};
+        scan(a, a);
+        double remaining = side * double(FileSource::capacity / 2);
+        for (size_t k = 1; k < xz.size() && remaining > 0 && next.count < next.keys.size(); ++k) {
+            const glm::dvec2 target = (xz[k] - origin) / spacing;
+            if (!std::isfinite(target.x) || !std::isfinite(target.y)) break;
+            double edge = 1.;
+            for (int axis = 0; axis < 2; ++axis) {
+                const double limit = axis == 0 ? double(nx) : double(nz);
+                if (target[axis] < 0.) edge = std::min(edge, (0. - a[axis]) / (target[axis] - a[axis]));
+                else if (target[axis] > limit) edge = std::min(edge, (limit - a[axis]) / (target[axis] - a[axis]));
+            }
+            const glm::dvec2 delta = (target - a) * edge;
+            const double length = std::hypot(delta.x, delta.y);
+            if (length == 0) {
+                if (edge < 1.) break;
+                continue;
+            }
+            const double travel = std::min(length, remaining);
+            const size_t steps = size_t(std::ceil(travel / (side * .5)));
+            const glm::dvec2 start = a;
+            for (size_t s = 1; s <= steps && next.count < next.keys.size(); ++s) {
+                const glm::dvec2 b = start + delta * ((travel * double(s) / double(steps)) / length);
+                scan(a, b);
+                a = b;
+            }
+            remaining -= travel;
+            if (edge < 1.) break;
+        }
+        if (next.count) fileSource->queueCorridor(next,measured);
+    }
+
+    double prefetchLatencySeconds() const {
+        if (!heights.empty() || !fileSource) return 0.0;
+        std::lock_guard guard(fileSource->lock);
+        return fileSource->latency;
+    }
+
     // Depois de prefetch: só aguarda as páginas dos quatro vértices que sample() vai ler.
     // Fora da grade não há E/S; cabe à consulta de apoio decidir se existe piso construído.
     Availability availability(glm::dvec2 xz) const {
@@ -432,7 +590,8 @@ struct HeightGrid {
         for (uint32_t x = i / side; x <= (i + 1) / side; ++x)
             for (uint32_t z = j / side; z <= (j + 1) / side; ++z)
                 if (!source.touch(FileSource::keyOf(x,z)))
-                    return source.pending || source.working ? Availability::Pending : Availability::Failed;
+                    return source.pending || source.corridor.cursor < source.corridor.count || source.working
+                        ? Availability::Pending : Availability::Failed;
         return Availability::Ready;
     }
 
@@ -520,6 +679,7 @@ struct HeightGrid {
         origin = next.origin;
         nx = next.nx;
         nz = next.nz;
+        ++geometryRevision_;
         reslot();
     }
 
@@ -603,14 +763,20 @@ struct HeightGrid {
         if (r.heights.empty()) return;
         std::vector<float> values(size_t(r.width) * r.depth);
         for (size_t i = 0; i < values.size(); ++i) values[i] = decoded(r.heights, i);
-        if (heights.empty() && fileSource) {
-            fileSource->edit({r.x, r.z, r.width, r.depth, std::move(values)});
-            return;
-        }
-        for (uint32_t z = 0; z < r.depth; ++z)
+        if (heights.empty() && fileSource) fileSource->edit({r.x, r.z, r.width, r.depth, std::move(values)});
+        else for (uint32_t z = 0; z < r.depth; ++z)
             std::copy_n(values.begin() + std::ptrdiff_t(size_t(z) * r.width), r.width,
                         heights.begin() + std::ptrdiff_t(size_t(r.z + z) * row + r.x));
+        ++geometryRevision_;
     }
+
+    void replaceRoads(const std::vector<Strip>& next) {
+        roads = next;
+        ++geometryRevision_;
+    }
+
+    // Só para a linha que publica/consulta a grade. O worker recebe um instantâneo, não lê a revisão diretamente.
+    uint64_t geometryRevision() const noexcept { return geometryRevision_; }
 
     // Vértice com a altura bruta já lida; o perfil de via é aplicado sobre ela.
     glm::dvec3 supportVertex(uint32_t i, uint32_t j, float rawHeight) const {
@@ -627,8 +793,31 @@ struct HeightGrid {
         return supportVertex(i, j, float(vertex(i, j).y));
     }
 
+    // Mesmo perfil de apoio, sem abrir a página em caso de falta.
+    std::optional<glm::dvec3> supportVertexResident(uint32_t i, uint32_t j) const {
+        if (!heights.empty() || !fileSource) return supportVertex(i,j);
+        float raw;
+        {
+            auto& source = *fileSource;
+            constexpr auto side = FileSource::pageSide;
+            std::lock_guard guard(source.lock);
+            const auto* page = source.touch(FileSource::keyOf(i/side,j/side));
+            if (!page) return std::nullopt;
+            raw = FileSource::pageValue(*page,i,j,nx);
+        }
+        return supportVertex(i,j,raw);
+    }
+
     // Apoio sob `xz`, ou nullopt fora da grade e para coordenadas não finitas. Na borda máxima vale a última célula.
-    std::optional<GroundSample> sample(glm::dvec2 xz) const {
+    std::optional<GroundSample> sample(glm::dvec2 xz) const { return sampleImpl(xz, false); }
+
+    // Uma coleta dos quatro vértices sob o lock do cache; falta uma página => não toca o arquivo.
+    std::optional<GroundSample> sampleResident(glm::dvec2 xz) const { return sampleImpl(xz, true); }
+
+    uint64_t geometryRevision_ = 0;
+
+private:
+    std::optional<GroundSample> sampleImpl(glm::dvec2 xz, bool residentOnly) const {
         if (!std::isfinite(xz.x) || !std::isfinite(xz.y)) return std::nullopt;
         const auto cx = detail::cellCoord(xz.x, origin.x, spacing, nx);
         const auto cz = detail::cellCoord(xz.y, origin.y, spacing, nz);
@@ -643,10 +832,28 @@ struct HeightGrid {
 
         const size_t row = static_cast<size_t>(nx) + 1;
         const size_t a = j * row + i, b = a + 1, c = (j + 1) * row + i, d = c + 1;
-        const double A = rawHeight(uint32_t(i), uint32_t(j));
-        const double B = rawHeight(uint32_t(i) + 1, uint32_t(j));
-        const double C = rawHeight(uint32_t(i), uint32_t(j) + 1);
-        const double D = rawHeight(uint32_t(i) + 1, uint32_t(j) + 1);
+        std::array<double, 4> heightsAtCorner;
+        if (residentOnly && heights.empty() && fileSource) {
+            auto& source = *fileSource;
+            constexpr auto side = FileSource::pageSide;
+            std::lock_guard guard(source.lock);
+            uint64_t last = std::numeric_limits<uint64_t>::max();
+            const FileSource::Page* page = nullptr;
+            for (uint32_t k = 0; k < heightsAtCorner.size(); ++k) {
+                const uint32_t x = uint32_t(i) + (k & 1), z = uint32_t(j) + (k >> 1);
+                const uint64_t key = FileSource::keyOf(x / side, z / side);
+                if (key != last) {
+                    page = source.touch(key);
+                    if (!page) return std::nullopt;
+                    last = key;
+                }
+                heightsAtCorner[k] = FileSource::pageValue(*page, x, z, nx);
+            }
+        } else {
+            for (uint32_t k = 0; k < heightsAtCorner.size(); ++k)
+                heightsAtCorner[k] = rawHeight(uint32_t(i) + (k & 1), uint32_t(j) + (k >> 1));
+        }
+        const auto [A, B, C, D] = heightsAtCorner;
 
         // Vértices do triângulo e pesos baricêntricos correspondentes, na mesma ordem.
         std::array<size_t, 3> corner;

@@ -622,14 +622,13 @@ def _prepare_object(line):
     return value if isinstance(value, dict) else None
 
 
-def prepare_project(folder, name, channel, *, scene=True):
+def prepare_project(folder, name, channel):
     """Prepara os pacotes do projeto em subprocesso enviando progresso e aceitando cancelamento."""
     env = os.environ.copy()
     env['UMBRA_PROJECT'] = str(folder)
     try:
         process = ipc.launch_tree(
-            [sys.executable, str(ENGINE / 'scene' / 'pack.py'), 'build', '--progress-json', '--editor',
-             *([] if scene else ['--no-scene'])],
+            [sys.executable, str(ENGINE / 'scene' / 'pack.py'), 'build', '--progress-json', '--editor'],
             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
     except OSError as error:
@@ -851,7 +850,10 @@ def _forget_command(args):
 def _build_command(args):
     import pack
 
-    return pack.build(force=args.force, quiet=getattr(args, 'json', False))
+    result = pack.build(force=args.force, quiet=getattr(args, 'json', False))
+    from animation_controller_prepare import ensure
+    ensure()
+    return result
 
 
 def _export_command(args):

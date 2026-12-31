@@ -79,8 +79,10 @@ void Machine::Impl::build(const nlohmann::json& data, std::span<const std::strin
         if (objectId.empty()) fail("bindings: esperado um ID não vazio");
         const auto rule = rules.find(objectId);
         if (rule != rules.end()) {
-            checkFields(*rule, "Blueprints.rules." + objectId, {"auto"});
+            checkFields(*rule, "Blueprints.rules." + objectId, {"auto"}, {"free"});
             if (!(*rule)["auto"].is_boolean()) fail("Blueprints.rules." + objectId + ".auto: esperado verdadeiro ou falso");
+            if (rule->contains("free") && !(*rule)["free"].is_boolean())
+                fail("Blueprints.rules." + objectId + ".free: esperado verdadeiro ou falso");
             if (!(*rule)["auto"].get<bool>() && std::ranges::find(cited, objectId) == cited.end()) continue;
         }
         checkFields(binding, where, {"graph", "refs"}, {"values"});
@@ -396,7 +398,8 @@ Value Machine::Impl::read(Instance& instance, std::uint32_t nodeIndex, std::uint
     case Input::Kind::None: return value;
     case Input::Kind::Literal: return input.literal;
     case Input::Kind::Parameter: {
-        if (input.type != PinType::Target) return value; // Quem usa pede a posição em `reference` ou `place`.
+        // Os nós de domínio leem o personagem como alvo; nos outros tipos, quem usa pede a posição em `reference` ou `place`.
+        if (input.type != PinType::Target && input.type != PinType::Npc) return value;
         const Targets* all = targets(instance, nodeIndex);
         if (!all) return value;
         const auto named = all->named(instance.names[input.source]);
@@ -621,11 +624,22 @@ bool Machine::Impl::pushOut(Instance& instance, Wire& wire, const Node& node, st
     return true;
 }
 
-bool Machine::Impl::npcCommand(Instance& instance, std::uint32_t npc, Host& host) {
+bool Machine::Impl::npcCommand(Instance& instance, std::uint32_t npc, Host& host, bool take) {
     const NpcDef& def = npcDefs.at(npc);
-    if (!host.npcBusy(def.id)) return true;
-    halt(instance, "NPC do elenco controlado pelo caso: " + def.id);
-    return false;
+    if (host.npcBusy(def.id)) {
+        halt(instance, "NPC do elenco controlado pelo caso: " + def.id);
+        return false;
+    }
+    if (take) takeNpc(npc, host);
+    return true;
+}
+
+void Machine::Impl::takeNpc(std::uint32_t npc, Host& host) {
+    if (!intelligenceProfiles.empty() && intelligenceProfiles[npc]) {
+        auto& runtime = npcRuntime[npc];
+        finishIntelligence(npc, runtime.cognition.serial, intelligence::Phase::Interrupted, &host, intelligence::Reason::Explicit);
+        runtime.explicitOrder = true;
+    }
 }
 
 void Machine::Impl::endWalk(std::size_t npc) {
@@ -634,6 +648,7 @@ void Machine::Impl::endWalk(std::size_t npc) {
     runtime.route.assigned = false;
     runtime.failTime = 0;
     runtime.owner = Machine::kNoInstance;
+    runtime.retryRoute = false;
     npcViews[npc].walking = false;
 }
 
@@ -777,32 +792,11 @@ void Machine::Impl::runNode(Instance& instance, std::uint32_t wireIndex, std::ui
             halt(instance, "npc.andar sem suporte do host para navegação");
             return;
         }
-        const NpcDef& def = npcDefs[npc];
-        NpcRuntime& runtime = npcRuntime[npc];
-        NpcState& view = npcViews[npc];
-        Traveler traveler{def.radius, def.height, def.radius * 2.f, true};
-        traveler.opens = true;
-        runtime.destination = destination;
-        runtime.destinationId = name;
-        runtime.pace = static_cast<float>(pace);
-        runtime.failTime = 0;
-        runtime.owner = static_cast<std::uint32_t>(&instance - instances.data());
-        runtime.node = nodeIndex;
-        runtime.route.clear();
-        nav->plan(runtime.route, view.feet, runtime.destination, traveler);
-        if (runtime.route.points.empty()) {
-            runtime.route.clear();
-            view.walking = false;
-            halt(instance, "destino inalcançável para " + def.id + ": " + name);
+        if (!beginWalk(npc, destination, name, static_cast<float>(pace),
+                       static_cast<std::uint32_t>(&instance - instances.data()), nodeIndex, *nav)) {
+            halt(instance, "destino inalcançável para " + npcDefs[npc].id + ": " + name);
             return;
         }
-        runtime.route.assigned = true;
-        runtime.controlled = true;
-        view.walking = true;
-        if (view.pose == kSitPose) view.rising = 1.35f;
-        view.pose.clear();
-        view.poseSeconds = 0;
-        view.push = {};
         if (!pushOut(instance, wire, node, 0)) return;
         break;
     }
@@ -907,6 +901,71 @@ void Machine::Impl::runNode(Instance& instance, std::uint32_t wireIndex, std::ui
         if (!pushOut(instance, wire, node, 0)) return;
         break;
     }
+    case Op::AnimationPlay:
+    case Op::AnimationStop:
+    case Op::AnimationWait:
+    case Op::AnimationParameter:
+    case Op::AnimationTrigger:
+    case Op::AnimationState:
+    case Op::AnimationWeight:
+    case Op::AnimationController: {
+        std::uint32_t npc = 0;
+        const bool parameter = node.op == Op::AnimationParameter;
+        if (!reference(instance, nodeIndex, 0, npc) || !npcCommand(instance, npc, host, !parameter)) return;
+        using Kind = AnimationOrder::Kind;
+        AnimationOrder order{.npc = npcDefs[npc].id, .name = {}};
+        if (node.op == Op::AnimationStop || node.op == Op::AnimationWait) {
+            const double id = read(instance, nodeIndex, 1).number;
+            if (instance.halted) return;
+            if (id >= 1 && id <= UINT32_MAX && id == std::trunc(id)) order.execution = std::uint32_t(id);
+        }
+        switch (node.op) {
+        case Op::AnimationWait:
+            switch (host.animationOutcome(order.npc, order.execution)) {
+            case AnimationOutcome::Running:
+                wire.animation = AnimationWait{std::string(order.npc), order.execution};
+                stay();
+                return;
+            case AnimationOutcome::Ended: pushOut(instance, wire, node, 0); return;
+            case AnimationOutcome::Interrupted: pushOut(instance, wire, node, 1); return;
+            case AnimationOutcome::Unknown: return refuse(instance, nodeIndex, "execução desconhecida para este NPC");
+            }
+            return;
+        case Op::AnimationPlay:
+        case Op::AnimationState:
+            order.kind = node.op == Op::AnimationPlay ? Kind::Play : Kind::State;
+            order.name = read(instance, nodeIndex, 1).text;
+            order.value = number(instance, nodeIndex, 2, 0);
+            break;
+        case Op::AnimationStop:
+            order.kind = Kind::Stop;
+            order.name = read(instance, nodeIndex, 2).text;
+            order.value = number(instance, nodeIndex, 3, 0);
+            break;
+        case Op::AnimationParameter:
+            order.kind = given(instance, nodeIndex, 2) ? Kind::Number : Kind::Flag;
+            order.name = read(instance, nodeIndex, 1).text;
+            order.value = order.kind == Kind::Number ? read(instance, nodeIndex, 2).number : flag(instance, nodeIndex, 3);
+            break;
+        case Op::AnimationWeight:
+            order.kind = given(instance, nodeIndex, 2) ? Kind::Weight : Kind::AuthoredWeight;
+            order.name = read(instance, nodeIndex, 1).text;
+            order.value = number(instance, nodeIndex, 2, 0);
+            break;
+        default: // Gatilho ou troca.
+            order.kind = node.op == Op::AnimationTrigger ? Kind::Trigger : Kind::Controller;
+            order.name = read(instance, nodeIndex, 1).text;
+            break;
+        }
+        if (instance.halted) return;
+        const auto reply = host.animation(order);
+        if (parameter && reply.reason.empty()) takeNpc(npc, host);
+        std::uint32_t out = node.data;
+        if (node.op == Op::AnimationPlay) wire.data[out++].value.number = reply.execution;
+        wire.data[out].put(Value{.text = reply.reason, .target = {}});
+        pushOut(instance, wire, node, reply.reason.empty() ? 0 : 1);
+        return;
+    }
     case Op::NpcMovement: {
         std::uint32_t npc = 0;
         if (!reference(instance, nodeIndex, 0, npc) || !npcCommand(instance, npc, host)) return;
@@ -968,12 +1027,14 @@ void Machine::Impl::runNode(Instance& instance, std::uint32_t wireIndex, std::ui
         std::uint32_t npc = 0;
         if (!reference(instance, nodeIndex, 0, npc)) return;
         const std::string query(read(instance, nodeIndex, 1).text);
+        const auto interview = scene->story ? scene->story->interviewSpeech(npcDefs[npc].id, query) : std::nullopt;
+        const std::string_view lineId = interview ? interview->line : std::string_view{query};
         const NpcLine* line = nullptr;
         float seconds = 0.f;
         try {
-            line = findLine(npcDefs[npc], query);
+            line = findLine(npcDefs[npc], lineId);
             if (!line) {
-                halt(instance, "fala inexistente para " + npcDefs[npc].id + ": " + query);
+                halt(instance, "fala inexistente para " + npcDefs[npc].id + ": " + std::string(lineId));
                 return;
             }
             const auto voice = npcDefs[npc].voice;
@@ -983,19 +1044,21 @@ void Machine::Impl::runNode(Instance& instance, std::uint32_t wireIndex, std::ui
             return;
         }
         if (host.npcBusy(npcDefs[npc].id)) {
-            if (!scene->story || !scene->story->speak(npcDefs[npc].id, line->id, line->title.value_or(""), line->text, seconds)) {
+            if (!intelligenceProfiles.empty() && intelligenceProfiles[npc])
+                finishIntelligence(npc, npcRuntime[npc].cognition.serial, intelligence::Phase::Interrupted, &host, intelligence::Reason::Reserved);
+            if (!scene->story || !(interview
+                ? scene->story->speakInterview(npcDefs[npc].id, line->id, line->text, seconds, interview->serial)
+                : scene->story->speak(npcDefs[npc].id, line->id, line->title.value_or(""), line->text, seconds))) {
                 halt(instance, "NPC do elenco controlado pelo caso: " + npcDefs[npc].id);
                 return;
             }
+            if (interview) scene->story->interviewStarted(interview->serial, line->text);
             if (!pushOut(instance, wire, node, 0)) return;
             break;
         }
         if (!npcCommand(instance, npc, host)) return;
-        NpcState& view = npcViews[npc];
-        view.speech = line->text;
-        view.voice = npcDefs[npc].voice;
-        view.speechRemaining = seconds;
-        npcRuntime[npc].controlled = true;
+        beginSpeech(npc, *line, seconds, host, interview ? interview->serial : 0);
+        if (interview) scene->story->interviewStarted(interview->serial, line->text);
         if (!pushOut(instance, wire, node, 0)) return;
         break;
     }
@@ -1031,6 +1094,23 @@ void Machine::Impl::runNode(Instance& instance, std::uint32_t wireIndex, std::ui
     }
     default:
         break;
+    }
+}
+
+void Machine::Impl::finishAnimation(std::string_view npc, std::uint32_t execution, bool ended, Host& host) {
+    for (Instance& instance : instances) {
+        if (instance.halted) continue;
+        for (std::uint32_t w = 0; w < instance.wires.size() && !instance.halted; ++w) {
+            Wire& wire = instance.wires[w];
+            if (!wire.animation || wire.animation->execution != execution || wire.animation->npc != npc) continue;
+            const auto nodeIndex = wire.stack.back();
+            wire.stack.pop_back();
+            wire.animation.reset();
+            wire.waiting = false;
+            instance.node = nodeIndex;
+            if (step(instance) && pushOut(instance, wire, instance.program->nodes[nodeIndex], ended ? 0 : 1))
+                run(instance, w, host);
+        }
     }
 }
 
@@ -1077,33 +1157,98 @@ void Machine::Impl::fireNpcArrived(std::string_view npc, Host& host) {
 }
 
 void Machine::Impl::updateNpcs(double seconds, Host& host) {
+    intelligenceArrivals.clear();
+    const bool initializing = std::any_of(instances.begin(), instances.end(),
+        [](const Instance& instance) { return !instance.halted && !instance.started; });
+    const bool assess = seconds > 0 && !initializing && !intelligenceProfiles.empty();
+    std::optional<glm::vec3> observer;
+    if (assess) {
+        intelligenceTime += seconds;
+        observer = host.player();
+    }
     for (std::size_t index = 0; index < npcDefs.size(); ++index) {
         NpcState& view = npcViews[index];
         NpcRuntime& runtime = npcRuntime[index];
+        view.root.reset();
         view.voice = npcDefs[index].voice;
         view.door = -1;
+        if (runtime.interview && (!scene->story || !scene->story->interviewActive(runtime.interview) ||
+                                  host.npcBusy(npcDefs[index].id))) {
+            const auto serial = std::exchange(runtime.interview, 0);
+            if (scene->story) scene->story->interviewEnded(serial, false);
+            view.speech.reset();
+            view.speechRemaining = 0;
+            host.cutNpcSpeech(npcDefs[index].id);
+        }
+        const auto previousPhase = runtime.cognition.phase;
+        const auto previousSerial = runtime.cognition.serial;
+        if (assess && intelligenceProfiles[index])
+            stepIntelligence(index, host, seconds, observer);
+        if ((previousPhase == intelligence::Phase::Running &&
+             (runtime.cognition.serial != previousSerial || runtime.cognition.phase == intelligence::Phase::Interrupted ||
+              runtime.cognition.phase == intelligence::Phase::Failed)) ||
+            (runtime.cognition.serial != previousSerial && runtime.cognition.phase == intelligence::Phase::Failed)) continue;
+        if (seconds == 0 && runtime.cognition.phase == intelligence::Phase::Running) continue;
+        const bool speaking = cognitiveSpeech(index);
+        const bool helpWalk = cognitiveWalk(index) &&
+            intelligenceProfiles[index]->rules[*runtime.cognition.rule].binding->helpValidity > 0;
         if (!view.pose.empty() && view.poseSeconds >= 0) view.poseSeconds += static_cast<float>(seconds);
         if (view.speechRemaining > 0) {
             view.speechRemaining -= static_cast<float>(seconds);
             if (view.speechRemaining <= 0) {
-                view.speechRemaining = 0;
-                view.speech.reset();
+                if (cognitiveSpeech(index))
+                    finishIntelligence(index, runtime.cognition.serial, intelligence::Phase::Completed, &host);
+                else {
+                    view.speechRemaining = 0;
+                    view.speech.reset();
+                    const auto serial = std::exchange(runtime.interview, 0);
+                    if (serial && scene->story) scene->story->interviewEnded(serial, true);
+                }
             }
         }
         if (view.rising > 0) {
             view.rising -= static_cast<float>(seconds);
             continue;
         }
-        if (!runtime.route.assigned) {
+        if (runtime.route.assigned && runtime.owner < instances.size() && instances[runtime.owner].halted) {
+            endWalk(index);
+            continue;
+        }
+        const NpcDef& def = npcDefs[index];
+        glm::vec3 before = view.feet;
+        float budget = 0.f;
+        if (seconds > 0 && !speaking && view.pose != kFallPose && view.pose != kSitPose &&
+            view.pose != "Carregado" && view.pose != "Morrendo" &&
+            view.pose != "Deitado" && view.pose != "Dormindo") {
+            if (const auto local = host.npcRoot(def.id, static_cast<float>(seconds));
+                local && !host.npcBusy(def.id)) {
+                const float c = std::cos(view.yaw), s = std::sin(view.yaw);
+                view.root = RootAdvance{*local, {c * local->x + s * local->y, 0.f,
+                                                c * local->y - s * local->x},
+                                        {}, 0.f, runtime.route.assigned};
+                budget = glm::length(*local);
+            }
+        }
+        if (!runtime.route.assigned && !view.root) {
             view.walking = false;
             continue;
         }
-        if (runtime.owner < instances.size() && instances[runtime.owner].halted) {
-            endWalk(index);
+        Traveler traveler{def.radius, def.height, def.radius * 2.f, true};
+        if (!runtime.route.assigned) {
+            view.walking = false;
+            if (Navigator* nav = host.navigator(); nav && budget > 0.f) {
+                view.root->used = nav->displaceRoot(view.feet, xz(view.root->requested), traveler);
+                view.root->realized = view.feet - before;
+                if (view.feet != before) runtime.controlled = true;
+            }
             continue;
         }
         Navigator* nav = host.navigator();
         if (!nav) {
+            if (cognitiveWalk(index)) {
+                finishIntelligence(index, runtime.cognition.serial, intelligence::Phase::Failed, &host);
+                continue;
+            }
             const std::uint32_t owner = runtime.owner;
             endWalk(index);
             if (owner < instances.size()) {
@@ -1112,25 +1257,61 @@ void Machine::Impl::updateNpcs(double seconds, Host& host) {
             }
             continue;
         }
-        const NpcDef& def = npcDefs[index];
-        Traveler traveler{def.radius, def.height, def.radius * 2.f, true};
         traveler.opens = true;
+        if (runtime.retryRoute && cognitiveWalk(index)) {
+            if (helpWalk) runtime.destination = host.npcCognitionLocal(runtime.perception->help->observation.point);
+            else {
+                const auto place = findDef(lugarDefs, runtime.destinationId);
+                runtime.destination = lugarDefs[place].position;
+            }
+            runtime.route.clear();
+            runtime.route.assigned = true;
+            runtime.retryRoute = false;
+            view.door = -1;
+        }
         runtime.route.goal = runtime.destination;
         runtime.route.assigned = true;
         const auto progress = nav->follow(runtime.route, view.feet, view.yaw, runtime.destination,
-                                          static_cast<float>(seconds), def.speed * runtime.pace, traveler, .05f);
+                                          static_cast<float>(seconds), def.speed * runtime.pace, traveler, .05f,
+                                          view.root ? budget : -1.f);
+        if (view.root) {
+            view.root->used = progress.rootUsed;
+            view.root->realized = view.feet - before;
+        }
         if (progress.traveled > 0) runtime.failTime = 0;
         if (progress.door >= 0) {
             view.door = progress.door;
             host.door(progress.door);
         }
         if (progress.arrived) {
-            endWalk(index);
-            fireNpcArrived(def.id, host);
+            if (cognitiveWalk(index)) {
+                const auto delta = view.feet - runtime.destination;
+                const auto phase = glm::length(delta) <= .08f ? intelligence::Phase::Completed : intelligence::Phase::Failed;
+                if (finishIntelligence(index, runtime.cognition.serial, phase, &host,
+                        phase == intelligence::Phase::Completed ? intelligence::Reason::Eligible : intelligence::Reason::DestinationUnreachable) &&
+                    phase == intelligence::Phase::Completed)
+                    intelligenceArrivals.push_back(index);
+            } else {
+                endWalk(index);
+                fireNpcArrived(def.id, host);
+            }
         } else if (runtime.route.points.empty()) {
             view.walking = false;
+            if (helpWalk) {
+                if (runtime.cognitionReason != intelligence::Reason::PathBlocked) {
+                    runtime.cognitionReason = intelligence::Reason::PathBlocked;
+                    if (intelligenceMonitor.controller)
+                        reportIntelligenceController(index, intelligence::Reason::Eligible, runtime.destination);
+                }
+                continue;
+            }
             runtime.failTime += static_cast<float>(seconds);
             if (runtime.failTime >= 1.5f) {
+                if (cognitiveWalk(index)) {
+                    finishIntelligence(index, runtime.cognition.serial, intelligence::Phase::Failed, &host,
+                                       intelligence::Reason::NavigationUnavailable);
+                    continue;
+                }
                 const std::uint32_t owner = runtime.owner;
                 endWalk(index);
                 if (owner < instances.size()) {
@@ -1141,8 +1322,14 @@ void Machine::Impl::updateNpcs(double seconds, Host& host) {
         } else {
             runtime.failTime = 0;
             view.walking = true;
+            if (helpWalk && runtime.cognitionReason == intelligence::Reason::PathBlocked) {
+                runtime.cognitionReason = intelligence::Reason::Eligible;
+                if (intelligenceMonitor.controller)
+                    reportIntelligenceController(index, intelligence::Reason::Eligible, runtime.destination);
+            }
         }
     }
+    for (const auto index : intelligenceArrivals) fireNpcArrived(npcDefs[index].id, host);
 }
 
 void Machine::Impl::updateNear(Host& host) {
@@ -1221,7 +1408,7 @@ std::optional<std::string> Machine::Impl::advance(double seconds, Host& host) {
         for (std::uint32_t w = 0; w < instance.wires.size(); ++w) {
             Wire& wire = instance.wires[w];
             wire.waitDue = false;
-            if (!wire.waiting || wire.ticket || wire.holding) continue;
+            if (!wire.waiting || wire.ticket || wire.holding || wire.animation) continue;
             if (wire.clocked && !scene->clock) {
                 refuse(instance, instance.program->events[w].node, kClockLost);
                 break;
@@ -1402,6 +1589,9 @@ void Machine::lay(std::string_view npc, glm::vec3 feet) {
 bool Machine::put(std::string_view npc, glm::vec3 feet) {
     const std::size_t index = findDef(impl_->npcDefs, npc);
     if (index == static_cast<std::size_t>(-1)) return false;
+    if (!impl_->intelligenceProfiles.empty() && impl_->intelligenceProfiles[index])
+        impl_->finishIntelligence(index, impl_->npcRuntime[index].cognition.serial,
+                                  intelligence::Phase::Interrupted, impl_->host, intelligence::Reason::Explicit);
     lay(npc, feet);
     impl_->endWalk(index);
     return true;
@@ -1417,6 +1607,13 @@ std::optional<std::string> Machine::trigger(std::uint32_t instance, Host& host) 
 
 std::optional<std::string> Machine::trigger(std::string_view object, Host& host) {
     return impl_->trigger(find(object), host);
+}
+
+void Machine::checkAnimationWaits(Host& host) const {
+    for (const Instance& instance : impl_->instances)
+        for (const Wire& wire : instance.wires)
+            if (wire.animation && host.animationOutcome(wire.animation->npc, wire.animation->execution) == AnimationOutcome::Unknown)
+                throw std::invalid_argument("execução de animação salva desconhecida para '" + wire.animation->npc + "'");
 }
 
 bool Machine::emit(const Signal& signal, Host& host) {

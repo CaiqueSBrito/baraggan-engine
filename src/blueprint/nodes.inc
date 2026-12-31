@@ -16,6 +16,9 @@
 #if __has_include("nodes/pessoas.inc")
 #include "nodes/pessoas.inc"
 #endif
+#if __has_include("nodes/inteligencia.inc")
+#include "nodes/inteligencia.inc"
+#endif
 #if __has_include("nodes/criaturas.inc")
 #include "nodes/criaturas.inc"
 #endif

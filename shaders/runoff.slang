@@ -29,9 +29,12 @@ float2 exteriorMoisture(inout float4 albedo, float3 world, float3 n, float skyVi
                         float family, bool sector, float cavity, float wetness) {
     bool street = family >= 13. && family <= 15.;
     float sky = smoothstep(.10,.28,skyVisibility);
-    float wet = saturate(max(wetness,frame.finish.air.z));
+    bool simulated = frame.localClimate.w > 0.;
+    bool covered = simulated && weatherCovered(world);
+    float wet = saturate(max(covered ? 0. : wetness,frame.finish.air.z));
+    float water = simulated && !covered ? saturate(frame.localClimate.x) : 0.;
     bool outdoors = frame.exterior.x > 0.;
-    float soak = wet * sky * smoothstep(.35,.80,n.y);
+    float soak = wet * (simulated ? 1. : sky) * smoothstep(.35,.80,n.y);
     if (street && outdoors) {
         // Mancha em metros: varia o asfalto escaneado sem criar calombos na normal.
         float wear = rainSmoothNoise(world.xz * .57);
@@ -48,20 +51,20 @@ float2 exteriorMoisture(inout float4 albedo, float3 world, float3 n, float skyVi
         albedo.rgb *= 1. - float3(.47,.55,.59)*mud;
         albedo.a = lerp(albedo.a,min(albedo.a,.61-.14*wet),mud);
     }
-    if (sector && (family == 4. || family == 6.) && wet > 0. && sky > 0. && abs(n.y) < .3) {
+    if (sector && (family == 4. || family == 6.) && wet > 0. && (simulated || sky > 0.) && abs(n.y) < .3) {
         // A água escorre em faixas verticais nos minerais expostos, não nos vidros ou no metal.
         float2 face = float2(dot(world.xz,float2(-n.z,n.x)),world.y);
         float streak = rainSmoothNoise(face * float2(3.7,.48));
-        float stain = wet * sky * (1. - smoothstep(.1,.3,abs(n.y))) * smoothstep(.48,.78,streak);
+        float stain = wet * (simulated ? 1. : sky) * (1. - smoothstep(.1,.3,abs(n.y))) * smoothstep(.48,.78,streak);
         albedo.rgb *= 1. - float3(.24,.22,.20) * stain;
         albedo.a = lerp(albedo.a,min(albedo.a,.62),stain * .60);
     }
-    if (soak <= 0.) return float2(0.);
+    if (soak <= 0. && !(family == 15. && simulated && !covered && water > 0.)) return float2(0.);
     albedo.rgb *= 1. - (street ? .19 : .34) * soak;
     if (!street) {
         float gloss = outdoors ? max(.68,albedo.a*.90) : .26;
         albedo.a = lerp(albedo.a,min(albedo.a,gloss),soak);
-        return float2(0.,outdoors ? 0. : soak);
+        return float2(0.,outdoors || covered ? 0. : soak);
     }
     if (family != 15.) {
         albedo.a *= 1. - .045 * soak;
@@ -73,11 +76,13 @@ float2 exteriorMoisture(inout float4 albedo, float3 world, float3 n, float skyVi
     float depth = .77 - cavity + (shape - .5) * .085;
     float ground = smoothstep(.92,.995,n.y);
     float ring = smoothstep(.006,.12,depth) * ground * smoothstep(.06,.55,soak);
-    float puddle = smoothstep(.075,.18,depth) * ground * smoothstep(.70,.92,soak);
+    float puddle = smoothstep(.075,.18,depth) * ground
+                 * (simulated ? smoothstep(.018,.34,water) : smoothstep(.70,.92,soak));
+    if (simulated) puddle *= lerp(.78,1.,sky);
     albedo.rgb *= 1. - .53 * max(ring,puddle);
     float dampRoughness = lerp(albedo.a * (1. - .045 * soak),min(albedo.a,.64),ring);
     albedo.a = lerp(dampRoughness,.11,puddle);
-    return float2(puddle,.42 * puddle * soak);
+    return float2(puddle,.42 * puddle * (simulated ? 1. : soak));
 }
 
 // tangent/bitangent são basis.t/basis.b; a ondulação perturba só a normal da água.
@@ -95,6 +100,7 @@ void exteriorWet(inout float4 albedo, inout float3 normalDetail,
     float2 uv = world.xz * 2.;
     float2 current = runoffCurrent(uv);
     float2 velocity = (current - .5) * .12 + float2(.015,.035);
+    if (frame.localClimate.w > 0.) velocity += .002 * frame.localWind.xy;
     float2 phase = frac(time * .72 + current.x * .25 + float2(0.,.5));
     float2 a = runoffWaves(uv - velocity * phase.x);
     float2 b = runoffWaves(uv - velocity * phase.y);

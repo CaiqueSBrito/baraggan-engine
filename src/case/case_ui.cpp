@@ -6,6 +6,8 @@
 #include "../ui/theme.hpp"
 #include "../ui/game_art.hpp"
 #include "../ui/field_sheet.hpp"
+#include "../ui/weather_forecast.hpp"
+#include "../world/weather.hpp"
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
@@ -24,11 +26,18 @@ Clock clockAt(double seconds) {
 } // namespace
 
 void Case::drawClock(double now) {
+    const Weather* weather = systems_ ? systems_->weather : nullptr;
     FieldSheet s("Relógio###field_clock");
     using F = FieldSheet;
     const auto t = clockAt(now);
+    const auto caption = watching() ? "DE VIGÍLIA" : "RELÓGIO DE PULSO";
     s.fill(s.left(),s.top(),s.right()-s.left(),s.bottom()-s.top(),IM_COL32(7,14,21,235));
-    s.text(140,68,std::format("DIA {:02}   /   {}",1+int(now/86400),watching() ? "DE VIGÍLIA" : "RELÓGIO DE PULSO"),20,F::amber,F::Face::Mono);
+    if (weather) {
+        const auto date = weather->calendar();
+        s.text(140,68,std::format("{:02}/{:02}/{:04}   /   {}",date.day,date.month,date.year,caption),20,F::amber,F::Face::Mono);
+    } else {
+        s.text(140,68,std::format("DIA {:02}   /   {}",1+int(now/86400),caption),20,F::amber,F::Face::Mono);
+    }
     s.text(140,102,std::format("{:02}:{:02}",t.hour,t.minute),70);
     s.rule(140,193,1320);
     if (s.command("##watch",140,225,560,54,watching() ? "Encerrar vigília" : "Vigiar",true,watching()))
@@ -51,7 +60,8 @@ void Case::drawClock(double now) {
         const auto at = clockAt(alarmAt_);
         s.text(140,682,std::format("Dia {:02}   /   {:02}:{:02}",1+int(alarmAt_/86400),at.hour,at.minute),23,F::amber);
     }
-    if (watching()) {
+    const bool watchActive = watching();
+    if (watchActive) {
         s.text(835,225,"Vigiar até",32);
         if (const auto until = story().until()) {
             const auto end = clockAt(*until);
@@ -60,7 +70,7 @@ void Case::drawClock(double now) {
         if (s.command("##early",835,358,276,54,"−1 hora")) key(SDL_SCANCODE_LEFTBRACKET);
         if (s.command("##late",1120,358,276,54,"+1 hora")) key(SDL_SCANCODE_RIGHTBRACKET);
         s.text(835,450,"O despertador também interrompe a vigília.",23,F::muted);
-    } else {
+    } else if (!weather) {
         const auto& v = *ImGui::GetMainViewport();
         const float k = std::min(v.Size.x/1600,v.Size.y/900);
         const ImVec2 c{v.Pos.x+v.Size.x*.5f+356*k,v.Pos.y+v.Size.y*.5f};
@@ -77,6 +87,20 @@ void Case::drawClock(double now) {
         hand(tod/10,143,6,F::ivory);
         hand(std::fmod(tod,60.)*6,170,2,F::amber);
         d.AddCircleFilled(c,7*k,F::amber);
+    }
+    if (weather) {
+        constexpr float horizonX = 835, confidenceX = 1270;
+        const float top = watchActive ? 500 : 225;
+        s.text(horizonX,top,"Previsão · tendências",28);
+        s.text(horizonX,top+40,"Mudanças locais podem fugir da previsão.",19,F::muted);
+        s.text(confidenceX,top+40,"Confiança",19,F::amber,F::Face::Mono);
+        float y = top+74;
+        for (const auto& entry : weather->forecast()) {
+            s.text(horizonX,y,std::format("+{:02} h",entry.hoursAhead),22,F::amber,F::Face::Mono);
+            s.text(985,y,ui::weatherTendency(entry.tendency),24);
+            s.text(confidenceX,y,ui::weatherConfidence(entry.confidence),24);
+            y += 49;
+        }
     }
     if (s.command("##back",96,808,220,46,"Esc   Voltar")) clockOpen_=false;
 }

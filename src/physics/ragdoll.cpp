@@ -13,16 +13,20 @@
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 #include <Jolt/Physics/EPhysicsUpdateError.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <array>
 #include <utility>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include <numbers>
+#include <glm/vec2.hpp>
 
 namespace venn::ragdoll {
 namespace {
@@ -272,41 +276,50 @@ float grain(const Rig& rig) {
     return low.x <= high.x ? std::clamp(.006f * glm::length(high - low), .0002f, .01f) : .01f;
 }
 
-JPH::ShapeRefC hull(const Rig& rig, const Fall& fall, size_t piece, float fine) {
+struct HullPoints {
     JPH::Array<JPH::Vec3> points;
     vec3 low{1e9f}, high{-1e9f};
-    for (size_t j = 0; j < rig.flesh.size(); ++j) {
-        if (fall.owner[j] != piece || fall.lost[j]) continue;
-        const Pose place = fall.offsets[j] * inverse(rig.rest[j]);
-        for (const vec3 p : rig.flesh[j]) {
+
+    void add(std::span<const vec3> flesh, const Pose& place) {
+        for (const vec3 p : flesh) {
             const vec3 q = place * p;
             points.push_back(toJolt(q));
             low = glm::min(low, q);
             high = glm::max(high, q);
         }
     }
-    if (points.size() >= 4 && std::min({high.x - low.x, high.y - low.y, high.z - low.z}) > fine) {
-        JPH::ConvexHullShapeSettings settings(points, fine);
+
+    JPH::ShapeRefC make(float fine) {
+        if (points.size() >= 4 && std::min({high.x - low.x, high.y - low.y, high.z - low.z}) > fine) {
+            JPH::ConvexHullShapeSettings settings(points, fine);
+            settings.SetDensity(density);
+            const auto made = settings.Create();
+            if (!made.HasError() && made.Get()->GetVolume() > 10.f * fine * fine * fine) return made.Get();
+        }
+        // Junta quase sem malha: um bloco pequeno no lugar dela.
+        if (points.empty()) low = high = vec3{0.f};
+        const vec3 middle = .5f * (low + high), half = glm::max(.5f * (high - low), vec3{2.f * fine});
+        JPH::Array<JPH::Vec3> corners;
+        for (int c = 0; c < 8; ++c)
+            corners.push_back(
+                toJolt(middle + half * vec3{(c & 1) ? 1.f : -1.f, (c & 2) ? 1.f : -1.f, (c & 4) ? 1.f : -1.f}));
+        JPH::ConvexHullShapeSettings settings(corners, fine);
         settings.SetDensity(density);
         const auto made = settings.Create();
-        if (!made.HasError() && made.Get()->GetVolume() > 10.f * fine * fine * fine) return made.Get();
+        if (made.HasError()) throw std::runtime_error("Forma do corpo inválida na queda");
+        return made.Get();
     }
-    // Junta quase sem malha: um bloco pequeno no lugar dela.
-    if (points.empty()) low = high = vec3{0.f};
-    const vec3 middle = .5f * (low + high), half = glm::max(.5f * (high - low), vec3{2.f * fine});
-    JPH::Array<JPH::Vec3> corners;
-    for (int c = 0; c < 8; ++c)
-        corners.push_back(
-            toJolt(middle + half * vec3{(c & 1) ? 1.f : -1.f, (c & 2) ? 1.f : -1.f, (c & 4) ? 1.f : -1.f}));
-    JPH::ConvexHullShapeSettings settings(corners, fine);
-    settings.SetDensity(density);
-    const auto made = settings.Create();
-    if (made.HasError()) throw std::runtime_error("Forma do corpo inválida na queda");
-    return made.Get();
+};
+
+JPH::ShapeRefC hull(const Rig& rig, const Fall& fall, size_t piece, float fine) {
+    HullPoints points;
+    for (size_t j = 0; j < rig.flesh.size(); ++j)
+        if (fall.owner[j] == piece && !fall.lost[j])
+            points.add(rig.flesh[j], fall.offsets[j] * inverse(rig.rest[j]));
+    return points.make(fine);
 }
 
-std::vector<JPH::ShapeRefC> hulls(const Rig& rig, const Fall& fall, size_t count) {
-    const float fine = grain(rig);
+std::vector<JPH::ShapeRefC> hulls(const Rig& rig, const Fall& fall, size_t count, float fine) {
     std::vector<JPH::ShapeRefC> shapes;
     for (size_t i = 0; i < count; ++i) shapes.push_back(hull(rig, fall, i, fine));
     return shapes;
@@ -358,18 +371,16 @@ vec3 opened(quat q) {
                                    std::atan2(swing.y, swing.w), std::atan2(swing.z, swing.w)});
 }
 
-// Monta o mundo da queda só com o que ela guarda: começar e continuar de um save passam por aqui.
-void build(Fall& fall, const Rig& rig, std::span<const Piece> pieces, std::span<const JPH::ShapeRefC> shapes,
-           const Room& room, const View& view) {
+// Os apoios são os mesmos para testar uma pose e para simular a queda.
+std::unique_ptr<World> supportWorld(vec3 place, size_t count, float fine, const Room& room, const View& view) {
     auto world = std::make_unique<World>();
-    const solids::Area area{fall.place - reachLow, fall.place + reachHigh};
+    const solids::Area area{place - reachLow, place + reachHigh};
     const auto boxes = solids::fixedBoxes(room, &view, &area);
     const auto ground = solids::terrainShapes(room, &area);
     if (boxes.size() + ground.size() > solids::maxFixed) throw std::length_error("Colisores fixos demais para a queda");
-    world->system.Init(JPH::uint(boxes.size() + ground.size() + pieces.size()), 1, maxPairs, maxContacts, world->layers, world->broad,
+    world->system.Init(JPH::uint(boxes.size() + ground.size() + count), 1, maxPairs, maxContacts, world->layers, world->broad,
                        world->pairs);
     world->system.SetGravity({0.f, -9.81f, 0.f});
-    const float fine = grain(rig);
     JPH::PhysicsSettings settings;
     settings.mMaxInFlightBodyPairs = int(maxPairs);
     settings.mPenetrationSlop = .4f * fine;
@@ -384,12 +395,14 @@ void build(Fall& fall, const Rig& rig, std::span<const Piece> pieces, std::span<
     auto& bodies = world->bodies();
     const auto put = [&](const JPH::BodyCreationSettings& made) {
         auto* body = bodies.CreateBody(made);
-        if (!body) throw std::runtime_error("Não foi possível criar um corpo da queda no Jolt");
-        return body;
+        if (!body) throw std::runtime_error("Não foi possível criar um apoio da queda no Jolt");
+        const JPH::BodyID id = body->GetID();
+        world->supports.push_back(id);
+        bodies.AddBody(id, JPH::EActivation::DontActivate);
     };
     // Uma peça espremida que passe do meio de um piso fino sairia por baixo: para quem cai, o que está sob ele é grosso.
     for (auto box : boxes) {
-        if (box.center.y + box.half.y <= fall.place.y) {
+        if (box.center.y + box.half.y <= place.y) {
             box.half.y += .5f * thick;
             box.center.y -= .5f * thick;
         }
@@ -397,18 +410,21 @@ void build(Fall& fall, const Rig& rig, std::span<const Piece> pieces, std::span<
                                        JPH::Quat::sRotation(JPH::Vec3::sAxisY(), box.yaw), JPH::EMotionType::Static,
                                        fixedLayer);
         made.mFriction = .85f;
-        const JPH::BodyID id = put(made)->GetID();
-        world->supports.push_back(id);
-        bodies.AddBody(id, JPH::EActivation::DontActivate);
+        put(made);
     }
     for (const auto& shape : ground) {
         JPH::BodyCreationSettings made(shape, JPH::RVec3::sZero(), JPH::Quat::sIdentity(),
                                        JPH::EMotionType::Static, fixedLayer);
         made.mFriction = .85f;
-        const JPH::BodyID id = put(made)->GetID();
-        world->supports.push_back(id);
-        bodies.AddBody(id, JPH::EActivation::DontActivate);
+        put(made);
     }
+    return world;
+}
+
+// Monta os corpos móveis. Começar e continuar de um save passam pelo mesmo caminho.
+void build(Fall& fall, const Rig& rig, std::span<const Piece> pieces, std::span<const JPH::ShapeRefC> shapes,
+           std::unique_ptr<World> world) {
+    auto& bodies = world->bodies();
     const JPH::Ref<JPH::GroupFilterTable> group = new JPH::GroupFilterTable(JPH::uint(pieces.size()));
     for (const auto [a, b] : fall.crossings) group->DisableCollision(a, b);
     std::vector<JPH::Body*> made;
@@ -430,7 +446,9 @@ void build(Fall& fall, const Rig& rig, std::span<const Piece> pieces, std::span<
         const float carried = up < 0 ? 0.f : 1.f / made[size_t(up)]->GetMotionProperties()->GetInverseMass();
         settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
         settings.mMassPropertiesOverride.mMass = std::max(shapes[i]->GetMassProperties().mMass, lightest * carried);
-        made.push_back(put(settings));
+        auto* body = bodies.CreateBody(settings);
+        if (!body) throw std::runtime_error("Não foi possível criar um corpo da queda no Jolt");
+        made.push_back(body);
         bodies.AddBody(made.back()->GetID(), JPH::EActivation::Activate);
         world->parts.push_back(made.back()->GetID());
         const auto& piece = pieces[i];
@@ -460,6 +478,168 @@ void build(Fall& fall, const Rig& rig, std::span<const Piece> pieces, std::span<
     }
     world->system.OptimizeBroadPhase();
     fall.world = std::move(world);
+}
+
+bool clearShape(const World& world, const JPH::Shape& shape, const Pose& pose) {
+    const auto rotation = toJolt(pose.rotation);
+    const JPH::RVec3 center(toJolt(pose.origin) + rotation * shape.GetCenterOfMass());
+    const auto transform = JPH::RMat44::sRotationTranslation(rotation, center);
+    JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hit;
+    world.system.GetNarrowPhaseQueryNoLock().CollideShape(&shape, JPH::Vec3::sOne(), transform,
+                                                        JPH::CollideShapeSettings{}, center, hit);
+    return !hit.HadHit() || hit.mHit.mPenetrationDepth <= world.system.GetPhysicsSettings().mPenetrationSlop;
+}
+
+// Uma esfera contida num dos convexos e centrada no pivô não muda em nenhum dos giros da busca.
+float pivotCore(const Fall& fall, std::span<const JPH::ShapeRefC> shapes, vec3 pivot) {
+    float core = 0.f;
+    for (size_t i = 0; i < shapes.size(); ++i) {
+        const auto& hull = static_cast<const JPH::ConvexHullShape&>(*shapes[i]);
+        const auto point = toJolt(inverse(fall.parts[i].pose) * pivot) - hull.GetCenterOfMass();
+        float radius = hull.GetInnerRadius();
+        for (const auto& plane : hull.GetPlanes()) radius = std::min(radius, -plane.SignedDistance(point));
+        // A esfera deve caber mesmo na forma reduzida antes de arredondar as arestas.
+        core = std::max(core, radius - hull.GetConvexRadius());
+    }
+    return core;
+}
+
+float underside(const JPH::Shape& shape, const Pose& pose) {
+    const auto& convex = static_cast<const JPH::ConvexShape&>(shape);
+    const auto rotation = toJolt(pose.rotation);
+    const auto down = -JPH::Vec3::sAxisY();
+    JPH::ConvexShape::SupportBuffer buffer;
+    const auto* support = convex.GetSupportFunction(JPH::ConvexShape::ESupportMode::IncludeConvexRadius,
+                                                    buffer, JPH::Vec3::sOne());
+    const auto lowest = support->GetSupport(rotation.Conjugated() * down) + shape.GetCenterOfMass();
+    return pose.origin.y + (rotation * lowest).GetY();
+}
+
+struct SupportContact : JPH::CollideShapeCollector {
+    float slop, relativeFloor;
+    bool blocked{}, supported{};
+
+    SupportContact(float slop, float relativeFloor) : slop(slop), relativeFloor(relativeFloor) {}
+    void AddHit(const JPH::CollideShapeResult& hit) override {
+        if (hit.mPenetrationDepth > slop) { blocked = true; ForceEarlyOut(); return; }
+        const auto axis = hit.mPenetrationAxis;
+        const float down = -axis.GetY();
+        if (down > 0.f && 4.f * down * down >= axis.LengthSq() &&
+            std::abs(hit.mContactPointOn2.GetY() - relativeFloor) <= slop) supported = true;
+    }
+};
+
+bool clearNearFloor(const World& world, const JPH::Shape& shape, const Pose& pose, float floor, float slop,
+                    bool& supported) {
+    const auto rotation = toJolt(pose.rotation);
+    const JPH::RVec3 center(toJolt(pose.origin) + rotation * shape.GetCenterOfMass());
+    const auto transform = JPH::RMat44::sRotationTranslation(rotation, center);
+    JPH::CollideShapeSettings settings;
+    settings.mMaxSeparationDistance = slop;
+    SupportContact hit(slop, floor - float(center.GetY()));
+    world.system.GetNarrowPhaseQueryNoLock().CollideShape(&shape, JPH::Vec3::sOne(), transform, settings, center, hit);
+    supported |= hit.supported;
+    return !hit.blocked;
+}
+
+// Rumo atual primeiro; depois cresce o desvio nos dois sentidos. Para uma inclinação, tenta rumos mais espaçados
+// antes de preencher o intervalo fino, evitando repetir as mesmas consultas.
+template<class Accepts>
+std::optional<quat> headings(const Accepts& accepts, int spacing) {
+    constexpr int halfTurn = 36;
+    constexpr float increment = std::numbers::pi_v<float> / halfTurn;
+    for (int pass = 0; pass < (spacing == 1 ? 1 : 2); ++pass) {
+        for (int i = pass; i <= halfTurn; i += (pass == 0 ? spacing : 1)) {
+            if (pass != 0 && i % spacing == 0) continue;
+            for (const int sign : {1, -1}) {
+                if (sign < 0 && (i == 0 || i == halfTurn)) break;
+                const quat yaw = glm::angleAxis(float(sign * i) * increment, Up);
+                if (accepts(yaw)) return yaw;
+            }
+        }
+    }
+    return {};
+}
+
+// Eixos no referencial do corpo: o segundo giro é em Y global e não altera nenhuma cota.
+// Para cada eixo, só sondamos o mundo se o ponto mais baixo toca a cota pedida, sem transladar o pivô.
+template<class Candidate>
+std::optional<quat> supportedTilt(const World& world, const Fall& fall, std::span<const JPH::ShapeRefC> shapes,
+                                  float floor, const Candidate& candidate) {
+    const float slop = world.system.GetPhysicsSettings().mPenetrationSlop;
+    constexpr float circle = 2.f * std::numbers::pi_v<float>;
+    constexpr int axes = 36, steps = 18; // Uma volta dos eixos horizontais; até deitar de lado, em passos de 5°.
+    constexpr float step = circle / (4.f * steps);
+    const auto altitude = [&](quat lean) {
+        float low = underside(*shapes[0], candidate(fall.parts[0].pose, lean));
+        for (size_t i = 1; i < shapes.size(); ++i)
+            low = std::min(low, underside(*shapes[i], candidate(fall.parts[i].pose, lean)));
+        return low - floor;
+    };
+    const auto tryLean = [&](quat lean) {
+        uint32_t near = 0;
+        for (size_t i = 0; i < shapes.size(); ++i)
+            if (underside(*shapes[i], candidate(fall.parts[i].pose, lean)) <= floor + slop)
+                near |= uint32_t{1} << i;
+        return headings([&](quat yaw) {
+            const quat turn = glm::normalize(yaw * lean);
+            bool supported = false;
+            for (size_t i = 0; i < shapes.size(); ++i) {
+                const auto pose = candidate(fall.parts[i].pose, turn);
+                if (near & (uint32_t{1} << i)) {
+                    if (!clearNearFloor(world, *shapes[i], pose, floor, slop, supported)) return false;
+                } else if (!clearShape(world, *shapes[i], pose)) return false;
+            }
+            return supported;
+        }, 3).transform([&](quat yaw) { return glm::normalize(yaw * lean); });
+    };
+    std::array<vec3, axes> direction;
+    for (int i = 0; i < axes; ++i) {
+        const float angle = float(i) * circle / axes;
+        direction[i] = {std::cos(angle), 0.f, std::sin(angle)};
+    }
+    std::array<float, axes> prior;
+    prior.fill(altitude(quat{1, 0, 0, 0}));
+    for (int sample = 1; sample <= steps; ++sample) {
+        const float angle = float(sample) * step;
+        for (int axis = 0; axis < axes; ++axis) {
+            const quat lean = glm::angleAxis(angle, direction[axis]);
+            const float height = altitude(lean);
+            const float previous = std::exchange(prior[axis], height);
+            if (std::abs(height) <= slop) {
+                if (auto turn = tryLean(lean)) return turn;
+            } else if (std::abs(previous) > slop && (previous < 0.f) != (height < 0.f)) {
+                float low = angle - step, high = angle;
+                for (int refine = 0; refine < 10; ++refine) {
+                    const float middle = .5f * (low + high);
+                    if ((altitude(glm::angleAxis(middle, direction[axis])) < 0.f) == (previous < 0.f)) low = middle;
+                    else high = middle;
+                }
+                const quat level = glm::angleAxis(.5f * (low + high), direction[axis]);
+                if (std::abs(altitude(level)) <= slop)
+                    if (auto turn = tryLean(level)) return turn;
+            }
+        }
+    }
+    return {};
+}
+
+void shiftPose(Fall& fall, vec3 delta) {
+    fall.place += delta;
+    for (auto& pose : fall.shown) pose.origin += delta;
+    for (auto& part : fall.parts) {
+        part.pose.origin += delta;
+        part.before.origin += delta;
+    }
+}
+
+void shiftContacts(World& world, vec3 delta) {
+    const auto shift = toJolt(delta);
+    auto& bodies = world.bodies();
+    for (const auto id : world.supports)
+        bodies.SetPosition(id, bodies.GetPosition(id) + shift, JPH::EActivation::DontActivate);
+    for (const auto id : world.parts)
+        bodies.SetPosition(id, bodies.GetPosition(id) + shift, JPH::EActivation::DontActivate);
 }
 
 // As juntas no mundo entre os dois últimos passos; `amount` 1 é o último.
@@ -611,16 +791,16 @@ struct Falls::Impl {
 Falls::Falls() : impl(std::make_unique<Impl>()) {}
 Falls::~Falls() = default;
 
-bool Falls::start(std::string_view id, const Figure& figure, vec3 velocity, const Room& room, const View& view,
-                  const std::optional<Impulse>& hit) {
-    if (!figure.rig || has(id)) return false;
+namespace {
+bool valid(const Figure& figure) {
+    return figure.rig && !figure.rig->parents.empty() && figure.world.size() == figure.rig->parents.size() &&
+           figure.lost.size() == figure.world.size() && std::ranges::all_of(figure.world,
+                               [](const Pose& p) { return finite(p.origin) && finite(p.rotation); });
+}
+
+Fall seed(std::string_view id, const Figure& figure, vec3 velocity, std::span<const Piece> pieces) {
     const Rig& rig = *figure.rig;
     const size_t n = rig.parents.size();
-    if (!n || figure.world.size() != n || figure.lost.size() != n ||
-        !std::ranges::all_of(figure.world,
-                             [](const Pose& p) { return finite(p.origin) && finite(p.rotation); })) return false;
-    const auto pieces = plan(rig, figure.lost);
-    if (pieces.size() < minPieces) return false;
     Fall fall;
     fall.id = id;
     fall.model = rig.model;
@@ -648,13 +828,103 @@ bool Falls::start(std::string_view id, const Figure& figure, vec3 velocity, cons
         const quat up = fall.parts[size_t(pieces[i].parent)].pose.rotation * carrier;
         fall.parts[i].opening = opened(glm::conjugate(up) * fall.parts[i].pose.rotation * own);
     }
-    const auto shapes = hulls(rig, fall, pieces.size());
+    return fall;
+}
+} // namespace
+
+struct Placement {
+    std::shared_ptr<const solids::JoltRuntime> runtime;
+    OriginFrame frame;
+    Fall fall;
+};
+
+PlacementFit fitPlacement(std::string_view id, const Figure& figure, vec3 feet, const Room& room, const View& view) {
+    if (!valid(figure)) return {};
+    auto runtime = solids::joltRuntime();
+    const Rig& rig = *figure.rig;
+    const auto pieces = plan(rig, figure.lost);
+    const float fine = grain(rig);
+    if (pieces.size() < minPieces) {
+        // Uma malha rígida conserva a sua pose; testa cada junta que ainda tem volume, sem criar uma queda.
+        auto world = supportWorld(feet, 0, fine, room, view);
+        for (const auto j : rig.order) {
+            if (figure.lost[j] || rig.flesh[j].empty()) continue;
+            HullPoints points;
+            points.add(rig.flesh[j], inverse(rig.rest[j]));
+            if (!clearShape(*world, *points.make(fine), figure.world[j])) return {};
+        }
+        return {true, {}};
+    }
+    Fall fall = seed(id, figure, {}, pieces);
+    const auto shapes = hulls(rig, fall, pieces.size(), fine);
+    const vec3 pivot = fall.place;
+    fall.place = {feet.x, pivot.y, feet.z};
+    auto world = supportWorld(fall.place, pieces.size(), fine, room, view);
+    const auto candidate = [&](const Pose& part, quat q) {
+        return Pose{fall.place + q * (part.origin - pivot), q * part.rotation};
+    };
+    const auto fits = [&](quat q) {
+        for (size_t i = 0; i < shapes.size(); ++i)
+            if (!clearShape(*world, *shapes[i], candidate(fall.parts[i].pose, q))) return false;
+        return true;
+    };
+    quat turn{1, 0, 0, 0};
+    if (!fits(turn)) {
+        const float core = pivotCore(fall, shapes, pivot);
+        if (core > world->system.GetPhysicsSettings().mPenetrationSlop) {
+            const JPH::SphereShape fixed(core);
+            if (!clearShape(*world, fixed, {fall.place, turn})) return {};
+        }
+        // Não muda a orientação se já cabe; esgota os rumos verticais antes de inclinar a figura inteira.
+        auto yaw = headings([&](quat q) { return q.y != 0.f && fits(q); }, 1);
+        if (!yaw) yaw = supportedTilt(*world, fall, shapes, feet.y, candidate);
+        if (!yaw) return {};
+        turn = *yaw;
+    }
     fall.crossings = crossings(fall, pieces, shapes);
-    fall.shown.resize(n);
-    build(fall, rig, pieces, shapes, room, view);
+    for (auto& part : fall.parts) part.before = part.pose = candidate(part.pose, turn);
+    fall.shown.resize(figure.world.size());
+    build(fall, rig, pieces, shapes, std::move(world));
+    show(fall, 1.f);
+    return {true, std::make_shared<Placement>(Placement{std::move(runtime), view.origin, std::move(fall)})};
+}
+
+bool clearBodyBox(vec3 feet, vec3 half, quat turn, const Room& room, const View& view) {
+    const auto runtime = solids::joltRuntime();
+    constexpr float fine = .01f;
+    const auto world = supportWorld(feet, 0, fine, room, view);
+    return clearShape(*world, *solids::boxShape(half), {feet + Up * half.y, turn});
+}
+
+bool Falls::start(std::string_view id, const Figure& figure, vec3 velocity, const Room& room, const View& view,
+                  const std::optional<Impulse>& hit) {
+    if (has(id) || !valid(figure)) return false;
+    const Rig& rig = *figure.rig;
+    const auto pieces = plan(rig, figure.lost);
+    if (pieces.size() < minPieces) return false;
+    Fall fall = seed(id, figure, velocity, pieces);
+    const float fine = grain(rig);
+    const auto shapes = hulls(rig, fall, pieces.size(), fine);
+    fall.crossings = crossings(fall, pieces, shapes);
+    fall.shown.resize(figure.world.size());
+    build(fall, rig, pieces, shapes, supportWorld(fall.place, pieces.size(), fine, room, view));
     if (hit) strike(fall, *hit);
     show(fall, 1.f);
     if (impl->falls.empty()) impl->frame = view.origin;
+    impl->falls.push_back(std::move(fall));
+    return true;
+}
+
+bool Falls::adopt(Placement& placed, const OriginFrame& frame) {
+    auto& fall = placed.fall;
+    if (!fall.world) return false;
+    rebase(frame);
+    const vec3 delta = vec3(placed.frame.global() - frame.global());
+    if (delta != vec3{}) {
+        shiftPose(fall, delta);
+        shiftContacts(*fall.world, delta);
+    }
+    release(fall.id);
     impl->falls.push_back(std::move(fall));
     return true;
 }
@@ -663,7 +933,6 @@ void Falls::rebase(const OriginFrame& next) {
     auto& p = *impl;
     if (p.frame.global() == next.global()) return;
     const glm::vec3 delta = glm::vec3(p.frame.global() - next.global());
-    const JPH::Vec3 shift = toJolt(delta);
 #ifdef VIGILIA_DEVELOPMENT
     const bool traceRebase = std::getenv("VIGILIA_TRACE_REBASE") != nullptr;
     // Sono e contatos das peças; só percorre quando a variável de rastreio está definida.
@@ -678,21 +947,12 @@ void Falls::rebase(const OriginFrame& next) {
     };
 #endif
     for (auto& fall : p.falls) {
-        fall.place += delta;
-        for (auto& pose : fall.shown) pose.origin += delta;
-        for (auto& part : fall.parts) {
-            part.pose.origin += delta;
-            part.before.origin += delta;
-        }
+        shiftPose(fall, delta);
         if (!fall.world) continue;
-        auto& bodies = fall.world->bodies();
 #ifdef VIGILIA_DEVELOPMENT
         const auto stateBefore = snapshot(*fall.world);
 #endif
-        for (const auto id : fall.world->supports)
-            bodies.SetPosition(id, bodies.GetPosition(id) + shift, JPH::EActivation::DontActivate);
-        for (const auto id : fall.world->parts)
-            bodies.SetPosition(id, bodies.GetPosition(id) + shift, JPH::EActivation::DontActivate);
+        shiftContacts(*fall.world, delta);
 #ifdef VIGILIA_DEVELOPMENT
         if (traceRebase) {
             const auto stateAfter = snapshot(*fall.world);
@@ -835,7 +1095,11 @@ void Falls::load(const Json& in, const std::function<const Rig*(std::string_view
             fall.quiet = number(item.at("quieto"));
             fall.settled = item.at("assentado").get<bool>();
             fall.shown.resize(bones.size());
-            if (!fall.settled) build(fall, *rig, pieces, hulls(*rig, fall, pieces.size()), room, view);
+            if (!fall.settled) {
+                const float fine = grain(*rig);
+                build(fall, *rig, pieces, hulls(*rig, fall, pieces.size(), fine),
+                      supportWorld(fall.place, pieces.size(), fine, room, view));
+            }
             show(fall, fall.settled ? 1.f : float(remainder / fixedStep));
             read.push_back(std::move(fall));
         }

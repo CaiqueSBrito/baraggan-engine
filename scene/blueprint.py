@@ -162,6 +162,8 @@ def _apply_rule(result, node, pin, rule):
         spec['inputs'][pin]['options'] = options or list(action_ids())
         if options is None:
             spec['inputs'][pin]['actions'] = True  # As do projeto, em studio.actions, valem também.
+    elif rule == 'texto não vazio' and spec['inputs'][pin]['type'] == 'text':
+        spec['inputs'][pin]['nonempty'] = True
     elif match := _RANGE.fullmatch(rule):
         spec['inputs'][pin].update(min=float(match[1]), max=float(match[2]))
     else:
@@ -191,9 +193,11 @@ def catalog():
             name, title, group, kind, target, pins, description = match.groups()
             if name in result:
                 raise ValueError(f'Catálogo de blueprints: nó repetido: {name}')
-            if (kind in ('flow', 'value') and target) or (kind == 'action' and not target):
-                raise ValueError(f'Catálogo de blueprints: alvo inválido em {name}')
             inputs, outputs = _pins(pins, name)
+            # Um fluxo pode operar sobre um alvo explícito; não atribui um dono ao grafo como um evento.
+            explicit = target in _REFERENCES and any(pin['type'] == target and pin['required'] for pin in inputs.values())
+            if (kind == 'value' and target) or (kind == 'action' and not target) or (kind == 'flow' and target and not explicit):
+                raise ValueError(f'Catálogo de blueprints: alvo inválido em {name}')
             if sum(pin['type'] == 'exec' for pin in outputs.values()) > 3:
                 raise ValueError(f'Catálogo de blueprints: mais de três saídas de execução em {name}')
             result[name] = dict(title=title, group=group, kind=kind, target=target, inputs=inputs, outputs=outputs,
@@ -241,6 +245,8 @@ def _literal(value, kind, where):
 
 def _allowed(spec, value, where, actions=()):
     """Confere o valor contra a faixa ou as opções do pino. `actions`: os IDs das ações do projeto."""
+    if spec.get('nonempty') and not value.strip(' \t\r\n'):
+        raise ValueError(f'{where} vazio')
     if 'min' in spec and not spec['min'] <= value <= spec['max']:
         raise ValueError(f'{where} fora de {spec["min"]:g} a {spec["max"]:g}')
     options = spec.get('options')
@@ -291,7 +297,7 @@ def _upgrade(graph, where):
         spec = types.get(name)
         if spec is None:
             raise ValueError(f'{location}: tipo de nó desconhecido: {name}')
-        if not spec['target']:
+        if spec['kind'] not in ('event', 'action') or not spec['target']:
             raise ValueError(f'{location}: {name} só existe no formato 2')
         identifier = _id(node.get('id'), f'{location}.id')
         if identifier in kinds:
@@ -322,7 +328,7 @@ def upgrade(d):
     return d | {'graphs': {key: _upgrade(value, f'Blueprint {key}') for key, value in d.get('graphs', {}).items()}}
 
 
-def _graph(graph, where, actions=()):
+def _graph(graph, where, actions=(), *, check_perception=True):
     """Valida um grafo (formato 1 ou 2) e devolve o formato 2 canônico."""
     graph = _upgrade(graph, where)
     _shape(graph, where, ('formato', 'nodes', 'edges', 'parameters', 'variables'))
@@ -455,8 +461,13 @@ def _graph(graph, where, actions=()):
                 value_sources.setdefault(target, []).append(source)
 
     for identifier, entry in nodes.items():
+        def filled(pin):
+            return pin in entry['node']['values'] or (identifier, pin) in links
+
+        if entry['node']['type'] == 'animacao.parametro' and filled('numero') == filled('sim'):
+            raise ValueError(f'{where}, nó {identifier}: preencha só numero ou só sim')
         for pin, spec in entry['spec']['inputs'].items():
-            if spec['required'] and pin not in entry['node']['values'] and (identifier, pin) not in links:
+            if spec['required'] and not filled(pin):
                 raise ValueError(f'{where}, nó {identifier}: entrada obrigatória vazia: {pin}')
 
     done = set()
@@ -473,6 +484,41 @@ def _graph(graph, where, actions=()):
 
     for identifier in nodes:
         visit(identifier, [])
+
+    if check_perception:
+        legacy = [(source, target) for source, target in graph['edges']
+                  if source.rpartition('.')[2] == 'alvo'
+                  and nodes[source.rpartition('.')[0]]['node']['type'] == 'criatura.percebeu']
+        if legacy:
+            incoming, outgoing = {}, {}
+            for source, target in graph['edges']:
+                incoming.setdefault(target, []).append(source)
+                outgoing.setdefault(source.rpartition('.')[0], []).append((source, target))
+            for source, target in legacy:
+                event = source.rpartition('.')[0]
+                compare, _, pin = target.rpartition('.')
+                node = nodes[compare]['node']
+                valid = node['type'] == 'alvo.igual' and pin in ('a', 'b')
+                if valid:
+                    other = 'b' if pin == 'a' else 'a'
+                    other_sources = incoming.get(f'{compare}.{other}', ())
+                    valid = ('a' not in node['values'] and 'b' not in node['values']
+                             and len(other_sources) == 1)
+                    if valid:
+                        player, _, player_pin = other_sources[0].rpartition('.')
+                        valid = player_pin == 'jogador' and nodes[player]['node']['type'] == 'jogador.quem'
+                edges = outgoing.get(compare, ())
+                if valid:
+                    valid = len(edges) == 1 and edges[0][0] == f'{compare}.resultado'
+                if valid:
+                    condition, _, condition_pin = edges[0][1].rpartition('.')
+                    condition_node = nodes[condition]['node']
+                    valid = (condition_pin == 'teste' and condition_node['type'] == 'fluxo.condicao'
+                             and 'teste' not in condition_node['values']
+                             and incoming.get(f'{condition}.entrada', ()) == [f'{event}.saida'])
+                if not valid:
+                    raise ValueError(f'{where}: {source} → {target}: o alvo percebido não é uma entidade viva; '
+                                     'ligue ponto para posição ou viu_jogador para identidade visual')
     return graph
 
 
@@ -537,7 +583,7 @@ def lost_states(d):
     return lost
 
 
-def validate(d, entities):
+def validate(d, entities, *, check_perception=True):
     """Valida grafos e vínculos contra o mapa de entidades da cena; não altera a autoria."""
     _object(d, 'autoria')
     graphs = _object(d.get('graphs'), 'graphs')
@@ -547,7 +593,8 @@ def validate(d, entities):
     canonical = {}
     for identifier, graph in graphs.items():
         _id(identifier, 'graphs')
-        canonical[identifier] = _graph(graph, f'Blueprint {identifier}', d.get('actions', ()))
+        canonical[identifier] = _graph(graph, f'Blueprint {identifier}', d.get('actions', ()),
+                                       check_perception=check_perception)
     shared = {}
     for identifier, graph in canonical.items():
         for name, variable in graph['variables'].items():
@@ -762,9 +809,7 @@ class _Parser(argparse.ArgumentParser):
         raise ValueError(message)
 
 
-def _parser():
-    parser = _Parser(prog='./engine/run blueprint', description='Autoria de blueprints sem GPU', allow_abbrev=False)
-    commands = parser.add_subparsers(dest='command', required=True)
+def _register(commands):
     descriptions = {
         'catalog': 'Listar os tipos de nós.',
         'query': 'Consultar grafos e vínculos.',
@@ -819,60 +864,78 @@ def _parser():
     source.add_argument('--district', type=Path, help='Arquivo do bairro.')
     for command in (listing, show, diff):
         command.add_argument('--json', action='store_true', help='Emitir JSON para automação.')
+
+
+def _parser():
+    parser = _Parser(prog='./engine/run blueprint', description='Autoria de blueprints sem GPU', allow_abbrev=False)
+    commands = parser.add_subparsers(dest='command', required=True)
+    _register(commands)
     return parser
+
+
+def register(commands):
+    root = commands.add_parser('blueprint', description='Autoria de blueprints sem GPU',
+                               help='Autoria e biblioteca de blueprints', allow_abbrev=False)
+    root.set_defaults(handler=execute)
+    _register(root.add_subparsers(dest='command', required=True))
+
+
+def execute(args):
+    command = args.command
+    if command == 'catalog':
+        return catalog()
+    if command == 'library' and args.library_command != 'diff':
+        return _library_read(args)
+
+    import studio
+
+    neighborhood = args.district is not None
+    path = args.district if neighborhood else args.plan or project.PLAN
+    if command == 'apply':
+        proposal = _object(_input(args.proposal), 'proposal')
+        if not isinstance(proposal.get('revision'), str) or not proposal['revision']:
+            raise ValueError('proposal: revisão ausente; use a saída de preview --json')
+        _object(proposal.get('data'), 'proposal.data')
+        return studio.apply(path, neighborhood, proposal)
+    if command in ('undo', 'redo'):
+        return studio.history(path, neighborhood, redo=command == 'redo')
+
+    d, entities, revision = studio.load(path, neighborhood, check_perception=(command == 'validate'))
+    if command == 'query':
+        result = _query(d, revision, args.id)
+        if args.compact:
+            import blueprint_text
+            if args.json:
+                raise ValueError('--compact e --json são formatos alternativos')
+            return blueprint_text.render(upgrade(result))
+        return result
+    if command == 'validate':
+        return dict(valid=True, revision=revision)
+    if command == 'library':
+        import library_blueprints
+        return library_blueprints.compare(d, args.graph)
+    if args.library is None:
+        if args.to is not None or args.house is not None or args.refs or args.sets:
+            raise ValueError('--to, --house, --ref e --set só valem com --library')
+        candidate = _candidate(d, args)
+    else:
+        import editing
+        doc = editing.Document(path, neighborhood)
+        candidate = _from_library(doc, d, args)
+        entities = studio.entities(doc, candidate)  # O conjunto cria as regras dele.
+    validate(candidate, entities)
+    return studio.preview(path, neighborhood, candidate, revision)
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
         args = _parser().parse_args(argv)
-        command = args.command
-        if command == 'catalog':
-            result = catalog()
-        elif command == 'library' and args.library_command != 'diff':
-            result = _library_read(args)
+        result = execute(args)
+        if isinstance(result, str):
+            print(result)
         else:
-            import studio
-
-            neighborhood = args.district is not None
-            path = args.district if neighborhood else args.plan or project.PLAN
-            if command == 'apply':
-                proposal = _object(_input(args.proposal), 'proposal')
-                if not isinstance(proposal.get('revision'), str) or not proposal['revision']:
-                    raise ValueError('proposal: revisão ausente; use a saída de preview --json')
-                _object(proposal.get('data'), 'proposal.data')
-                result = studio.apply(path, neighborhood, proposal)
-            elif command in ('undo', 'redo'):
-                result = studio.history(path, neighborhood, redo=command == 'redo')
-            else:
-                d, entities, revision = studio.load(path, neighborhood)
-                validate(d, entities)
-                if command == 'query':
-                    result = _query(d, revision, args.id)
-                    if args.compact:
-                        import blueprint_text
-                        if args.json:
-                            raise ValueError('--compact e --json são formatos alternativos')
-                        print(blueprint_text.render(upgrade(result)))
-                        return 0
-                elif command == 'validate':
-                    result = dict(valid=True, revision=revision)
-                elif command == 'library':
-                    import library_blueprints
-                    result = library_blueprints.compare(d, args.graph)
-                else:
-                    if args.library is None:
-                        if args.to is not None or args.house is not None or args.refs or args.sets:
-                            raise ValueError('--to, --house, --ref e --set só valem com --library')
-                        candidate = _candidate(d, args)
-                    else:
-                        import editing
-                        doc = editing.Document(path, neighborhood)
-                        candidate = _from_library(doc, d, args)
-                        entities = studio.entities(doc, candidate)  # O conjunto cria as regras dele.
-                    validate(candidate, entities)
-                    result = studio.preview(path, neighborhood, candidate, revision)
-        print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=None if args.json else 2))
+            print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=None if args.json else 2))
         return 0
     except (OSError, ValueError) as error:
         message = str(error)

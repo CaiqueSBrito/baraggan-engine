@@ -1,7 +1,9 @@
 #include "journey_world.hpp"
+#include "../intelligence/help_save.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <utility>
 
 namespace venn::journey {
@@ -9,14 +11,14 @@ namespace {
 // Os valores de um rombo que `caso.rombos` não anota: os de um tiro. Ver Case::Impact.
 constexpr unsigned shotForce = 5, shotRadius = 46;
 constexpr std::array houseKeys{"trancadas", "vedadas", "golpes", "escombros"}; // `assento`, `arrasto` e `exame` são de quem estava lá.
-constexpr std::array placeKeys{"energia", "ceu", "inicio", "segundos", "periodo"}; // `dicas` são das regras do contexto.
+constexpr std::array placeKeys{"energia", "ceu", "inicio", "segundos", "periodo", "clima"}; // `dicas` são das regras do contexto.
 constexpr std::array machineKeys{"alvos", "prazos", "npcs", "relogio"};
 
 bool caseVariable(std::string_view name) {
     return std::ranges::any_of(caseVariables, [&](const char* one) { return name == one; });
 }
 
-const Json* find(const Json& object, const char* key) {
+const Json* find(const Json& object, std::string_view key) {
     if (!object.is_object()) return nullptr;
     const auto found = object.find(key);
     return found == object.end() ? nullptr : &*found;
@@ -30,6 +32,47 @@ Json part(const Json& object, const char* key) {
 void set(Json& object, const char* key, const Json* value) {
     if (value && !value->empty()) object[key] = *value;
     else object.erase(key);
+}
+
+const Json* transport(const Json& scene) {
+    const auto* systems = find(scene,"mundo");
+    const auto* beasts = systems ? find(*systems,"criaturas") : nullptr;
+    return beasts ? find(*beasts,"transportadas") : nullptr;
+}
+
+std::string_view originOf(const Json& entry, std::string_view context) {
+    const auto& from = entry.at("origem");
+    return from.is_null() ? context : std::string_view(from.get_ref<const std::string&>());
+}
+
+[[noreturn]] void cargoMismatch() {
+    throw std::invalid_argument("a carga do veículo não corresponde à criatura transportada");
+}
+
+std::string canonicalKey(std::string_view origin, std::string_view author) {
+    std::string key;
+    key.reserve(origin.size()+1+author.size());
+    key.append(origin).push_back('/');
+    key.append(author);
+    return key;
+}
+
+std::string keyOf(const Json& entry, std::string_view origin) {
+    const auto& author = entry.at("autor").get_ref<const std::string&>();
+    if (author.empty() || author.contains('/') || origin.contains('/')) cargoMismatch();
+    return canonicalKey(origin,author);
+}
+
+std::pair<std::string_view,const Json*> loadedCargo(const Json& scene) {
+    std::pair<std::string_view,const Json*> found{};
+    if (const Json* all = transport(scene)) {
+        if (!all->is_object()) cargoMismatch();
+        for (const auto& [id,entry] : all->items()) if (entry.at("carregada").get<bool>()) {
+            if (found.second) cargoMismatch();
+            found = {id,&entry};
+        }
+    }
+    return found;
 }
 
 // Une listas de textos ou de registros com `id`, sem repetir.
@@ -67,6 +110,25 @@ Json bodies(const Json& falls, const std::function<bool(std::string_view)>& keep
 }
 } // namespace
 
+void captureCargo(Json& vehicle, const Json& scene, std::string_view context) {
+    const auto [id,entry] = loadedCargo(scene);
+    if (!entry) return;
+    const auto cargo = vehicle.find("carga");
+    if (cargo == vehicle.end() || cargo->at("id") != id) cargoMismatch();
+    (*cargo)["origem"] = originOf(*entry,context);
+    (*cargo)["autor"] = entry->at("autor");
+}
+
+void restoreCargo(Json& vehicle, const Json& scene) {
+    const auto [id,entry] = loadedCargo(scene);
+    const auto cargo = vehicle.find("carga");
+    const bool marked = cargo != vehicle.end() && (cargo->contains("origem") || cargo->contains("autor"));
+    if (!marked && !entry) return;
+    if (!entry || !marked || !cargo->contains("origem") || !cargo->contains("autor") ||
+        cargo->at("origem") != entry->at("origem") || cargo->at("autor") != entry->at("autor")) cargoMismatch();
+    (*cargo)["id"] = id;
+}
+
 void harvest(Json& world, Json& knowledge, const Json& scene, const Context& context) {
     const bool inCase = !context.id.empty();
     const auto owned = [&](std::string_view id) { return context.body && context.body(id); };
@@ -85,6 +147,8 @@ void harvest(Json& world, Json& knowledge, const Json& scene, const Context& con
                 if (!inCase || !caseVariable(name)) shared[name] = value;
         set(next, "partida", &shared);
         world["blueprints"] = std::move(next);
+    } else if (auto old = world.find("blueprints"); old != world.end() && old->is_object()) {
+        old->erase(intelligence::transientHelpKey);
     }
 
     const Json mundo = part(scene, "mundo");
@@ -92,6 +156,10 @@ void harvest(Json& world, Json& knowledge, const Json& scene, const Context& con
     // Presentes mesmo vazios: aplicar um vazio é voltar ao estado da planta.
     for (const char* key : {"itens", "alvos", "pessoas"}) shared[key] = part(mundo, key);
     shared["pessoas"].erase("socorro");
+    if (shared["itens"].is_object() && shared["itens"].value("deposito_configurado", false)) world["estoque_iniciado"] = true;
+    // Um vazio explícito impede ressuscitar a cópia local de uma ocorrência antiga.
+    const Json* intelligence = find(mundo, "inteligencia");
+    shared["inteligencia"] = intelligence ? *intelligence : Json();
     // O veículo é um só: sem a amostra, o contrato seguinte repetiria o que ele já contou. Cena sem ele não a apaga.
     if (const Json* found = find(mundo, "eventos_veiculo")) shared["eventos_veiculo"] = *found;
 
@@ -112,11 +180,28 @@ void harvest(Json& world, Json& knowledge, const Json& scene, const Context& con
     const Json place = part(mundo, "lugar");
     for (const char* key : placeKeys) if (const Json* found = find(place, key)) shared["lugar"][key] = *found;
 
+    const Json* local = transport(scene);
     if (const Json* falls = find(scene, "quedas")) {
-        Json next = *falls;
-        next["corpos"] = bodies(*falls, [&](std::string_view id) { return !owned(id); });
+        Json next = {{"resto", falls->at("resto")}, {"corpos", bodies(*falls, [&](std::string_view id) {
+            return !owned(id) && !(local && find(*local,id));
+        })}};
         world["quedas"] = std::move(next);
     } else world.erase("quedas");
+    if (local) {
+        if (!local->is_object()) cargoMismatch();
+        for (const auto& [id,entry] : local->items()) {
+            const auto source = originOf(entry,context.id);
+            const auto key = keyOf(entry,source);
+            if (id != key && !(source == context.id && entry.at("autor") == id)) cargoMismatch();
+            if (entry.value("ausente",false)) continue;
+            Json& kept = world["criaturas_transportadas"][key];
+            kept = entry;
+            kept["origem"] = source;
+            kept.erase("ausente");
+            if (kept.at("carregada").get<bool>()) kept.erase("pouso");
+            else kept["pouso"] = context.id;
+        }
+    }
     world["cameras_de"] = context.id;
 
     if (const Json* story = find(mundo, "caso")) {
@@ -131,6 +216,57 @@ void harvest(Json& world, Json& knowledge, const Json& scene, const Context& con
 void overlay(Json& scene, const Json& world, const Json& knowledge, const Context& context, bool sameLayout) {
     const bool inCase = !context.id.empty();
     const auto owned = [&](std::string_view id) { return context.body && context.body(id); };
+
+    const auto* global = find(world,"criaturas_transportadas");
+    if (global && !global->is_object()) cargoMismatch();
+    if (world.contains("exploracao")) {
+        const auto* mine = find(scene,"quedas");
+        const auto* theirs = find(world,"quedas");
+        const auto* local = transport(scene);
+        // A pose inteira fica no save do pouso. O registro canônico decide se ainda vale.
+        Json all = theirs ? bodies(*theirs,[&](std::string_view id) {
+            if (owned(id)) return false;
+            if (!global) return true;
+            // Também descarta cópias na seção compartilhada de saves anteriores.
+            return !find(*global,id) && (id.contains('/') || !find(*global,canonicalKey({},id)));
+        }) : Json::array();
+        if (mine) for (const Json& body : mine->at("corpos")) {
+            const auto& id = body.at("id").get_ref<const std::string&>();
+            if (const auto* record = local ? find(*local,id) : nullptr) {
+                const auto source = originOf(*record,context.id);
+                const auto key = keyOf(*record,source);
+                if (id != (source == context.id ? record->at("autor").get_ref<const std::string&>() : key)) cargoMismatch();
+                const auto* current = global ? find(*global,key) : nullptr;
+                if (current && !record->at("carregada").get<bool>() && !record->value("ausente",false) &&
+                    !current->at("carregada").get<bool>() && current->at("pouso").get_ref<const std::string&>() == context.id) all.push_back(body);
+            } else if (owned(id) && (!global || id.contains('/') || !find(*global,canonicalKey(context.id,id)))) {
+                all.push_back(body);
+            }
+        }
+        if (all.empty()) scene.erase("quedas");
+        else scene["quedas"] = {{"resto", (theirs ? *theirs : *mine).value("resto", 0.)}, {"corpos", std::move(all)}};
+    }
+
+    if (global) {
+        Json local = Json::object();
+        for (const auto& [key,entry] : global->items()) {
+            if (!entry.at("origem").is_string()) cargoMismatch();
+            const auto source = originOf(entry,context.id);
+            if (keyOf(entry,source) != key) cargoMismatch();
+            const bool native = source == context.id;
+            const bool carried = entry.at("carregada").get<bool>();
+            const bool placed = !carried && entry.at("pouso").get_ref<const std::string&>() == context.id;
+            if (!carried && !placed && !native) continue;
+            const auto& id = native ? entry.at("autor").get_ref<const std::string&>() : key;
+            const auto [it,inserted] = local.emplace(id,entry);
+            if (!inserted) cargoMismatch();
+            if (!carried && !placed) (*it)["ausente"] = true;
+        }
+        if (!local.empty()) scene["mundo"]["criaturas"]["transportadas"] = std::move(local);
+        else if (auto worldIt = scene.find("mundo"); worldIt != scene.end()) {
+            if (auto beasts = worldIt->find("criaturas"); beasts != worldIt->end()) beasts->erase("transportadas");
+        }
+    }
 
     if (const Json* found = find(world, "exploracao"); found && sameLayout) scene["exploracao"] = *found;
     if (const Json* found = find(world, "camera")) {
@@ -148,11 +284,41 @@ void overlay(Json& scene, const Json& world, const Json& knowledge, const Contex
         for (const auto& [name, value] : variables.items())
             if (!inCase || !caseVariable(name)) mine["partida"][name] = value;
         for (const char* key : machineKeys) set(mine, key, find(*machine, key));
+        using namespace intelligence;
+        if (const auto* pending = find(*machine, transientHelpKey)) {
+            const auto* version = find(*machine, "versao");
+            if (!version || !version->is_number_integer() || *version != transientHelpVersion || !pending->is_object())
+                throw std::invalid_argument("Percepções transitórias: versão ou mapa inválido");
+            Json projected = Json::object();
+            const auto* controlled = find(*machine, "npcs");
+            if (controlled && !controlled->is_object()) throw std::invalid_argument("NPCs compartilhados inválidos");
+            for (const auto& [id, help] : pending->items()) {
+                if (controlled && find(*controlled, id))
+                    throw std::invalid_argument("Percepção transitória conflita com NPC controlado: " + id);
+                if (context.npcResident && !context.npcResident(id)) {
+                    if (!context.npcRecognizesVoice)
+                        throw std::invalid_argument("Percepção transitória sem catálogo: " + id);
+                    (void)readHelpSnapshot(help, "Percepção transitória " + id,
+                        [&](std::string_view source) { return context.npcRecognizesVoice(id, source); }, true);
+                } else projected[id] = help;
+            }
+            set(mine, transientHelpKey, &projected);
+            if (!projected.empty()) {
+                const auto* destination = find(mine, "versao");
+                if (!destination || !destination->is_number_integer() || *destination < 1 || *destination > transientHelpVersion)
+                    throw std::invalid_argument("Versão incompatível dos Blueprints no destino");
+                mine["versao"] = transientHelpVersion;
+            }
+        } else mine.erase(transientHelpKey);
     }
 
     if (const Json* shared = find(world, "mundo")) {
         Json& mundo = scene["mundo"];
         if (mundo.is_null()) mundo = Json::object();
+        if (const Json* intelligence = find(*shared, "inteligencia")) {
+            if (intelligence->is_null()) mundo.erase("inteligencia");
+            else mundo["inteligencia"] = *intelligence;
+        }
         if (const Json* items = find(*shared, "itens")) {
             Json next = *items;
             if (context.firstCase && mundo.contains("itens")) {
@@ -199,15 +365,6 @@ void overlay(Json& scene, const Json& world, const Json& knowledge, const Contex
         }
     }
 
-    // Os corpos do mundo, e com eles os que o caso encena, que só o documento dele tem.
-    if (world.contains("exploracao")) {
-        const Json mine = part(scene, "quedas");
-        const Json* theirs = find(world, "quedas");
-        Json all = theirs ? bodies(*theirs, [&](std::string_view id) { return !owned(id); }) : Json::array();
-        for (const Json& one : bodies(mine, owned)) all.push_back(one);
-        if (all.empty()) scene.erase("quedas");
-        else scene["quedas"] = {{"resto", (theirs ? *theirs : mine).value("resto", 0.)}, {"corpos", std::move(all)}};
-    }
     if (const Json* lessons = find(knowledge, "tutorial"); lessons && inCase) scene["tutorial"] = *lessons;
 }
 

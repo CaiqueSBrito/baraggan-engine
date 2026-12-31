@@ -275,10 +275,12 @@ void Avatar::board(const Stance::Riding& riding, const View& eye, bool hidden) {
         return base+turn*point;
     };
     const float amount = glm::clamp(riding.amount,0.f,1.f);
+    const float rest = glm::smoothstep(0.f,1.f,riding.rest);
     const glm::vec3 seat = base+turn*(riding.passenger ? car.passenger : car.seat);
     // O corpo nasce voltado para +Z e o chassi para +X.
     bane.ride = BanePose::Ride{seat,turn*glm::angleAxis(glm::half_pi<float>(),up),{place(car.feet[0]),place(car.feet[1])},amount};
     bane.hands = {};
+    const auto lap = [&](size_t i) { return seat+turn*glm::vec3(.27f,.10f,i == 0 ? -.15f : .15f); };
     if (!riding.passenger) {
         std::array<glm::vec3,2> rim = car.hands;
         if (rim[0].z > rim[1].z) std::swap(rim[0],rim[1]); // Esquerda primeiro: olhando para +X, ela fica em -Z.
@@ -290,8 +292,12 @@ void Avatar::board(const Stance::Riding& riding, const View& eye, bool hidden) {
             glm::vec3 point = hub+wheel*(rim[i]-hub);
             if (i == shifter) point = glm::mix(point,car.shift,glm::clamp(riding.shift,0.f,1.f));
             const glm::vec3 palm = glm::normalize(wheel*(hub-rim[i])+glm::vec3(.1f,0,0));
-            bane.hands[i] = HandTarget{base+turn*point,turn*palm,turn*glm::normalize(glm::vec3(1,.4f,0)),amount,0.f,0.f,.6f};
+            bane.hands[i] = HandTarget{glm::mix(base+turn*point,lap(i),rest),turn*glm::mix(palm,-up,rest),
+                turn*glm::normalize(glm::vec3(1,.4f*(1.f-rest),0)),amount,0.f,0.f,.6f*(1.f-rest)};
         }
+    } else if (rest > 0.f) {
+        for (size_t i = 0; i < bane.hands.size(); ++i)
+            bane.hands[i] = HandTarget{lap(i),turn*(-up),turn*glm::vec3(1,0,0),amount*rest,0.f,0.f,0.f};
     }
     bane.armed = false;
     bane.carrying = bane.crouched = bane.aiming = false;

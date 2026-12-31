@@ -1,4 +1,5 @@
 #pragma once
+#include "../physics/vehicle.hpp"
 #include "../render/renderer.hpp"
 #include <SDL3/SDL_timer.h>
 #include <array>
@@ -8,6 +9,8 @@
 #include <vector>
 
 namespace venn {
+
+bool shadowTraceEnabled();
 // Etapas de CPU de um quadro; a ordem é a das colunas do CSV.
 enum class Slice {
     Structure, Colliders, Physics, Navigation, Behavior, Skinning, Geometry, Streaming, Encode, Submit,
@@ -31,6 +34,8 @@ public:
     }
     void finish(uint64_t now, double ms, bool captured, bool measured, const Metrics& metrics);
 
+    VehicleFrameMeasure* vehicleMeasure() { return vehicleDetail ? &vehicle : nullptr; }
+
     double cutMs{}; // Parte da etapa Structure gasta no recorte, informada pelo servidor.
     static inline FrameTrace* active = nullptr; // Só a thread principal; nulo não mede.
 
@@ -45,6 +50,21 @@ private:
     };
     std::filesystem::path path;
     std::vector<Row> rows;
+    struct GpuDetail {
+        std::array<float,EffectCount> passes;
+        ShadowTrace shadows;
+    };
+    std::vector<GpuDetail> detail;
+    struct VehicleDetail {
+        size_t row;
+        VehicleFrameMeasure measure;
+        uint64_t allocated, localUsage, localBudget;
+        bool driverBudget;
+    };
+    std::vector<VehicleDetail> vehicles;
+    VehicleFrameMeasure vehicle;
+    const bool vehicleDetail;
+    const bool gpuDetail = shadowTraceEnabled();
     Spent spent{};
     uint64_t mark;
     uint32_t uploads{};

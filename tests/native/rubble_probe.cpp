@@ -160,6 +160,13 @@ struct Bench {
             rubble.replaceRoom(room);
             return {};
         }
+        if (verb == "encher") { // Colisores longe das peças, como a mata em volta de uma casa.
+            for (int i = 0; i < with.get<int>(); ++i)
+                room.bodies.push_back({{40+i%100,40+i/100},{.2f,.2f},{1,0},0,1});
+            room.removed.resize(room.bodies.size(),0);
+            original = room;
+            return rubble.replaceRoom(room), Json();
+        }
         if (verb == "pedras") {
             Json out = Json::array();
             for (const auto& pose : rubble.snapshot().poses)

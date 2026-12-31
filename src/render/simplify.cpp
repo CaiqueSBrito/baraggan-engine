@@ -13,7 +13,7 @@ namespace venn {
 namespace {
 // Metros de desvio equivalentes a uma unidade de cada atributo. A luz é gravada por
 // vértice: sem ela no erro, uma parede plana perderia o próprio sombreamento.
-constexpr float normalWeight = .05f, lightWeight = .25f;
+constexpr float normalWeight = .05f;
 constexpr size_t attributes = 11;
 constexpr size_t smallest = 3*128; // abaixo disto o custo do triângulo não aparece
 
@@ -117,7 +117,7 @@ struct Reducer {
     Charts charts;
     Layers layers;
 
-    void reduce(std::span<const Vertex> vertices, std::span<const uint32_t> source, Levels& levels) {
+    void reduce(std::span<const Vertex> vertices, std::span<const uint32_t> source, float light, Levels& levels) {
         const auto [low,high] = std::ranges::minmax(source);
         const auto part = vertices.subspan(low,high-low+1);
         local.assign(source.begin(),source.end());
@@ -136,7 +136,7 @@ struct Reducer {
         const float extent = meshopt_simplifyScale(positions,part.size(),sizeof(Vertex));
         if (extent <= 0) return;
         std::array<float,attributes> scaled{normalWeight,normalWeight,normalWeight,1,1,
-            lightWeight,lightWeight,lightWeight,lightWeight,lightWeight,lightWeight};
+            light,light,light,light,light,light};
         for (auto& w : scaled) w /= extent;
         float reached = 0;
         locked.resize(part.size());
@@ -158,17 +158,17 @@ struct Reducer {
 }
 
 SimplerMeshes simplify(std::span<const Vertex> vertices, std::span<const uint32_t> indices,
-                       std::span<const MeshSource> meshes) {
+                       std::span<const MeshSource> meshes, float light, uint32_t workers, std::stop_token stop) {
     std::vector<Levels> reduced(meshes.size());
     {
         std::atomic<size_t> next{0};
         auto work = [&] {
             Reducer reducer;
-            for (size_t i; (i = next.fetch_add(1,std::memory_order_relaxed)) < meshes.size();)
+            for (size_t i; !stop.stop_requested() && (i = next.fetch_add(1,std::memory_order_relaxed)) < meshes.size();)
                 if (const auto& [range,whole] = meshes[i]; !whole && range.count >= smallest)
-                    reducer.reduce(vertices,indices.subspan(range.first,range.count),reduced[i]);
+                    reducer.reduce(vertices,indices.subspan(range.first,range.count),light,reduced[i]);
         };
-        std::vector<std::jthread> threads(std::max(std::thread::hardware_concurrency(),1u)-1);
+        std::vector<std::jthread> threads(std::max(workers ? workers : std::thread::hardware_concurrency(),1u)-1);
         for (auto& t : threads) t = std::jthread(work);
         work();
     }

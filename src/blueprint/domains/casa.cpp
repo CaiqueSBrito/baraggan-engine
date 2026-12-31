@@ -181,7 +181,10 @@ public:
         eyes_ = eyes;
         return {};
     }
-    Target seat() const override { return player_.seated() && !player_.riding() ? seat_ : Target{}; }
+    Target seat() const override {
+        if (player_.riding()) return systems_.targets->named("colocado/cabine").value_or(Target{});
+        return player_.seated() ? seat_ : Target{};
+    }
     void touch(const Target& at, Handling how, float lift) override {
         if (at.kind == Target::Kind::Door) {
             const int i = leafOf(at);

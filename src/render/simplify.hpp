@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <stop_token>
 #include <vector>
 
 namespace venn {
@@ -36,6 +37,11 @@ struct SimplerMeshes {
 
 // Malha com `whole` fica só no nível integral.
 struct MeshSource { IndexRange range; bool whole; };
+// Metros de desvio equivalentes a uma unidade de luz gravada no vértice. O erro é uma média da área: uma parede
+// grande só guarda o escurecimento perto do chão com o peso maior, à custa de cerca do dobro dos triângulos.
+constexpr float lightWeight = .25f, wideLightWeight = 3.f;
+// `workers` zero usa todos os núcleos. Interrompida por `stop`, devolve níveis incompletos.
 SimplerMeshes simplify(std::span<const Vertex> vertices, std::span<const uint32_t> indices,
-                       std::span<const MeshSource> meshes);
+                       std::span<const MeshSource> meshes, float light = lightWeight,
+                       uint32_t workers = 0, std::stop_token stop = {});
 }

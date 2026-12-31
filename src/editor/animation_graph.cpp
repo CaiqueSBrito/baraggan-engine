@@ -37,6 +37,9 @@ const Look& lookOf(std::string_view type) {
 struct Named { const char *id, *label; };
 constexpr Named kinds[] = {{"bool","Sim ou não"},{"int","Inteiro"},{"float","Decimal"},{"trigger","Gatilho"}};
 constexpr Named layerModes[] = {{"override","Sobrepor"},{"additive","Somar à pose"}};
+constexpr std::array<const char*, animation::AdjustmentCount> adjustmentLabels{
+    "Dor","Alegria","Medo","Raiva","Sobrancelha","Respiração"
+};
 constexpr Named regions[] = {{"tronco","Tronco"},{"cabeca","Cabeça"},{"bracos","Braços"},
                              {"braco_esquerdo","Braço esquerdo"},{"braco_direito","Braço direito"},
                              {"maos","Mãos"},{"mao_esquerda","Mão esquerda"},{"mao_direita","Mão direita"}};
@@ -277,9 +280,19 @@ void AnimationGraph::reply(const Json& request, Json result) {
             }
             const auto& overlays = field(entry,"layers");
             shot.overlays.reserve(overlays.size());
-            for (const auto& overlay : overlays)
-                shot.overlays.push_back({static_cast<float>(numberOf(overlay,"weight")),
-                                         static_cast<float>(numberOf(overlay,"seconds"))});
+            for (const auto& overlay : overlays) {
+                Shot::Overlay pose{static_cast<float>(numberOf(overlay,"weight")),
+                                   static_cast<float>(numberOf(overlay,"seconds"))};
+                const auto& adjustments = field(overlay,"adjustments");
+                for (Index i = 0; i < animation::AdjustmentCount; ++i) {
+                    const auto* id = animation::AdjustmentChannels[i].id;
+                    if (adjustments.contains(id)) {
+                        pose.adjusted.set(i);
+                        pose.adjustments[i] = static_cast<float>(numberOf(adjustments,id));
+                    }
+                }
+                shot.overlays.push_back(std::move(pose));
+            }
             if (!shots.empty()) {
                 const auto& last = shots.back();
                 const bool moved = last.state != shot.state || shot.sourceCount > last.sourceCount;
@@ -811,6 +824,11 @@ void AnimationGraph::rehearsal() {
             const auto& name = text(layers[i],"name");
             ImGui::TextWrapped("%s · %.0f %% · %.2f s",
                                (name.empty() ? text(layers[i],"id") : name).c_str(),pose.weight*100,pose.seconds);
+            if (pose.adjusted.any()) {
+                ImGui::TextWrapped("Ajustes ponderados (antes dos limites do corpo)");
+                for (Index j = 0; j < animation::AdjustmentCount; ++j)
+                    if (pose.adjusted.test(j)) ImGui::TextWrapped("%s: %+.2f",adjustmentLabels[j],pose.adjustments[j]);
+            }
         }
     }
 }
@@ -1886,12 +1904,16 @@ void AnimationGraph::layerForm(Json& layer) {
                 layer["mode"] = mode.id;
                 additive = text(layer,"mode") == "additive";
                 if (additive) layer["reference"] = {{"clip",text(layer,"clip")}};
-                else layer.erase("reference");
+                else {
+                    layer.erase("reference");
+                    layer.erase("adjustments");
+                }
                 touch();
             }
         }
         ImGui::EndCombo();
     }
+    ImGui::SetItemTooltip("Sobrepor não usa referência nem ajustes de rosto e respiração.");
 
     if (additive) {
         auto& reference = layer.at("reference");
@@ -1904,6 +1926,24 @@ void AnimationGraph::layerForm(Json& layer) {
             touch();
         }
         ImGui::SetItemTooltip("A camada soma a diferença entre o clipe e esta pose.");
+
+        ui::band("Rosto e respiração");
+        ImGui::TextWrapped("Ajustes assinados, misturados pelo peso atual da camada. Zero mantém a base do corpo.");
+        for (Index i = 0; i < animation::AdjustmentCount; ++i) {
+            const auto& channel = animation::AdjustmentChannels[i];
+            ImGui::PushID(channel.id);
+            ui::label(adjustmentLabels[i]);
+            float value = static_cast<float>(numberOf(field(layer,"adjustments"),channel.id));
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::SliderFloat("##ajuste",&value,-channel.limit,channel.limit,"%+.2f",ImGuiSliderFlags_AlwaysClamp)) {
+                auto& adjustments = layer["adjustments"];
+                if (adjustments.is_null()) adjustments = Json::object();
+                assign(adjustments,channel.id,value,0.f);
+                if (adjustments.empty()) layer.erase("adjustments");
+                touch();
+            }
+            ImGui::PopID();
+        }
     }
 
     ui::label("Peso máximo");

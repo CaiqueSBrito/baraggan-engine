@@ -27,6 +27,12 @@ FORMAT = 1
 _SCENERY = 'kind', 'color', 'turn', 'lamp', 'angle', 'canopy'
 
 
+def _color(value, owner):
+    if value not in scenery.COLORS:
+        raise Invalid(owner, 'color', f'valor desconhecido: {value}', 'Use ' + ', '.join(scenery.COLORS))
+    return value
+
+
 _HOUSES = {}  # Casas montadas há pouco, por conteúdo: uma edição do bairro costuma mudar uma só.
 
 
@@ -39,12 +45,17 @@ def _house(identifier, spec, path, position, overrides):
     if packed := _HOUSES.get(known):
         return pickle.loads(packed)  # Cópia: quem recebe pode alterar.
     data = None
-    if 'construction' in spec:
+    if spec.keys() & {'construction', 'color'}:
         import construction
         data = house.read_json(path)
-        construction.replace(data, spec['construction'])
+        if 'construction' in spec:
+            construction.replace(data, spec['construction'])
+        if 'color' in spec:
+            data['facade'] = _color(spec['color'], identifier)
     building = house.load(path, identifier, position, data=data, overrides=overrides).building
     building.entities[identifier].components['resource'] = spec['plan']
+    if 'color' in spec:
+        building.entities[identifier].components['color'] = spec['color']
     if path.read_bytes() == raw:
         if len(_HOUSES) >= 32:
             _HOUSES.pop(next(iter(list(_HOUSES))), None)
@@ -60,7 +71,7 @@ def _instance(identifier, spec, directory):
     else:
         allowed = {'id', 'position', 'classification', 'plan', 'size'}
     if classification == 'playable':
-        allowed.update(('overrides', 'construction'))
+        allowed.update(('color', 'overrides', 'construction'))
     elif classification == 'scenery':
         allowed.update(_SCENERY)
     unknown = spec.keys() - allowed
@@ -441,8 +452,8 @@ def edit(buildings, content, action, draft=None, folder=None):
             if row['classification'] == 'street':
                 streets.validate(target, row)
     elif op == 'fields':
-        if playable:
-            raise Invalid(target, 'id', 'casa jogável não tem estes ajustes', 'Edite a casa na Planta e na Cena')
+        if playable and action['fields'].keys() - {'color'}:
+            raise Invalid(target, 'id', 'casa jogável só tem o ajuste de cor', 'Edite o resto na Planta e na Cena')
         street = row['classification'] == 'street'
         # O traçado muda só pela operação path.
         known = tuple(name for name in streets.FIELDS if name != 'path') if street else _SCENERY

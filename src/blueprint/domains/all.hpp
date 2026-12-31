@@ -4,7 +4,11 @@
 #include "../../actors/habitat.hpp"
 #include "../../world/region.hpp"
 #include "veiculo.hpp"
+#if __has_include("inteligencia.hpp")
+#include "inteligencia.hpp"
+#endif
 #include <span>
+#include <string_view>
 
 #include <filesystem>
 #include <initializer_list>
@@ -39,6 +43,7 @@ struct SceneStage {
     const std::vector<Habitat::Member>* creatures = nullptr; // Nulo: vale a lista da cena livre.
     struct VehicleControl* driving = nullptr;
     std::span<const WorldRegion> regions{};
+    std::string_view occurrenceId{}; // ID autoral da ocorrência, não do arquivo nem da partida; copie-o para guardá-lo.
 };
 // Cria o sistema de um domínio e liga o ponteiro dele em Systems. Nunca devolve nulo. O jogo põe o sistema em
 // Systems::domains, avança-o depois dos blueprints e zera o ponteiro ao fechar; numa ocorrência, é ela quem o avança,
@@ -82,6 +87,9 @@ inline constexpr std::initializer_list<OpenDomain> domainOpeners = {
 #if __has_include("som.hpp")
     openSounds,
 #endif
+#if __has_include("inteligencia.hpp")
+    openIntelligence,
+#endif
 #if __has_include("pessoas.hpp")
     openPeople,
 #endif
@@ -104,6 +112,9 @@ inline constexpr std::initializer_list<OpenDomain> occurrenceOpeners = {
 #endif
 #if __has_include("som.hpp")
     openSounds,
+#endif
+#if __has_include("inteligencia.hpp")
+    openIntelligence,
 #endif
 #if __has_include("pessoas.hpp")
     openPeople,

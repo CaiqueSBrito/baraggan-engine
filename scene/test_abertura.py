@@ -12,7 +12,9 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+import climate_assets
 import editor
+import project
 import projects
 
 OPENING = b'\x07\x00\x00\x00abertura binaria'
@@ -78,12 +80,11 @@ class OpeningTests(unittest.TestCase):
         self.log = io.StringIO()
         self.patch(mock.patch.object(sys, 'stderr', self.log))
         self.stale = self.patch(mock.patch.object(editor.pack, 'stale', return_value=[]))
-        self.patch(mock.patch.object(editor.pack, 'build'))
-        self.patch(mock.patch.object(editor.pack, 'cast_pending', return_value=False))
+        self.patch(mock.patch.object(editor.pack, 'refresh_campaign'))
         self.sessions = []
         self.steps, self.job = [OPENING], None
 
-        def session(directory, *, progressive=False):
+        def session(directory):
             current = FakeSession(self.steps, self.job)
             current.view = SimpleNamespace(package=SimpleNamespace(path=directory / 'partida.vig'))
             self.sessions.append(current)
@@ -100,7 +101,8 @@ class OpeningTests(unittest.TestCase):
         parent, self.window = socket.socketpair()
         self.addCleanup(self.window.close)
         self.window.settimeout(10)
-        self.patch(mock.patch.object(editor.ipc, 'launch_channel', return_value=(parent, Process(status))))
+        self.launch_channel = self.patch(mock.patch.object(editor.ipc, 'launch_channel',
+                                                          return_value=(parent, Process(status))))
         self.code = None
 
         def run():
@@ -150,6 +152,47 @@ class OpeningTests(unittest.TestCase):
         self.assertEqual(self.rest(), OPENING + editor.text(''))
         self.assertEqual(self.finish(), 0)
         self.assertEqual(self.sessions[0].asked, ['undo'])
+
+    def test_window_environment_follows_current_project(self):
+        manifest = self.folder / 'projeto.json'
+        data = json.loads(manifest.read_text(encoding='utf-8'))
+        data['clima'] = 'tempo.json'
+        manifest.write_text(json.dumps(data), encoding='utf-8')
+        catalog = self.folder / 'clima' / 'tempo.json'
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        catalog.write_text('{}', encoding='utf-8')
+        folder = self.build / 'clima'
+        folder.mkdir(parents=True, exist_ok=True)
+        filename = 'a' * 64 + '.pan'
+        with (folder / filename).open('wb') as blob:
+            blob.truncate(climate_assets.PAYLOAD_BYTES)
+        index = folder / 'panoramas.json'
+        index.write_text(json.dumps({'formato': 1, 'panoramas': {'ceu': {'arquivo': filename}}}),
+                         encoding='utf-8')
+        second = Path(projects.create('Sem clima', self.root, 'casa')['pasta'])
+        with mock.patch.dict(os.environ, BARAGGAN_CLIMATE_MANIFEST='/outro/indice',
+                             VIGILIA_TEST_SENTINEL='preservado'):
+            with mock.patch.dict(os.environ, UMBRA_PROJECT=str(self.folder)):
+                project.refresh()
+                self.open()
+                self.until('pronto')
+                env = self.launch_channel.call_args.kwargs['env']
+                self.assertEqual(env['BARAGGAN_CLIMATE_MANIFEST'], str(index.resolve()))
+                self.assertEqual(env['VIGILIA_TEST_SENTINEL'], 'preservado')
+                self.send('cancelar')
+                self.assertEqual(self.rest(), b'')
+                self.assertEqual(self.finish(), editor.REOPEN_PROJECTS)
+            with mock.patch.dict(os.environ, UMBRA_PROJECT=str(second)):
+                self.open()
+                self.until('pronto')
+                env = self.launch_channel.call_args.kwargs['env']
+                self.assertNotIn('BARAGGAN_CLIMATE_MANIFEST', env)
+                self.assertEqual(env['VIGILIA_TEST_SENTINEL'], 'preservado')
+                self.assertEqual(os.environ['BARAGGAN_CLIMATE_MANIFEST'], '/outro/indice')
+                self.send('cancelar')
+                self.assertEqual(self.rest(), b'')
+                self.assertEqual(self.finish(), editor.REOPEN_PROJECTS)
+        self.assertEqual(len(self.sessions), 2)
 
     def test_cancel_stops_the_running_preparation(self):
         engine = self.root / 'motor'
@@ -229,6 +272,28 @@ class OpeningTests(unittest.TestCase):
                 self.assertTrue(select.select([self.window], [], [], 10)[0])
                 self.window.close()  # Com a abertura ainda por ler.
                 self.assertEqual(self.finish(), status)
+
+
+@unittest.skipIf(editor.ipc.WINDOWS, 'O descritor herdado é específico de POSIX')
+class ChannelEnvironmentTests(unittest.TestCase):
+    def test_child_inherits_or_receives_explicit_environment(self):
+        code = ('import json, os, socket, sys; '
+                'channel = socket.socket(fileno=int(sys.argv[-1])); '
+                'channel.sendall(json.dumps(os.environ["VIGILIA_TEST_SENTINEL"]).encode()); '
+                'channel.close()')
+        with mock.patch.dict(os.environ, VIGILIA_TEST_SENTINEL='herdado'):
+            for options, expected in (({}, 'herdado'),
+                                      ({'env': dict(os.environ, VIGILIA_TEST_SENTINEL='privado')}, 'privado')):
+                with self.subTest(expected=expected):
+                    channel, process = editor.ipc.launch_channel([sys.executable, '-c', code], '--canal', **options)
+                    try:
+                        with channel:
+                            channel.settimeout(5)
+                            with channel.makefile('rb') as stream:
+                                self.assertEqual(json.load(stream), expected)
+                    finally:
+                        status = editor.ipc.finish_window(process)
+                    self.assertEqual(status, 0)
 
 
 if __name__ == '__main__':

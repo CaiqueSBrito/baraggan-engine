@@ -299,6 +299,85 @@ def _validate_line(prefix, line):
             raise ValueError(f'{prefix}: campo legacy_order de fala inválido')
 
 
+def _validate_interviews(npc_id, name, lines):
+    interviews = [line for line in lines if 'entrevista' in line.get('when', {})]
+    if not interviews:
+        return
+
+    from intelligence_validation import native_id
+
+    by_id = {}
+    for line in lines:
+        if 'id' in line:
+            by_id.setdefault(line['id'], []).append(line)
+
+    def invalid(field, cause, fix):
+        raise Invalid(npc_id, field, cause, fix)
+
+    def account_size(field, title, provenance, text):
+        try:
+            size = len(f'{name} · {title}\nProcedência declarada: {provenance}\n{text}'.encode('utf-8'))
+        except UnicodeEncodeError:
+            invalid(field, 'texto não é UTF-8', 'Use texto UTF-8 válido')
+        if size > 1000:
+            invalid(field, 'registro de entrevista excede 1000 bytes', 'Reduza os textos do registro')
+
+    required = {'fala', 'modo', 'procedencia'}
+    allowed = required | {'perfil', 'disposicao', 'prova', 'fonte', 'confianca_min'}
+    modes = ('direta', 'relato', 'desconhece', 'omite', 'engano')
+    for line in interviews:
+        where = 'when.entrevista'
+        policy = line['when']['entrevista']
+        if not isinstance(policy, dict) or set(policy) != {'fato', 'variantes'}:
+            invalid(where, 'política com campos inválidos', 'Use exatamente fato e variantes')
+        key(policy['fato'], npc_id, f'{where}.fato')
+        if 'id' not in line or len(by_id[line['id']]) != 1:
+            invalid(where, 'pergunta sem ID explícito único', 'Informe um ID exclusivo para a pergunta')
+        title = line.get('title')
+        if not _is_valid_text(title):
+            invalid(where, 'pergunta sem título', 'Informe um título não vazio')
+        variants = policy['variantes']
+        if not isinstance(variants, list) or not variants:
+            invalid(where, 'lista de variantes inválida', 'Informe ao menos uma variante')
+        account_size(where, title, 'Fonte não declarada', line['text'])
+        seen = set()
+        for index, variant in enumerate(variants):
+            field = f'{where}.variantes[{index}]'
+            if not isinstance(variant, dict) or not required <= variant.keys() or not variant.keys() <= allowed:
+                invalid(field, 'variante com campos inválidos', 'Informe fala, modo e procedencia e apenas os campos permitidos')
+            for part in required | (variant.keys() & {'perfil', 'disposicao', 'prova', 'fonte'}):
+                if not _is_valid_text(variant[part]):
+                    invalid(f'{field}.{part}', 'texto inválido', 'Informe texto não vazio')
+            speech_id = variant['fala']
+            if speech_id in seen:
+                invalid(f'{field}.fala', 'fala repetida na política', 'Use uma fala diferente por variante')
+            seen.add(speech_id)
+            matches = by_id.get(speech_id, [])
+            if len(matches) != 1 or matches[0].get('title'):
+                invalid(f'{field}.fala', 'referência de fala inválida', 'Use o ID único de uma fala sem título deste morador')
+            mode = variant['modo']
+            if mode not in modes:
+                invalid(f'{field}.modo', 'modo desconhecido', f'Use {", ".join(modes)}')
+            if 'perfil' in variant:
+                key(variant['perfil'], npc_id, f'{field}.perfil')
+            if 'disposicao' in variant and variant['disposicao'] not in blueprint.moods():
+                invalid(f'{field}.disposicao', 'expressão desconhecida', f'Use {", ".join(blueprint.moods())}')
+            if 'fonte' in variant:
+                if mode != 'relato':
+                    invalid(f'{field}.fonte', 'fonte permitida apenas em relato', 'Remova a fonte ou use relato')
+                native_id(variant['fonte'], npc_id, f'{field}.fonte')
+            if 'confianca_min' in variant:
+                if mode == 'desconhece':
+                    invalid(f'{field}.confianca_min', 'limiar incompatível com desconhece', 'Remova o limiar')
+                try:
+                    confidence = _finite_number(variant['confianca_min'], npc_id, f'{field}.confianca_min')
+                except ValueError:
+                    invalid(f'{field}.confianca_min', 'número inválido', 'Use um número finito de 0 a 1')
+                if not 0 <= confidence <= 1:
+                    invalid(f'{field}.confianca_min', 'valor fora do intervalo', 'Use um número de 0 a 1')
+            account_size(field, title, variant['procedencia'], matches[0]['text'])
+
+
 def _validate_objects(doc, objects):
     if not isinstance(objects, dict):
         raise ValueError('Bloco de objetos vazios inválido')
@@ -377,11 +456,13 @@ def _validate_rules(doc, rules):
                 doc.buildings[root].entities[root].components['classification'] != 'playable'):
             raise ValueError(f'{name}: regra fora de casa jogável')
         key(local, name)
-        _finish_object(rule, name, 'rules', ('name', 'auto'), required=True)
+        _finish_object(rule, name, 'rules', ('name', 'auto', 'free'), required=True, optional=('free',))
         if not _is_valid_text(rule['name']):
             raise ValueError(f'{name}: nome de regra inválido')
         if not isinstance(rule['auto'], bool):
             raise ValueError(f'{name}: auto inválido (esperado verdadeiro ou falso)')
+        if 'free' in rule and not isinstance(rule['free'], bool):
+            raise ValueError(f'{name}: free inválido (esperado verdadeiro ou falso)')
         result[name] = dict(kind='regra', name=rule['name'])
     return result
 
@@ -521,6 +602,7 @@ def _validate_npcs(doc, npcs):
         if not isinstance(categories, list):
             raise ValueError(f'{npc_id}: lista de categorias inválida')
         seen_categories = set()
+        all_lines = []
         for category in categories:
             if not isinstance(category, dict):
                 raise ValueError(f'{npc_id}: categoria inválida')
@@ -536,12 +618,15 @@ def _validate_npcs(doc, npcs):
                 raise ValueError(f'{npc_id}/{cat_name}: lista de falas inválida')
             for line in lines:
                 _validate_line(f'{npc_id}/{cat_name}', line)
+                all_lines.append(line)
         if 'uncategorized' in npc:
             uncategorized = npc['uncategorized']
             if not isinstance(uncategorized, list):
                 raise ValueError(f'{npc_id}: lista de falas sem categoria inválida')
             for line in uncategorized:
                 _validate_line(f'{npc_id}/sem categoria', line)
+                all_lines.append(line)
+        _validate_interviews(npc_id, name, all_lines)
         result[npc_id] = dict(kind='npc', name=name, position=pos, yaw=yaw, height=height, radius=radius)
     return result
 
@@ -786,6 +871,11 @@ def _copy_lines(lines):
         item = deepcopy(line)
         item.pop('legacy_order', None)
         item.pop('id', None)
+        when = item.get('when')
+        if isinstance(when, dict) and 'entrevista' in when:
+            del when['entrevista']
+            if not when:
+                del item['when']
         copied.append(item)
     return copied
 
@@ -1064,7 +1154,7 @@ def validate_finishes(doc, d, items, *, layers=None, root=None):
             _finish_controls(item['distances'], owner, 'finishes.distances', _DISTANCE_FIELDS)
 
 
-def validate(doc, d, *, layers=None):
+def validate(doc, d, *, layers=None, check_perception=True):
     items = entities(doc, d)
     _validate_devices(doc, d, items)
     _validate_properties(d.get('properties', {}), items)
@@ -1079,7 +1169,7 @@ def validate(doc, d, *, layers=None):
     if 'life' in d:
         life.validate(d['life'])
     validate_finishes(doc, d, items, layers=layers)
-    blueprint.validate(d, items)
+    blueprint.validate(d, items, check_perception=check_perception)
     library_blueprints.validate(d)
     resources = {e['resource'] for e in originals(doc).values() if e['kind'] == 'asset'} | d['imports'].keys()
     for name, prefab in d['prefabs'].items():
@@ -1104,14 +1194,14 @@ def validate(doc, d, *, layers=None):
                     raise ValueError(f'{name}: tipo de aparelho inválido no prefab para {part}: {kind!r}')
         chosen = _finish_object(prefab.get('acoustics', {}), name, 'acoustics')
         _validate_acoustics({'local/'+part: material for part, material in chosen.items()}, local)
-        blueprint.validate(dict(d, bindings=prefab['bindings']), local)
+        blueprint.validate(dict(d, bindings=prefab['bindings']), local, check_perception=check_perception)
     return items
 
 
-def load(path, neighborhood=False):
+def load(path, neighborhood=False, *, check_perception=True):
     doc = editing.Document(path, neighborhood)
     d = contents(doc.data)
-    return d, validate(doc, d), revision(doc)
+    return d, validate(doc, d, check_perception=check_perception), revision(doc)
 
 
 def affected(old, new):
@@ -1230,10 +1320,11 @@ def _arrange(doc, d, root, action):
             if not _is_valid_text(action['name']):
                 raise ValueError(f'{owner}: informe o nome da regra')
             rule['name'] = action['name'].strip()
-        if 'auto' in action:
-            if not isinstance(action['auto'], bool):
-                raise ValueError(f'{owner}: auto inválido (esperado verdadeiro ou falso)')
-            rule['auto'] = action['auto']
+        for field in ('auto', 'free'):
+            if field in action:
+                if not isinstance(action[field], bool):
+                    raise ValueError(f'{owner}: {field} inválido (esperado verdadeiro ou falso)')
+                rule[field] = action[field]
         return []
     if op == 'property':
         owner, name = action.get('id'), action.get('name')

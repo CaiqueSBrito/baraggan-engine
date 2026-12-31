@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -77,6 +78,8 @@ public:
     double seconds() const { return double(state.elapsed)*clockScale; }
     double played() const { return double(state.elapsed) - clockJumps_; }
     virtual void skip(double gameSeconds);
+    void sampleRain(double total, bool align = false);
+    bool tracksRain() const noexcept { return rainAligned_; }
     double step() const { return step_; } // Ver Clock::step.
     double startSecond() const { return startSeconds; }
     // Moradores do elenco, mortos e criaturas, para os alvos dos blueprints.
@@ -150,6 +153,8 @@ public:
         return std::exchange(ticket_,{});
     }
     void finishSave(Exploration&, const Ticket&, const std::string& problem);
+    // Efeitos que o quadro normal ainda precisa aplicar antes de capturar sem flush.
+    virtual bool capturePending() const noexcept { return false; }
     // Antes de guardar o mundo: o que já aconteceu entra no estado.
     void settle(Exploration& player, Audio& audio, Incident& incident) { flush(player,audio,incident); }
     bool casts(std::string_view npc) const { return resident(npc) >= 0; } // Este NPC é um morador do elenco.
@@ -183,6 +188,7 @@ public:
     static constexpr float cabEyes = 1.48f; // Metros do assento da cabine aos olhos.
     Outcome outcome() const;
     bool finished() const { return systems_ && !story().result().empty(); }
+    int due() const; // O que o resultado paga; em aberto ou no fracasso, nada.
     virtual double fact(std::string_view name) const; // Ver partida.dado.
     bool recordPayment(int) const;            // Põe o recebido já no arquivo; falso: não deu para gravar.
     virtual const char* speech() const { return nullptr; } // A fala de `state.speaking`; nulo: ninguém fala.
@@ -288,11 +294,12 @@ protected:
     virtual void resumed(Exploration&) {} // A sessão carregada já é a partida.
     // O que ele conta ao canal local.
     virtual int interviews(int /*slot*/) const { return 0; }
-    virtual int payout() { return spec_.payout(state.damaged); }
+    virtual int payout() { return due(); }
     virtual std::vector<std::string> evidence() const;
     virtual Gate topicGate(const nlohmann::json&) const { return {"section", true, ""}; }
     virtual std::vector<Requirement> lineRequirements(std::string_view /*npcId*/, const nlohmann::json& /*when*/) { return {}; }
     virtual std::vector<Requirement> successRequirements();
+    bool allowsRecord(std::string_view kind, std::string_view id) const override;
 
     // Personagem mais próximo no raio, até limit; -1 quando não há.
     std::pair<int,float> figure(glm::vec3 origin, glm::vec3 direction, float limit) const;
@@ -319,8 +326,9 @@ protected:
     const Thing* castOf(int resident) const; // O NPC da planta que ele é; nulo: não há.
     size_t creatureCount() const;
     // Ocorrência sem moradores: o desfecho vem dos vestígios do manifesto.
-    int received() const; // O que o jogador já recebeu, em reais.
+    int received() const; // O que o jogador já recebeu.
     bool collected(std::size_t trace) const;
+    bool traceAvailable(std::size_t index) const;
     std::size_t tracesCollected() const;
 
     Items& items() const { return *systems_->items; }
@@ -336,6 +344,11 @@ protected:
     void unequip();
 
     const Room& room_;
+    struct TraceRain { std::size_t index; double dose = 0.; bool exposedWhenSaved = false; };
+    std::vector<TraceRain> traceRain_;
+    std::optional<double> lastRain_;
+    std::size_t traceTotal_ = 0;
+    bool hasTraceGroups_ = false, rainAligned_ = false;
     Systems* systems_ = nullptr; // Os da cena, desde `arrive`.
     const Exploration* player_ = nullptr;
     OccurrenceSpec spec_;      // manifesto da ocorrência: relógio, pagamento e pontos da casa

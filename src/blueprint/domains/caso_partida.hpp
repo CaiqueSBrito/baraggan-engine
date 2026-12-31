@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <map>
 #include <set>
 #include <string>
@@ -69,6 +70,12 @@ public:
     Receipt receive(std::string_view receipt, double value) override;
     bool resuming() const override { return resuming_; }
     void store(const Ticket& ticket, bool saving) override;
+    std::optional<InterviewSpeech> interviewSpeech(std::string_view npcId, std::string_view topicId) const override;
+    bool interviewActive(std::uint64_t serial) const override;
+    void interviewStarted(std::uint64_t serial, std::string_view text) override;
+    void interviewEnded(std::uint64_t serial, bool natural) override;
+    bool speakInterview(std::string_view npcId, std::string_view lineId, std::string_view text,
+                        float seconds, std::uint64_t serial) override;
 
     // Depois dos blueprints deste quadro. Pode rodar nós, que chamam as funções acima.
     void advance();
@@ -105,6 +112,8 @@ private:
 
     std::vector<Topic> allTopics(std::string_view npc) const;
     bool topicVisible(std::string_view npcId, const Topic& one) const;
+    bool interviewPresent() const;
+    void chooseInterview(const Topic&, const nlohmann::json& policy);
     void emit(std::string_view event, bool said);
     void clear();
     void pace(double times, std::optional<double> until);
@@ -119,6 +128,16 @@ private:
     std::string section_, answer_;
     int focus_ = -1;
     std::string speaker_, topic_, speech_; // O último assunto escolhido, até o fim da fala.
+    using TestimonyId = std::array<std::string, 3>;
+    std::set<TestimonyId> confirmed_;
+    struct Interview {
+        enum class Phase { Selected, Speaking, Completed, Interrupted };
+        std::uint64_t serial;
+        std::string line, title, provenance, grants;
+        Phase phase{Phase::Selected};
+    };
+    std::optional<Interview> interview_;
+    std::uint64_t interviewSerial_{};
     bool started_ = false;
     std::string objective_, objectiveAction_;
     std::vector<Lesson> lessons_;

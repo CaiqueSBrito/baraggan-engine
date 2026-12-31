@@ -36,7 +36,16 @@ struct VehicleView {
     float tailgate = 0, wiper = 0;      // De 0 a 1.
     float speed = 0, rpm = 0; // m/s com sinal e rotação do motor.
     bool power = false, headlights = false, brake = false, reverse = false;
+    bool hazardFlash = false; // Só o lampejo da peça; não projeta feixe de farol.
     bool operator==(const VehicleView&) const = default;
+};
+enum class WeatherPeriod;
+// Amostra do quadro: vento X/Z e rajada em m/s, visibilidade em m; hour é a hora do calendário da partida.
+struct ViewWeather {
+    glm::vec2 wind;
+    float gust, cloud, visibility, temperature, electrical, surfaceWater, moonLight, hour;
+    int month, day;
+    WeatherPeriod period;
 };
 struct View {
     glm::vec3 eye, forward;
@@ -56,6 +65,7 @@ struct View {
     glm::vec3 daylight{1,0,0}; // Pesos lineares: dia, entardecer, noite.
     double time = 0;
     float rain = 0, wetness = 0, lightning = 0;
+    std::optional<ViewWeather> climate;
     Upscale upscale = Upscale::Off;
     glm::uvec2 area{}; // Tamanho em pixels da imagem da cena no editor; zero = janela inteira.
     bool autoExposure = true;

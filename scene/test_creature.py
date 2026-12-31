@@ -22,7 +22,8 @@ SOURCES = ('src/actors/creature.cpp', 'src/actors/creature_species.cpp', 'src/wo
 # Fontes do blueprint: src/blueprint/blueprint*.cpp e os nós src/blueprint/nodes/*.cpp, em ordem e relativas à engine.
 BLUEPRINT = tuple(sorted(
     [*(p.relative_to(ENGINE).as_posix() for p in (ENGINE / 'src/blueprint').glob('blueprint*.cpp')),
-     *(p.relative_to(ENGINE).as_posix() for p in (ENGINE / 'src/blueprint/nodes').glob('*.cpp'))]))
+     *(p.relative_to(ENGINE).as_posix() for p in (ENGINE / 'src/blueprint/nodes').glob('*.cpp')),
+     'src/intelligence/decision.cpp', 'src/intelligence/package.cpp']))
 
 
 def compile_probe(folder, sources=SOURCES, flags=(), libraries=()):
@@ -173,6 +174,57 @@ class CreatureTests(unittest.TestCase):
 
     def distance(self, frame, x, z):
         return math.hypot(frame['pes'][0] - x, frame['pes'][2] - z)
+
+    def test_weather_changes_a_route_only_for_the_matching_sense(self):
+        floor = [-8, -8, 8, 8, -.2, 0]
+        street = dict(corpos=[], lajes=[floor], zonas=[])
+        sheltered = dict(corpos=[], lajes=[floor, [-8, -8, 8, 8, 3, 3.15]], zonas=[])
+
+        def observe(organ, emission, climate, room=street):
+            when, conduct = ('som', 'investigar_som') if organ['id'] in ('audicao', 'vibracao') else ('presenca', 'aproximar')
+            species = hound(sentidos=[organ], memoria=dict(guarda=[], segundos=0.),
+                            comportamentos=acts((when, conduct)))
+            species['corpo']['partes'] = [part('cabeca', dependem=[needs('sentido', organ['id'])])]
+            step = dict(clima=climate, presencas=[someone(3, 0, **{organ['id']: emission})])
+            return self.frames(species, [step], room=room)[0]
+
+        def detected(frame, sense_id):
+            self.assertEqual([p['sentido'] for p in frame['percebe']], [sense_id])
+            self.assertEqual(frame['decisao'], 'investigar_som' if sense_id in ('audicao', 'vibracao') else 'aproximar')
+
+        def missed(frame):
+            self.assertFalse(frame['percebe'])
+            self.assertEqual(frame['decisao'], 'rotina')
+
+        smell = sense('olfato', reach=10., threshold=.19)
+        detected(observe(smell, .5, dict(ventoX=-8)), 'olfato')
+        missed(observe(smell, .5, dict(ventoX=8)))
+
+        vibration = sense('vibracao', reach=10., threshold=.05)
+        vibration_upwind = observe(vibration, .5, dict(ventoX=-8, chuva=1))
+        vibration_downwind = observe(vibration, .5, dict(ventoX=8, chuva=1))
+        detected(vibration_upwind, 'vibracao')
+        detected(vibration_downwind, 'vibracao')
+        self.assertAlmostEqual(vibration_upwind['percebe'][0]['forca'],
+                               vibration_downwind['percebe'][0]['forca'])
+
+        hearing = sense('audicao', reach=10., threshold=.12)
+        dry_hearing = observe(hearing, .45, dict(ventoX=-8))
+        dry_hearing_reverse = observe(hearing, .45, dict(ventoX=8))
+        detected(dry_hearing, 'audicao')
+        detected(dry_hearing_reverse, 'audicao')
+        self.assertEqual(dry_hearing['percebe'], dry_hearing_reverse['percebe'])
+        missed(observe(hearing, .45, dict(chuva=1)))
+        detected(observe(hearing, .45, dict(chuva=1), sheltered), 'audicao')
+
+        sight = sense('visao', reach=20., threshold=.12, through=False)
+        clear_sight = observe(sight, .7, dict(ventoX=-8, visibilidade=1500))
+        clear_sight_reverse = observe(sight, .7, dict(ventoX=8, visibilidade=1500))
+        detected(clear_sight, 'visao')
+        detected(clear_sight_reverse, 'visao')
+        self.assertEqual(clear_sight['percebe'], clear_sight_reverse['percebe'])
+        missed(observe(sight, .7, dict(visibilidade=6)))
+        detected(observe(sight, .7, dict(visibilidade=6), sheltered), 'visao')
 
     def test_two_species_made_of_data_share_the_room(self):
         run = self.play([hound(), whisper()], [
@@ -398,13 +450,13 @@ class CreatureTests(unittest.TestCase):
         self.assertIn('Cair', [f['decisao'] for f in frames])
         self.assertEqual([kept['quadros'], kept['estados']], [reloaded['quadros'], reloaded['estados']])
 
-    def test_hunting_round_a_corner_over_a_slick_takes_longer(self):
+    def test_investigating_round_a_corner_over_a_slick_takes_longer(self):
         # Parede de x -4 a 1: a ponta em x 1 é a quina, e a mancha de slip 1 a cobre.
         room = dict(corpos=[[-4, 0, -.1, 1, 1.5, .1]], lajes=[[-5, -5, 5, 5, -.12, 0]], zonas=[[-5, -5, 5, 5, 0]])
         slick = [[1, 0, 0, 1.5, 1.]]
 
         def chase(pace, slicks=()):
-            species = hound(comportamentos=[dict(quando='presenca', fazer='cacar', ritmo=pace)])
+            species = hound(comportamentos=[dict(quando='som', fazer='investigar_som', ritmo=pace)])
             steps = [dict(vezes=240, presencas=[someone(3, 2, audicao=1.)])]
             return self.frames(species, steps, beings=[being('cao', (-3, 0, -2))], room=room | dict(manchas=slicks))
 
@@ -419,7 +471,7 @@ class CreatureTests(unittest.TestCase):
             return None
 
         dry, wet = chase(2.2), chase(2.2, slick)
-        self.assertEqual(dry[10]['decisao'], 'cacar')
+        self.assertEqual(dry[10]['decisao'], 'investigar_som')
         self.assertIsNotNone(arrival(dry))
         self.assertIsNotNone(arrival(wet))
         self.assertGreater(passing(dry), 1.)
@@ -427,6 +479,57 @@ class CreatureTests(unittest.TestCase):
         self.assertGreater(arrival(wet), arrival(dry))
         self.assertEqual(wet, chase(2.2, slick))
         self.assertEqual(chase(1.), chase(1., slick))
+
+    def test_noise_does_not_turn_a_heard_body_into_a_target(self):
+        species = hound(memoria=dict(guarda=['som', 'posicao', 'ameaca', 'habito'], segundos=2.),
+                        comportamentos=acts(('presenca', 'reconhecer_ameaca'), ('presenca', 'cacar'), ('som', 'investigar_som')))
+        for strength in (.3, .8):
+            with self.subTest(strength=strength):
+                frames = self.frames(species, [dict(vezes=35, presencas=[someone(-2, 0, audicao=strength)])])
+                self.assertEqual({f['decisao'] for f in frames}, {'investigar_som'})
+                self.assertEqual({m['guarda'] for f in frames for m in f['memoria']}, {'som'})
+                self.assertFalse(self.events(frames, 'anuncio'))
+                self.assertLess(self.distance(frames[-1], -2, 0), self.distance(frames[0], -2, 0))
+
+    def test_hidden_target_does_not_update_a_copied_point(self):
+        species = hound(sentidos=[sense('visao', reach=5.25, angle=180., through=False)],
+                        memoria=dict(guarda=['posicao'], segundos=2.),
+                        comportamentos=acts(('visao', 'cacar')))
+        room = dict(corpos=[[0, 0, -3, .4, 3, 3]], lajes=[[-9, -5, 6, 5, -.2, 0]], zonas=[])
+        beings = [being('cao', (-1.5, 0, -2.75), direcao=0.),
+                  being('cao', (-7, 0, -2.75), id='controle', direcao=0.)]
+        p0, p3 = [-1.5, .75, -.75], [-2.5, .75, 1.25]
+        token, hidden_ticks = 101, 65
+
+        def show(point, **step):
+            return dict(presencas=[dict(id=2, identidade=token, ponto=point, emite=dict(visao=1.))], **step)
+
+        for hidden in ([2, 0, 1], [2, 0, -1]):
+            with self.subTest(hidden=hidden):
+                steps = [show(p0), show(hidden, vezes=hidden_ticks), show(p3, vezes=12)]
+                observed, control = zip(*self.play(species, steps, beings=beings, room=room)['quadros'])
+                seen, obscured, found = observed[0], observed[1:1+hidden_ticks], observed[1+hidden_ticks:]
+                for frame, point in ((seen, p0), (found[0], p3)):
+                    self.assertIn((token, 'visao', point),
+                                  [(p['fonte'], p['sentido'], p['ponto']) for p in frame['percebe']])
+                    self.assertEqual((frame['decisao'], frame['decisao_fonte'], frame['decisao_ponto']),
+                                     ('cacar', token, point))
+
+                self.assertFalse(any(f['percebe'] for f in obscured))
+                self.assertFalse(any(f['percebe'] for f in control))
+                self.assertEqual({f['decisao'] for f in control}, {'rotina'})
+                search = [f for f in obscured if f['decisao'] == 'cacar']
+                self.assertTrue(search)
+                self.assertEqual([f['decisao'] for f in obscured],
+                                 ['cacar'] * len(search) + ['rotina'] * (hidden_ticks - len(search)))
+                self.assertEqual(obscured[-1]['decisao'], 'rotina')
+                for frame in search:
+                    self.assertEqual((frame['decisao_fonte'], frame['decisao_ponto']), (token, p0))
+                # P0 exige avançar em z; P1 e P2 ficariam do outro lado, em x positivo.
+                self.assertGreater(search[-1]['pes'][2] - seen['pes'][2], 1.)
+                self.assertLess(max(abs(f['pes'][0] - seen['pes'][0]) for f in search), .05)
+                self.assertLess(self.distance(search[-1], p0[0], p0[2]), .6)
+                self.assertLess(found[-1]['pes'][0], obscured[-1]['pes'][0])
 
     def test_without_the_sense_it_does_not_go_to_the_player(self):
         steps = [dict(vezes=60, presencas=[someone(-1, 0)])]
@@ -436,6 +539,34 @@ class CreatureTests(unittest.TestCase):
         self.assertLess(self.distance(sighted[-1], -1, 0), 1.5)
         self.assertEqual({frame['decisao'] for frame in blind}, {'rotina'})
         self.assertEqual(blind[-1]['pes'], blind[0]['pes'])
+
+    def test_vision_keeps_identity_after_slot_is_reused(self):
+        species = hound(sentidos=[sense('visao', through=False)],
+                        memoria=dict(guarda=['posicao', 'ameaca'], segundos=2.),
+                        comportamentos=acts(('luz', 'reconhecer_ameaca')))
+        a = dict(id=2, identidade=101, ponto=[-2, 1, 0], emite=dict(visao=1.))
+        b = a | dict(identidade=102, ponto=[-2, 1, .75])
+        returned = a | dict(id=3, ponto=[-1.5, 1, -.75])
+        # Só a primeira aparição autoriza reconhecer uma ameaça nova.
+        steps = [dict(luz=.9, presencas=[a]), dict(), dict(presencas=[b]), dict(presencas=[returned])]
+
+        def fact(keep, source):
+            return keep, 'visao', source['identidade'], source['ponto']
+
+        a_facts = [fact('posicao', a), fact('ameaca', a)]
+        b_position = fact('posicao', b)
+        expected = [a_facts, a_facts, [*a_facts, b_position],
+                    [fact('posicao', returned), fact('ameaca', returned), b_position]]
+        for reload in (False, True):
+            with self.subTest(reload=reload):
+                frames = self.frames(species, steps, reload=reload)
+                self.assertEqual(frames[0]['decisao'], 'reconhecer_ameaca')
+                for index, (frame, source, facts) in enumerate(zip(frames, (a, None, b, returned), expected, strict=True)):
+                    with self.subTest(step=index):
+                        self.assertEqual([(p['sentido'], p['fonte'], p['ponto']) for p in frame['percebe']],
+                                         [] if source is None else [('visao', source['identidade'], source['ponto'])])
+                        self.assertCountEqual([(m['guarda'], m['sentido'], m['fonte'], m['ponto']) for m in frame['memoria']],
+                                              facts)
 
     def test_senses_respect_walls_angle_range_and_threshold(self):
         def perceives(organ, x, z, **emits):
@@ -649,6 +780,13 @@ class CreatureTests(unittest.TestCase):
         self.assertEqual([e['presenca'] for e in self.events(frames, 'alimento')], [0])
         self.assertFalse(self.events(frames, 'anuncio'))
 
+    def test_patrol_climbs_and_descends_a_slope(self):
+        species = hound(comportamentos=[], rotina=[dict(acao='rondar', segundos=60.)])
+        slope = dict(corpos=[], lajes=[[-14, -14, 14, 14, -20, -19.9]], zonas=[], rampa=.3)
+        dog = being('cao', (0, 0, 0), territorio=dict(centro=[0, 0, 0], raio=8.))
+        heights = [f['pes'][1] for f in self.frames(species, [dict(vezes=1800)], beings=[dog], room=slope)]
+        self.assertGreater(max(heights) - min(heights), 1)
+
     def test_vig_001_runs_from_its_file(self):
         species = json.loads((project.CREATURES / 'vig-001.json').read_text(encoding='utf-8'))
         beings = [being('vig-001', (-3, 0, 0))]
@@ -661,6 +799,9 @@ class CreatureTests(unittest.TestCase):
         self.assertFalse(self.events(calm, 'anuncio'))
         angry = self.frames(species, [dict(vezes=60, presencas=close, acoes=[hurt('membrana-esquerda', .58)])], beings=beings)
         self.assertEqual(angry[0]['sentidos']['audicao'], .5)
+        warnings = self.events(angry, 'anuncio')
+        self.assertTrue(warnings)
+        self.assertTrue(all(e['presenca'] == -1 for e in warnings))
         self.assertTrue(self.events(angry, 'contato'))
         self.assertFalse(self.frames(species, [dict(acoes=[dict(op='hospedeiro', criatura=0)])], beings=beings)[0]['viva'])
         self.assertFalse(self.frames(species, [dict(acoes=[hurt('nodulo', 1.)])], beings=beings)[0]['viva'])

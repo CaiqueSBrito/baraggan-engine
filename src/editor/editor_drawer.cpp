@@ -140,7 +140,17 @@ void Editor::importWindow() {
 
 void Editor::useLibrary(Json action, const View& view) {
     const std::string op = action.at("op");
+    if (op == "intelligence") {
+        request("intelligence",house,action.at("request"));
+        return;
+    }
     if (op == "vehicle_pick") return importModel("vehicle");
+    if (op == "vehicle_arrival") {
+        go(Space::Occurrences);
+        if (occurrences.active()) occurrences.select("/abertura/olho");
+        workspace.drawerOpen = false;
+        return;
+    }
     if (op == "animation_pick") return importModel(action.at("target"));
     if (op == "animation") {
         request("animation",house,action.at("request"));

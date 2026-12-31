@@ -1,6 +1,6 @@
 """Compila retângulos medidos pelos eixos das paredes, em metros."""
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from math import cos, isclose, radians, sin
@@ -10,7 +10,7 @@ import sys
 import grounds
 import partitions
 from architecture import (_Wall, _Door, _door, _window, _wall_finish, _room_trim, _electrical, _WALL_DEPTH,
-                          _HEIGHT, _WINDOW_WIDTH, _SILL, _WINDOW_HEAD, _DOOR_HEAD, _CASING, _JAMB, _ARCH_TRIM)
+                          _HEIGHT, _WINDOW_WIDTH, _SILL, _WINDOW_HEAD, _DOOR_HEAD, _CASING, _JAMB, _ARCH_TRIM, _SKIN, FACADE)
 from structure import Building, Invalid, bounds, intersects, key, number, vector
 
 
@@ -27,6 +27,7 @@ class Plan:
     panes: list = field(default_factory=list)
     curtains: list = field(default_factory=list)
     entrances: list = field(default_factory=list)
+    facade: str = FACADE + 'limewash'  # Material de toda a face externa: paredes, empenas e muro do lote.
     outlines: tuple = ()  # Contorno externo de cada pavimento, em retângulos.
     damage: dict = field(default_factory=lambda: dict(hits=[], unsupported=[]))
 
@@ -37,6 +38,19 @@ class Plan:
     def light_volumes(self):
         """Limites de cada grade de luz: numa planta só, a da casa."""
         return [self.light_limits()]
+
+
+def _skin_end(plan, wall, u, step, half, level):
+    """Até onde vai o revestimento externo na ponta `u`; `step` aponta para fora do trecho."""
+    def room(d):
+        x, _, z = wall.point(u + .2*step, 0, d)
+        return any(x0 < x < x1 and z0 < z < z1 for _, x0, z0, x1, z1, y in plan.zones if y == level)
+
+    if room(-_WALL_DEPTH-.2):
+        return u - half*step  # Canto para dentro: para na parede que cruza.
+    if room(.2):
+        return u  # A fachada segue reta: o trecho vizinho começa aqui.
+    return u + (half + (_SKIN if wall.ux else 0))*step
 
 
 def _wall(plan, segment, floors, ceilings, crossings):
@@ -76,6 +90,10 @@ def _wall(plan, segment, floors, ceilings, crossings):
     wall = _Wall(line - uz*thickness/2 if uz else 0, line + ux*thickness/2 if ux else 0, ux, uz,
                  *trimmed, settings.get('material', 'limewash' if ux else 'sage'), level,
                  thickness, height, 2*inset if ux else 0, corner, segment.edited, joins, loose)
+    if exterior:
+        halves = (inset, inset) if ux else (first, last)
+        wall = replace(wall, facade=plan.facade, skin=(_skin_end(plan, wall, start, -1, halves[0], level),
+                                                       _skin_end(plan, wall, end, 1, halves[1], level)))
     openings = settings.keys() & {'window', 'door', 'arch'}
     if len(openings) > 1:
         raise Invalid(owner, 'opening', 'mais de um vão no trecho', 'Escolha door, arch ou window')
@@ -300,6 +318,7 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
     base = building.add('foundation', 'foundation')
     initial = data.get('stairs')
     plan = Plan(building, vector(initial, identifier, 'stairs', 4) if initial is not None else None)
+    plan.facade = FACADE + key(data.get('facade', 'limewash'), identifier, 'facade')
     boxes = plan.boxes
     flights = {} if plan.stairs is None else {0: plan.stairs}
     extra = data.get('extraStairs', [])
@@ -513,7 +532,7 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
     if not grounds.fits(plan.outlines):
         raise Invalid(identifier, 'rooms.rect', 'cômodo fora do terreno',
                       'Deixe meio metro livre até os muros: X de {} a {} m e Z de {} a {} m'.format(*grounds.ROOMS))
-    lot, outdoor_assets = grounds.build(plan.outlines, plan.entrances)
+    lot, outdoor_assets = grounds.build(plan.outlines, plan.entrances, plan.facade)
     plan.assets.extend(outdoor_assets)
     boxes.extend(lot)
     for item in lot:

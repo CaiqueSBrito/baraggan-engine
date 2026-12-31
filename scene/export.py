@@ -9,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from host import ENGINE_EXE, WINDOWS
+import climate_assets
 import play
 import project
 from structure import Invalid
@@ -26,6 +27,7 @@ export LD_LIBRARY_PATH="$here/motor/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 if [ -f "$here/motor/modulo.so" ]; then
     set -- --modulo "$here/motor/modulo.so" "$@"
 fi
+unset BARAGGAN_CLIMATE_MANIFEST
 exec "$here/motor/vigilia-engine" --jogo "$here/dados/jogo.json" "$@"
 '''
 
@@ -80,8 +82,60 @@ def _motor(target):
             _copy(source, target / 'licencas' / name)
 
 
-def _data(game, source, target):
+def _climate(source, target):
+    if project.climate_path() is None:
+        return
+    try:
+        files = climate_assets.published_files(source / 'clima' / 'panoramas.json')
+        for part in (*files[1:], files[0]):
+            _copy(part, target / 'clima' / part.name)
+        climate_assets.published_files(target / 'clima' / 'panoramas.json')
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        raise Invalid('export', 'clima',
+                      f'panoramas climáticos publicados indisponíveis ou incompletos: {error}',
+                      'Prepare os panoramas do projeto com climate prepare e exporte de novo.') from error
+
+
+def _published_intelligence() -> bytes | None:
+    import intelligence_source
+
+    paths = intelligence_source.source_files()
+    try:
+        try:
+            paths[0].parent.lstat()
+        except FileNotFoundError:
+            return None
+
+        import editing
+        import pack
+
+        with editing.authoring_lock(paths[0].parent):
+            present = []
+            for path in paths:
+                try:
+                    path.lstat()
+                    present.append(True)
+                except FileNotFoundError:
+                    present.append(False)
+            if not any(present):
+                return None
+            if not all(present):
+                raise FileNotFoundError('fonte de inteligência incompleta')
+            snapshot = intelligence_source.read_source(paths)
+            publication = pack.intelligence_publication()
+            if publication is None or publication['snapshot'] != snapshot:
+                raise FileNotFoundError('publicação ausente ou desatualizada')
+            return publication['payload']
+    except OSError as error:
+        raise Invalid('export', 'inteligencia', str(error),
+                      'Publique a inteligência aprovada e exporte novamente.',
+                      code='intelligence_export_unpublished') from error
+
+
+def _data(game, source, target, *, animation=None):
     """Copia pacotes e manifestos citados no jogo e reescreve os caminhos para a pasta nova."""
+    payload = _published_intelligence()
+
     def package(relative, folder):
         origin = (source / relative).resolve()
         if folder != target or not (target / 'casa.vig').is_file():
@@ -100,6 +154,8 @@ def _data(game, source, target):
         row['manifesto'] = manifest
     for name in ('audio.pack', 'elenco.vig', 'movimento.vig'):
         _copy(project.BUILD / name, target / name)
+    if payload is not None:
+        (target / 'inteligencia.vig').write_bytes(payload)
     import cast_store
     for block in cast_store.files(target / 'elenco.vig'):
         _copy(source / block, target / block)
@@ -115,6 +171,26 @@ def _data(game, source, target):
     if 'creditos' in game:
         _copy(source / game['creditos'], target / 'creditos.txt')
         game['creditos'] = 'creditos.txt'
+    if animation is not None:
+        import animation_controller_prepare
+
+        snapshot, name = animation
+        try:
+            if (source / 'animacao.json').read_bytes() != snapshot:
+                raise ValueError('o manifesto mudou depois do preparo')
+            document = json.loads(snapshot)
+            if document['binary'] != name:
+                raise ValueError('o binário mudou depois do preparo')
+            binary = animation_controller_prepare.runtime_payload(source, document)
+            _copy(binary, target / name)
+            animation_controller_prepare.runtime_payload(target, document)
+            (target / 'animacao.json').write_bytes(snapshot)
+        except Invalid:
+            raise
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            raise Invalid('export', 'animation', f'animação preparada indisponível ou alterada: {error}',
+                          'Prepare novamente a animação e exporte de novo.') from error
+    _climate(source, target)
     play.write_game(target / 'jogo.json', game)
 
 
@@ -127,16 +203,26 @@ def _prepare(report):
         _, warnings = campaign.compose()
         if warnings:
             raise Invalid('export', 'ocorrencias', warnings[0], 'Corrija a ocorrência no editor e exporte de novo.')
-        return
-    for path in sorted(project.OCCURRENCES.glob('*.json')):
-        if play.stale(path):
-            report(f'Preparando {path.stem}')
-            done = subprocess.run([sys.executable, Path(__file__).with_name('works.py'), 'occurrence', 'prepare', path.stem],
-                                  capture_output=True, text=True)
-            if done.returncode:
-                lines = (done.stderr or done.stdout).strip().splitlines()
-                raise Invalid(f'occurrence/{path.stem}', 'pacote', lines[-1] if lines else 'o preparo falhou',
-                              'Corrija a ocorrência no editor e exporte de novo.')
+    else:
+        for path in sorted(project.OCCURRENCES.glob('*.json')):
+            if play.stale(path):
+                report(f'Preparando {path.stem}')
+                done = subprocess.run([sys.executable, Path(__file__).with_name('works.py'), 'occurrence', 'prepare', path.stem],
+                                      capture_output=True, text=True)
+                if done.returncode:
+                    lines = (done.stderr or done.stdout).strip().splitlines()
+                    raise Invalid(f'occurrence/{path.stem}', 'pacote', lines[-1] if lines else 'o preparo falhou',
+                                  'Corrija a ocorrência no editor e exporte de novo.')
+    import animation_controller_prepare
+
+    result = animation_controller_prepare.ensure()
+    if result['frames'] is None:
+        return None
+    try:
+        return Path(result['manifest']).read_bytes(), Path(result['frames']).name
+    except (OSError, TypeError) as error:
+        raise Invalid('export', 'animation', f'animação preparada indisponível: {error}',
+                      'Prepare novamente a animação e exporte de novo.') from error
 
 
 def export(folder=None, *, quiet=False):
@@ -151,7 +237,7 @@ def export(folder=None, *, quiet=False):
     if target.exists() and not (target / _MARK).is_file():
         raise Invalid('export', 'dir', f'{target} já existe e não é um jogo exportado', 'Escolha outra pasta.')
     pack.ensure(quiet=quiet)
-    _prepare(report)
+    animation = _prepare(report)
     target.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=target.parent, prefix='.exportando-') as work:
         report('Copiando os arquivos do jogo')
@@ -163,7 +249,7 @@ def export(folder=None, *, quiet=False):
             import native_module
             native_module.verify(module)
             _copy(module, fresh / 'motor' / ('modulo.dll' if WINDOWS else 'modulo.so'))
-        _data(game, source, fresh / 'dados')
+        _data(game, source, fresh / 'dados', animation=animation)
         for name in ('cover.png', 'logo.png', 'portrait.png', 'devices.png', 'serif.ttf', 'mono.ttf', 'OFL.txt'):
             asset = project.ROOT / 'interface' / name
             if asset.is_file():

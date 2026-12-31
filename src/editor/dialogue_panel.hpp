@@ -25,6 +25,7 @@ private:
     nlohmann::json* open(nlohmann::json& draft, const std::string& npcId);
     bool drawCategories(nlohmann::json& categories);
     bool drawLines(nlohmann::json& categories);
+    bool interview(nlohmann::json& line);
     bool speech(nlohmann::json& line, const std::string& text);
 };
 } // namespace venn

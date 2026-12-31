@@ -7,6 +7,9 @@
 #include "../gameplay/exploration.hpp"
 #include "../gameplay/session.hpp"
 #include "../gameplay/snapshot.hpp"
+#include "../blueprint/blueprint.hpp"
+#include "../blueprint/nodes/itens.hpp"
+#include "../intelligence/intelligence.hpp"
 #include "../render/view.hpp"
 
 #include <algorithm>
@@ -17,6 +20,12 @@
 namespace venn {
 namespace {
 using Json = nlohmann::json;
+
+const Json* field(const Json& object, std::string_view key) {
+    if (!object.is_object()) return nullptr;
+    const auto found = object.find(key);
+    return found == object.end() ? nullptr : &*found;
+}
 
 Json sceneDocument(const JourneyScene& scene) {
     Json out;
@@ -66,12 +75,20 @@ std::string Journey::capture(const JourneyScene& now) {
         }
         Json world = data_["mundo"], knowledge = data_["conhecimento"];
         journey::harvest(world, knowledge, scene, context);
+        Json vehicle;
+        if (now.car) {
+            vehicle = now.car->save();
+            journey::captureCargo(vehicle, scene, context.id);
+        }
         Json layout = layoutOf(scene, now.player);
 
         // Os quadros das câmeras são do mundo; o documento do contexto não os repete.
         if (const auto mundo = scene.find("mundo"); mundo != scene.end() && mundo->contains("itens")) (*mundo)["itens"].erase("cameras");
+        // Inteligência pertence ao mundo, não à cópia da rua ou do contrato.
+        if (const auto mundo = scene.find("mundo"); mundo != scene.end()) mundo->erase("inteligencia");
         Json contract;
         if (inCase) {
+            if (const auto mundo = document.find("mundo"); mundo != document.end()) mundo->erase("inteligencia");
             document.erase("cameras");
             const Json& all = data_["contratos"];
             contract = all.contains(spec->id) ? all[spec->id] : Json{{"estado", "unknown"}, {"recibos", Json::object()}};
@@ -89,7 +106,7 @@ std::string Journey::capture(const JourneyScene& now) {
             contract["caso"] = std::move(document);
             data_["contratos"][spec->id] = std::move(contract);
         } else data_["livre"] = std::move(scene);
-        if (now.car) data_["veiculo"] = now.car->save();
+        if (now.car) data_["veiculo"] = std::move(vehicle);
         data_["mundo"] = std::move(world);
         data_["conhecimento"] = std::move(knowledge);
         data_["planta"] = std::move(layout);
@@ -118,24 +135,49 @@ std::string Journey::restore(const JourneyScene& next, RestorePose* pose) const 
         const auto vehicle = data_.find("veiculo");
         if (world.empty() && kept.is_null() && legacy.is_null() && receipts.empty()) {
             if (next.car) {
-                if (vehicle != data_.end()) next.car->load(*vehicle);
-                else next.car->migrateSeat();
+                if (vehicle != data_.end()) {
+                    Json ready = *vehicle;
+                    journey::restoreCargo(ready, empty);
+                    next.car->load(ready);
+                } else next.car->migrateSeat();
             }
             return {};
         }
 
+        const bool hadCase = std::ranges::any_of(data_.at("contratos"), [](const Json& entry) {
+            return !entry.at("caso").is_null() || !entry.at("legado").is_null();
+        });
+        const bool stockStarted = world.value("estoque_iniciado", false);
+        const Json* canonicalWorld = field(world, "mundo");
+        const Json* canonicalItems = canonicalWorld ? field(*canonicalWorld, "itens") : nullptr;
+        const Json* stock = canonicalItems ? field(*canonicalItems, "itens") : nullptr;
+        const bool hasDepot = stock && stock->is_object() && std::ranges::any_of(*stock, [](const Json& item) {
+            return item.is_object() && item.contains(Items::depot);
+        });
+        const bool migrateFreeStock = !inCase && !hadCase && !stockStarted && !hasDepot;
+        if (migrateFreeStock) next.player.circuits(next.view, 0);
         const Json fresh = sceneDocument(next);
         const bool sameLayout = data_["planta"].is_null() || data_["planta"] == layoutOf(fresh, next.player);
         const std::vector<std::string> traces = spec ? traceIds(*spec) : std::vector<std::string>{};
         journey::Context context{.id = spec ? std::string_view(spec->id) : std::string_view{}, .traces = traces};
+        const auto* machine = next.player.blueprintMachine();
+        context.npcResident = [machine, &room = next.player.house()](std::string_view id) {
+            const auto* entity = room.thing(id);
+            return entity && entity->kind == Target::Kind::Npc && machine &&
+                std::ranges::contains(machine->npcs(), id, &NpcState::id);
+        };
+        if (const auto& package = next.player.cognitionPackage()) {
+            context.npcRecognizesVoice = [bundle = package.get()](std::string_view id, std::string_view source) {
+                const auto* subject = bundle->subject(id);
+                return subject && std::binary_search(subject->voices.begin(), subject->voices.end(), source);
+            };
+        }
         if (inCase) {
             const Case& game = next.incident->game;
             context.body = [&game](std::string_view id) { return game.stages(id); };
             context.npc = [&game](std::string_view id) { return game.casts(id); };
-            // A primeira ocorrência fornece o estoque inicial. As seguintes não repõem o que foi gasto.
-            context.firstCase = std::ranges::none_of(data_.at("contratos"), [](const Json& entry) {
-                return !entry.at("caso").is_null() || !entry.at("legado").is_null();
-            });
+            // Só uma campanha sem estoque anterior pode receber o estoque inicial da ocorrência.
+            context.firstCase = !hadCase && !stockStarted;
         }
         const auto merge = [&](Json& document) {
             // Uma regra que entrou depois do que está guardado começa como a candidata a tem.
@@ -146,7 +188,14 @@ std::string Journey::restore(const JourneyScene& next, RestorePose* pose) const 
             }
             journey::overlay(document, world, knowledge, context, sameLayout);
             // O assento já precisa valer quando o caso retoma; não carregue um carro local antes do compartilhado.
-            if (vehicle != data_.end()) document["veiculo"] = *vehicle;
+            if (vehicle != data_.end()) {
+                Json& ready = document["veiculo"];
+                ready = *vehicle;
+                journey::restoreCargo(ready, document);
+            } else {
+                Json none;
+                journey::restoreCargo(none, document);
+            }
             if (!receipts.empty() && story(document))
                 for (const auto& [name, value] : receipts.items()) document["mundo"]["caso"]["recibos"][name] = value;
         };
@@ -154,6 +203,17 @@ std::string Journey::restore(const JourneyScene& next, RestorePose* pose) const 
         if (!inCase) {
             Json document = kept.is_object() ? kept : fresh;
             merge(document);
+            if (migrateFreeStock) {
+                const Json* freshWorld = field(fresh, "mundo");
+                const Json* freshItems = freshWorld ? field(*freshWorld, "itens") : nullptr;
+                const Json* freshStock = freshItems ? field(*freshItems, "itens") : nullptr;
+                if (freshItems && freshItems->value("deposito_configurado", false) && freshStock && freshStock->is_object()) {
+                    Json& destination = document["mundo"]["itens"]["itens"];
+                    if (destination.is_null()) destination = Json::object();
+                    for (const auto& [id, item] : freshStock->items())
+                        if (!destination.contains(id)) destination[id] = item;
+                }
+            }
             document["versao"] = sessionVersion;
             document["jogador"] = next.player.who().id;
             return applySession(document, {next.player, next.view, next.fallen, next.car}, pose);

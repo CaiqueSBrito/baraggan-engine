@@ -2,6 +2,7 @@
 #include "../render/renderer.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <stdexcept>
 
@@ -18,6 +19,7 @@ constexpr vec3 bodySize{.15f,.2f,.15f}; // Menor alvo que um tiro distingue.
 struct Signals {
     float speed, effort, voice, mass, lit;
     bool torch, alive, physical;
+    float blood = 0;
 };
 auto emissionsOf(const Signals& s) {
     const float pace = std::min(1.f,s.speed/briskly)*s.mass;
@@ -25,7 +27,7 @@ auto emissionsOf(const Signals& s) {
     return std::array{
         Emission{Sense::Sight,body*(s.torch ? 1.f : s.lit)},
         Emission{Sense::Hearing,std::max(.55f*pace,.65f*s.voice)},
-        Emission{Sense::Smell,body*(s.alive ? .5f : .7f)},
+        Emission{Sense::Smell,body*(s.alive ? .5f+.5f*s.blood : .7f)},
         Emission{Sense::Vibration,pace},
         Emission{Sense::Temperature,living*(.6f+.2f*s.effort)},
         Emission{Sense::ElectricField,std::max(.3f*living,s.torch ? .6f : 0.f)},
@@ -141,10 +143,12 @@ void Habitat::advance(const Scene& scene, float dt) {
     const auto lit = [&](vec3 p) {
         return .2f+.8f*std::max(scene.ambient.light(p),scene.ambient.sun(p));
     };
+    assert(scene.perceptionTokens.empty() || scene.perceptionTokens.size() == scene.inhabitants.size() + size());
+    const auto token = [&](int id) { return scene.perceptionTokens.empty() ? id : scene.perceptionTokens[present.size()]; };
     for (const auto& p : scene.inhabitants) {
         const vec3 center = p.feet+vec3(0,p.height*.5f,0);
-        emissions.push_back(emissionsOf({p.alive ? p.speed : 0,p.effort,p.voice,1,lit(center),p.torch,p.alive,true}));
-        present.push_back({p.id,center,p.radius,{},p.food});
+        emissions.push_back(emissionsOf({p.alive ? p.speed : 0,p.effort,p.voice,1,lit(center),p.torch,p.alive,true,p.blood}));
+        present.push_back({p.id,center,p.radius,{},p.food,token(p.id)});
     }
     for (size_t i = 0; i < size(); ++i) {
         const auto& c = creatures[i].body;
@@ -153,7 +157,7 @@ void Habitat::advance(const Scene& scene, float dt) {
         const bool physical = c.manifested() && !c.species().bodiless;
         emissions.push_back(emissionsOf({physical ? c.speed() : 0,c.strike().phase == Strike::Phase::Idle ? 0.f : 1.f,0,
             std::min(1.f,model.height),c.manifested() ? lit(center) : 0.f,false,c.alive(),c.manifested()}));
-        present.push_back({firstCreature+int(i),center,model.radius,{},{}});
+        present.push_back({firstCreature+int(i),center,model.radius,{},{},token(firstCreature+int(i))});
     }
     for (size_t i = 0; i < present.size(); ++i) present[i].emits = emissions[i];
 
@@ -168,7 +172,7 @@ void Habitat::advance(const Scene& scene, float dt) {
             if (creatures[k].species->id != entry.species->id) others.push_back(present[people+k]);
         heard.assign(scene.noises.begin(),scene.noises.end());
         for (const auto& sound : made) if (sound.creature != int(i)) heard.push_back(sound.noise);
-        entry.body.advance({scene.room,scene.view,*navigator,*terrain,scene.acoustics,scene.ambient,others,heard},dt);
+        entry.body.advance({scene.room,scene.view,*navigator,*terrain,scene.acoustics,scene.ambient,others,heard,scene.weather},dt);
         collect(int(i));
     }
     // Um bote de uma criatura em outra é ferimento de corpo, como o de um tiro.
@@ -224,17 +228,43 @@ Habitat::Aim Habitat::aim(vec3 origin, vec3 direction, float limit) const {
     return nearest;
 }
 
+Json Habitat::saveMember(size_t i, const OriginFrame& frame) const {
+    const Entry& entry = creatures[i];
+    Json item{{"id",entry.id},{"conteudo",entry.species->content}};
+    entry.body.save(item["estado"],frame);
+    return item;
+}
 void Habitat::save(Json& out, const OriginFrame& frame) const {
     out = {{"lista",Json::array()},{"ruidos",Json::array()}};
-    for (const auto& entry : creatures) {
-        Json item{{"id",entry.id},{"conteudo",entry.species->content}};
-        entry.body.save(item["estado"],frame);
-        out["lista"].push_back(std::move(item));
-    }
+    for (size_t i = 0; i < size(); ++i) out["lista"].push_back(saveMember(i,frame));
     for (const auto& [creature,noise] : sounds) {
         const auto p = frame.toGlobal(LocalPoint{noise.point}).value;
         out["ruidos"].push_back({{"criatura",creatures[creature].id},{"forca",noise.loudness},{"ponto",{p.x,p.y,p.z}}});
     }
+}
+size_t Habitat::appendMember(const Member& authored, std::string localId, const Json& saved, const OriginFrame& frame) {
+    if (localId.empty() || std::ranges::find(creatures,localId,&Entry::id) != creatures.end())
+        broken("a criatura \""+localId+"\" tem identificador repetido ou vazio");
+    if (!authored.species || authored.species->published.empty())
+        broken("a espécie da criatura transportada não está publicada ou disponível");
+    const Json& state = field(saved,"estado");
+    if (field(state,"individuo") != authored.who.id || field(state,"especie") != authored.species->id)
+        broken("o exemplar transportado não corresponde à ficha autorizada");
+    if (field(saved,"conteudo") != authored.species->content)
+        broken("a espécie da criatura transportada mudou depois deste salvamento");
+    Individual who;
+    who.id = authored.who.id;
+    who.position = frame.toLocal(GlobalPoint{glm::dvec3(authored.who.position)}).value;
+    who.territory = authored.who.territory;
+    if (who.territory)
+        who.territory->center = frame.toLocal(GlobalPoint{glm::dvec3(who.territory->center)}).value;
+    Entry next{authored.species,std::move(localId),{},{},who.position,Creature(*authored.species,who)};
+    next.body.restore(state,frame);
+    creatures.push_back(std::move(next));
+    terrain.reset();
+    navigator.reset();
+    stale = true;
+    return size()-1;
 }
 void Habitat::check(const Json& in, const OriginFrame& frame) const {
     try {

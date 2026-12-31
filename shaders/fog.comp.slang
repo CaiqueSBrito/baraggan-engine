@@ -258,6 +258,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
     float4 beforeEye = mul(pass.previous,float4(eye,1.)), beforeAxis = mul(pass.previous,float4(axis,0.));
     float4 air = float4(0.,0.,0.,1.);
     float near = 0.;
+    const float weatherRate = weatherFogRate();
+    const float3 weatherColor = weatherRate > 0. ? weatherFogColor() : float3(0.);
     for (int k = 0; k < fogSlices; ++k) {
         uint3 cell = uint3(id.xy,uint(k));
         if (near >= farthest) {
@@ -307,8 +309,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
         if (old.a >= 0.) light = lerp(light,old,pass.keep.xxxy);
         mistOut[cell] = light;
 
-        float through = exp(-density * amount * fade * (to - from));
+        float localRate = weatherRate > 0. ? weatherRate * weatherFogExposure(center) : 0.;
+        float extinction = density * amount * fade + localRate;
+        float through = exp(-extinction * (to - from));
         air.rgb += air.a * .5 * (1. + through) * amount * (to - from) * (light.rgb + torch * light.a);
+        if (localRate > 0.) air.rgb += air.a * (1. - through) * (localRate / extinction) * weatherColor;
         air.a *= through;
         airOut[cell] = air;
         near = far;

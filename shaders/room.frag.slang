@@ -165,15 +165,24 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     frontFace = !frontFace; // A imagem rebatida inverte as faces.
 #endif
     Targets result;
+#if defined(OPAQUE_ATLAS) || defined(OPAQUE_MODEL)
+    // Instância 0 ou modelo 2 sem vidro, cartão ou transição. O vértice ainda deforma normalmente.
+    const bool canDiscard = false;
+    s.sector = 0u;
+#elif defined(OPAQUE_SECTOR)
+    const bool canDiscard = false; // Rua e fachadas, sem recorte nem solo pintado; ver Sectors::lot.
+#else
+    const bool canDiscard = solidSector == 0;
+#endif
 #ifndef BLEND
     // Transparentes apenas no passe BLEND, sobre o lit já formado.
-    if (solidSector == 0 && s.blend > .5) discard;
+    if (canDiscard && s.blend > .5) discard;
 #else
     if (s.blend < .5) discard;
 #endif
     // Pontilhado que muda a cada quadro: o acúmulo temporal o vê como transparência.
     float grain = frac(52.982 * frac(dot(s.position.xy,float2(.06711056,.00583715))) + frame.screen.z*.618034);
-    if (solidSector == 0 && s.fade != 0. && (s.fade > 0. ? grain >= s.fade : grain < -s.fade)) discard;
+    if (canDiscard && s.fade != 0. && (s.fade > 0. ? grain >= s.fade : grain < -s.fade)) discard;
 #if defined(ACTOR) && !defined(PROBE)
     // O que encosta na lente se dissolve; o modelo de vista é feito para ficar ali.
     if (s.held == 0. && frame.bounce.x == 0. && grain >= smoothstep(.12,.32,distance(s.world,frame.eyeExposure.xyz))) discard;
@@ -191,13 +200,19 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
 #endif
     float3 V = normalize(eye - world);
     int layer = int(round(tex.z));
+#if defined(OPAQUE_ATLAS) || defined(OPAQUE_SECTOR)
+    const bool model = false;
+#elif defined(OPAQUE_MODEL)
+    const bool model = true;
+#else
     bool model = layer >= modelBase && !cast;
-#ifdef ACTOR
+#endif
+#if defined(ACTOR) || defined(OPAQUE_SECTOR)
     bool paintedSoil = false;
 #else
     bool paintedSoil = !cast && s.sector != 0u && s.grainLayer == 240.;
 #endif
-    bool editable = !paintedSoil && layer >= 6 && layer < 80;
+    bool editable = !model && !paintedSoil && layer >= 6 && layer < 80;
     int sourceLayer = layer;
     float4 params = float4(0.,-1.,-1.,0.);
     float3 tint = float3(1.);
@@ -277,9 +292,9 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
             detail = atlasNormal(address,dx,dy,page < 0);
         }
     }
-    bool leaf = solidSector == 0 && !cast && !model && s.grainLayer == leafFamily;
+    bool leaf = canDiscard && !cast && s.grainLayer == leafFamily;
     if (leaf) {
-        if (detail.a < leafCutoff) discard;
+        if ((model ? leafCoverage(detail.a,dx,dy,256.) : detail.a) < leafCutoff) discard;
         detail.a = 0.;
     }
     float4 albedo = cast ? castColor.SampleGrad(address,dx,dy) : model ? modelColor.SampleGrad(address,dx,dy) :
@@ -298,15 +313,11 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     if (flesh.kind == eyeball) albedo.rgb *= .38 + .5 * flesh.thin; // Sombra das pálpebras, que nenhum mapa alcança.
 #endif
 #ifndef ACTOR
-    if (solidSector == 0 && model && s.grainLayer < 0.) {
+    if (canDiscard && model && s.grainLayer < 0.) {
         // Sorteio independente da troca malha/cartão: interpola vistas sem duplicar silhuetas.
-        float view = -1. - s.grainLayer;
-        float noise = frac(52.982*frac(dot(pixel.yx,float2(.06711056,.00583715))) + frame.screen.z*.414214);
-        uint k = uint(floor(view) + (noise < frac(view) ? 1. : 0.)) & 7u;
-        float2 atlasUV = (float2(float(k & 3u),float(k >> 2)) + (2. + tex.xy*60.)/64.) * float2(.25,.5);
-        float lod = clamp(log2(max(length(dx*float2(60.,120.)),length(dy*float2(60.,120.)))),0.,2.);
-        albedo = modelColor.SampleLevel(float3(atlasUV,address.z),lod);
-        if (albedo.a < .4) discard;
+        float3 at = cardAddress(-1. - s.grainLayer,tex.xy,dx,dy,pixel,frame.screen.z);
+        albedo = modelColor.SampleLevel(float3(at.xy,address.z),at.z);
+        if (albedo.a < cardCutoff) discard;
         // RGB pré-multiplicado pela cobertura na filtragem linear sobre texels vazios pretos.
         albedo.rgb /= albedo.a;
         albedo.a = .85;
@@ -415,6 +426,10 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
 #ifndef PROBE
     if (!unitySource && !paintedSoil) refine(albedo,detail,s,distance(eye,world),relief);
 #endif
+    if (s.grainLayer == facadeFamily) {
+        s.grainLayer = 6.;
+        diffuse.z = 0.; // Aqui o byte é desgaste, não condensação.
+    }
 #ifdef ACTOR
     // Rugas de expressão: a pele tem a altura no alfa da normal, e não tem metal.
     if (flesh.kind == skin) {
@@ -499,7 +514,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         N = -N;
         flesh.facing = -flesh.facing;
     }
-    if (leaf && dot(N,V) < 0.) N = -N;
+    if (leaf) N = leafFacing(N,V);
     float3 bias = .003 * basis.n;
     float contact = frame.effects.y > 0. ? pow(diffuse.x,1.4) * (1. - .24 * recess * recess) : 1.;
     // Só o que vem de uma fonte: um cômodo sem janela nem lâmpada fica preto.
@@ -645,7 +660,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
             float3 ray = reflect(-V,N);
             float2 uv = valleyUV(ray,world);
             float2 dx = ddx(uv), dy = ddy(uv);
-            float3 reflected = landscape(uv,dx,dy,1.7*albedo.a);
+            float3 reflected = climateReflection(landscape(uv,dx,dy,1.7*albedo.a,false),ray,albedo.a);
             light += reflected * fresnel * (.75 * frame.effects.z / aux.a);
         }
     } else {

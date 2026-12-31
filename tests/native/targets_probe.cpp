@@ -241,6 +241,7 @@ struct Bench {
         }
         if (verb == "mover") return targets.move(the(with[0]),the(with[1]));
         if (verb == "mostrar") return targets.show(the(with[0]),with[1]);
+        if (verb == "pulsar") return targets.pulse(the(with[0]),with[1],with[2]);
         if (verb == "raio") {
             const glm::vec3 from = spot(with[0]), way = spot(with[1])-from;
             return player->sweep(from,glm::normalize(way),glm::length(way)).body;

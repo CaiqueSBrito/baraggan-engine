@@ -206,6 +206,7 @@ void Editor::play(const View* here) {
             return;
         }
     }
+    if (!request("animation",house,{{"op","controller-prepare"}})) return;
     playHere = here;
     creatures.hush(); // O jogo abre o próprio som.
     mode = Playing;
@@ -213,6 +214,7 @@ void Editor::play(const View* here) {
 
 void Editor::validate() {
     request("preview",house);
+    request("animation",house,{{"op","controller-verify"}});
     perform(occurrences.check());
 }
 

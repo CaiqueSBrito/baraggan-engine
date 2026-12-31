@@ -145,6 +145,8 @@ void Snapshot::save(Json& document, const Exploration& player, const View& view)
     viewFields(camera, view);
     motionFields(camera, view, view.origin);
     if (player.machine) player.machine->save(document["blueprints"], player.targets(), view.origin);
+    if (player.animationOps)
+        if (auto state = player.animationOps->save(player); !state.is_null()) document["animacao"] = std::move(state);
     if (!player.systems) return;
     for (const Domain* one : player.systems->domains) {
         Json state;
@@ -170,6 +172,16 @@ void Snapshot::world(const Json& document, Exploration& restored, const OriginFr
     const bool saved = blueprints != document.end();
     if (saved && !restored.machine) restored.machine = std::make_shared<Machine>();
     if (restored.machine) restored.machine->restore(saved ? *blueprints : Json(),origin);
+    const auto animation = document.find("animacao");
+    if (animation != document.end() && !animation->is_object())
+        throw std::invalid_argument("a parte \"animacao\" do arquivo está errada");
+    if (restored.animationOps) {
+        const Json absent;
+        restored.animationOps->restore(restored, animation == document.end() ? absent : *animation);
+    } else if (animation != document.end()) {
+        throw std::invalid_argument("falta o pacote de animação da partida salva");
+    }
+    restored.checkAnimationWaits();
     const auto world = document.find("mundo");
     if (world == document.end()) return;
     if (!world->is_object()) throw std::invalid_argument("a parte \"mundo\" do arquivo está errada");
@@ -235,6 +247,9 @@ void Snapshot::adopt(const Json& document, Exploration& player, Exploration& res
     fields(commit, player);
     player.machine = std::move(restored.machine);
     player.bound = std::move(restored.bound);
+    player.controllers = std::move(restored.controllers);
+    player.animationChoices = std::move(restored.animationChoices);
+    player.animated = std::move(restored.animated);
     player.halted.clear();
     view = camera;
     if (!player.systems) return;

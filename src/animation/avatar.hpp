@@ -33,6 +33,7 @@ struct Stance {
         float amount = 1;       // 0 em pé na saída, 1 sentado; quem conduz anima a transição no tempo.
         bool passenger = false;
         float shift = 0;        // Gesto de troca de marcha, de 0 a 1.
+        float rest = 0;         // Solta o volante e apoia as mãos nas coxas.
     };
     std::optional<Riding> riding;
 };

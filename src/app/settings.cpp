@@ -58,6 +58,14 @@ void readUpscale(const Json& obj, const char* key, Upscale& out) {
         out = static_cast<Upscale>(found - upscaleKeys.begin());
 }
 
+template<class Enum, std::size_t N>
+void readChoice(const Json& obj, const char* key, Enum& out, const std::array<std::string_view,N>& keys) {
+    const auto it = obj.find(key);
+    if (it == obj.end() || !it->is_string()) return;
+    const auto found = std::ranges::find(keys,std::string_view(it->get_ref<const std::string&>()));
+    if (found != keys.end()) out = static_cast<Enum>(found-keys.begin());
+}
+
 void readSubtitleScale(const Json& obj, const char* key, int& out) {
     const auto it = obj.find(key);
     if (it == obj.end() || !it->is_number_integer()) return;
@@ -123,6 +131,10 @@ Settings loadSettings(const fs::path& directory) {
         readBool(*controls, "inverter_vertical", settings.invertY);
         readBool(*controls, "vibracao", settings.vibration);
         readFloat(*controls, "balanco_veiculo", settings.vehicleSway, 0.0f, 1.0f);
+        readChoice(*controls,"direcao_veiculo",settings.vehicleAxes.steer,vehicleSteerKeys);
+        readChoice(*controls,"acelerador_veiculo",settings.vehicleAxes.throttle,vehiclePedalKeys);
+        readChoice(*controls,"freio_veiculo",settings.vehicleAxes.brake,vehiclePedalKeys);
+        readBool(*controls,"inverter_direcao_veiculo",settings.vehicleAxes.invertSteer);
     }
     if (const Json* comfort = findObject(doc, "conforto")) {
         readSubtitleScale(*comfort, "tamanho_legenda", settings.subtitleScale);
@@ -172,6 +184,10 @@ bool saveSettings(const fs::path& directory, const Settings& settings) {
             {"inverter_vertical", settings.invertY},
             {"balanco_veiculo", std::isfinite(settings.vehicleSway) ? std::clamp(settings.vehicleSway, 0.0f, 1.0f) : 1.0f},
             {"vibracao", settings.vibration},
+            {"direcao_veiculo", vehicleSteerKeys[size_t(settings.vehicleAxes.steer)]},
+            {"acelerador_veiculo", vehiclePedalKeys[size_t(settings.vehicleAxes.throttle)]},
+            {"freio_veiculo", vehiclePedalKeys[size_t(settings.vehicleAxes.brake)]},
+            {"inverter_direcao_veiculo", settings.vehicleAxes.invertSteer},
         }},
         {"conforto", {
             {"tamanho_legenda", subScale},
@@ -223,6 +239,7 @@ void resetControls(Settings& settings) {
     settings.invertY = defaults.invertY;
     settings.vibration = defaults.vibration;
     settings.vehicleSway = defaults.vehicleSway;
+    settings.vehicleAxes = defaults.vehicleAxes;
 }
 
 void resetComfort(Settings& settings) {

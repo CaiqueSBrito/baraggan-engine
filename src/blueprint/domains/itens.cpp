@@ -560,6 +560,7 @@ public:
 
     void save(Json& out) const override {
         out["itens"] = now_.stock;
+        if (depotReach_ > 0.f) out["deposito_configurado"] = true;
         if (!now_.wielded.empty()) out["equipado"] = now_.wielded;
         for (const Left& one : now_.left) {
             Json saved{{"id", one.serial}, {"item", one.item}, {"posicao", snapshot::writePoint(view_.origin,one.at)}, {"normal", list(one.normal)},

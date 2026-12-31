@@ -9,6 +9,7 @@ import time
 
 import host
 import project
+import stage_store
 
 
 def _path(key):
@@ -244,7 +245,7 @@ def build(staging, progress, version, token):
         pending[ident] = entry, recipe, reason
 
     if pending:
-        stages = actors.StageStore(cache_dir / 'etapas', actors.STAGE_CODE)
+        stages = actors.StageStore(stage_store.project_directory('cast-stages'), actors.STAGE_CODE)
         try:
             _schedule(pending, prepare, dev / 'elenco-priority', progress)
         finally:

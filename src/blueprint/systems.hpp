@@ -14,6 +14,7 @@ struct VehicleControl;
 struct Screen;
 struct Domain; // domain.hpp
 struct Session; // nodes/caso.hpp
+class Weather;
 // Um por domínio de nós. A interface é de quem faz o domínio, em nodes/<domínio>.hpp.
 struct House;
 struct Items;
@@ -91,6 +92,7 @@ public:
     // Falso: não coube, e a máquina para a primeira regra que ouve o evento.
     bool push(const Signal&);
     bool fits(const Signal&) const;
+    bool pending() const noexcept { return read_ < places_.size() || lost_.has_value(); } // Não consome sinal.
     const Signal* next(); // O próximo por entregar; vale até `clear`.
     std::optional<EventId> takeLost();
     // Soma `d` aos pontos de quem ainda não foi entregue; os fatos já entregues e a ordem ficam como estão.
@@ -129,6 +131,7 @@ struct Systems {
     Beasts* beasts{};
     Story* story{};
     Session* session{};
+    const Weather* weather{}; // Leitura da simulação mundial da cena; nula na prévia ou sem Weather.
     std::vector<Domain*> domains; // Os que têm estado no save, na ordem em que a cena os abriu.
     SignalQueue signals;
     bool published = true; // Só a partida visível escreve nas poses e restaura a sala ao sair.

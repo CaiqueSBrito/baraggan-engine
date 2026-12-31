@@ -118,7 +118,8 @@ void Rays::models(const Scene& scene) {
     for (size_t i = 0; i < stock.size(); ++i) {
         const auto& level = studio.levels[i][0];
         meshes.push_back({base,base+studio.vertexBytes+level.first*sizeof(uint32_t),
-                          uint32_t(studio.vertexBytes/sizeof(Vertex)),level.count,!studio.glazed[i]});
+                          uint32_t(studio.vertexBytes/sizeof(Vertex)),level.count,
+                          !studio.glazed[i] && !studio.cutout[i]});
         shapes.push_back(&stock[i]);
     }
     settle(meshes,shapes);
