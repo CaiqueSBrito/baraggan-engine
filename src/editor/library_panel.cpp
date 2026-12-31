@@ -658,7 +658,7 @@ Json LibraryPanel::draw(const Contents& contents) {
     constexpr const char* names[Categories] = {"Modelos","Prefabs","Materiais","Sons","Blueprints","Prontos","Criaturas","Personagens","Veículos","Animações","Inteligência"};
     Json action;
     ImGui::PushID("biblioteca");
-    constexpr const char* icons[Categories] = {ICON_BOX,ICON_BOXES,ICON_PALETTE,ICON_AUDIO_LINES,ICON_WORKFLOW,"",ICON_BUG,ICON_USERS,ICON_ROUTE,ICON_PLAY,ICON_WORKFLOW};
+    constexpr const char* icons[Categories] = {ICON_BOX,ICON_BOXES,ICON_PALETTE,ICON_AUDIO_LINES,ICON_WORKFLOW,"",ICON_BUG,ICON_USERS,ICON_ROUTE,ICON_PLAY,ICON_BRAIN};
     if (ImGui::BeginChild("##categorias",{px(136),0}))
         for (int i = 0; i < Categories; ++i) {
             if (i == Ready) continue; // É a segunda aba de Blueprints.
@@ -682,8 +682,8 @@ Json LibraryPanel::draw(const Contents& contents) {
 
 Json LibraryPanel::items(const Contents& contents) {
     if (open == Intelligence) {
-        Json action = intelligence.draw();
-        if (action.is_object()) return {{"op","intelligence"},{"request",std::move(action)}};
+        ImGui::TextWrapped("Perfis que dizem como os personagens decidem sozinhos.");
+        if (ui::primary("Abrir a área Inteligência")) return {{"op","intelligence"}};
         return {};
     }
     constexpr const char* hints[Categories] = {"Buscar modelo","Buscar prefab","Buscar material","Buscar som","Buscar blueprint","Buscar blueprint pronto","Buscar criatura","Buscar personagem"};

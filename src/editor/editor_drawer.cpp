@@ -141,7 +141,8 @@ void Editor::importWindow() {
 void Editor::useLibrary(Json action, const View& view) {
     const std::string op = action.at("op");
     if (op == "intelligence") {
-        request("intelligence",house,action.at("request"));
+        go(Space::Intelligence);
+        workspace.drawerOpen = false;
         return;
     }
     if (op == "vehicle_pick") return importModel("vehicle");

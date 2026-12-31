@@ -3,6 +3,7 @@
 #include "../ui/editor_ui.hpp"
 #include "../ui/overlay.hpp"
 #include "../platform/text_input.hpp"
+#include "../gameplay/playable.hpp"
 #include "../world/navigation.hpp"
 #include "../render/renderer.hpp"
 #include <imgui_internal.h> // Encerrar o campo em edição, fechar só o último menu e cortar texto.
@@ -20,10 +21,23 @@ constexpr const char* sizes[] = {"100%","125%","150%"};
 struct Tab { Space space; const char *icon, *name, *shortcut; bool leave = false; }; // `leave`: sai da casa e volta ao mundo.
 constexpr Tab tabs[] = {
     {Space::Scene,ICON_BOX,"Cena","Ctrl+1"},{Space::Plan,ICON_PANELS_TOP_LEFT,"Planta","Ctrl+2"},
-    {Space::Blueprint,ICON_WORKFLOW,"Blueprint","Ctrl+3"},{Space::Creatures,ICON_BUG,"Criaturas","Ctrl+4"},
+    {Space::Blueprint,ICON_WORKFLOW,"Blueprint","Ctrl+3"},{Space::Intelligence,ICON_BRAIN,"Inteligência","Ctrl+8"},
+    {Space::Creatures,ICON_BUG,"Criaturas","Ctrl+4"},
     {Space::Test,ICON_PLAY,"Teste","Ctrl+5"},{Space::Occurrences,ICON_FLAG,"Ocorrências","Ctrl+6"},
     {Space::Help,ICON_BOOK_OPEN,"Ajuda","Ctrl+7"},
 };
+
+// Se um corpo com folga `margin` cabe em pé sobre `floor`, sem ficar dentro de um volume.
+bool uprightFits(const Room& room, glm::vec2 at, float floor, float height, float margin) {
+    for (int i = 0; i < int(room.bodies.size()); ++i) {
+        const auto& body = room.bodies[size_t(i)];
+        if (!room.collides(i) || body.top <= floor+underfoot || body.bottom >= floor+height) continue;
+        const auto away = at-body.center;
+        if (std::abs(glm::dot(away,body.axis)) < body.half.x+margin &&
+            std::abs(glm::dot(away,across(body.axis))) < body.half.y+margin) return false;
+    }
+    return true;
+}
 
 // Com um mundo único a primeira aba é ele; numa casa aberta, ela volta a ele e a Cena é a casa.
 std::vector<Tab> spaces(bool world, bool whole) {
@@ -47,7 +61,7 @@ constexpr Key keys[] = {
     {"Alt + clique","Escolher a peça que está atrás"},
     {"1   /   2   /   3","Mover, girar e escala; repetir a tecla solta a ferramenta"},
     {"Alt no arraste","Ignorar o ímã"},
-    {"Ctrl+1   a   7","Cena, Planta, Blueprint, Criaturas, Teste, Ocorrências e Ajuda"},
+    {"Ctrl+1   a   8","Cena, Planta, Blueprint, Criaturas, Teste, Ocorrências, Ajuda e Inteligência"},
     {"F1","Abrir os tutoriais; Esc volta à aba anterior"},
     {"Ctrl+B","Abrir ou recolher a gaveta"},
     {"Ctrl+Espaço","Só a cena, sem painéis"},
@@ -137,6 +151,68 @@ OccurrencePanel::Camera Editor::camera(View& view) {
     return {view.eye,view.forward,stand,aim};
 }
 
+std::string Editor::sceneName(const std::string& id, bool line) const {
+    if (!line) {
+        const auto entity = entities.find(id);
+        return entity == entities.end() ? std::string{} : entity->value("name",std::string{});
+    }
+    const auto listed = draft.find("npcs");
+    if (listed == draft.end()) return {};
+    const auto spoken = [&](const Json& lines) -> const Json* {
+        for (const auto& entry : lines) if (entry.is_object() && entry.contains("id") && entry.at("id") == id) return &entry;
+        return nullptr;
+    };
+    for (const auto& npc : *listed) {
+        const Json* found = npc.contains("uncategorized") ? spoken(npc.at("uncategorized")) : nullptr;
+        if (!found && npc.contains("categories"))
+            for (const auto& category : npc.at("categories"))
+                if (category.contains("lines") && (found = spoken(category.at("lines")))) break;
+        if (found) return found->value("text",std::string{});
+    }
+    return {};
+}
+
+nlohmann::json Editor::standing(const View& view) const {
+    if (!mesh.room) return {};
+    const auto& room = *mesh.room;
+    const auto who = playableFrom(room.players);
+    if (!who) return {};
+    const auto terrain = surroundings(room,std::span(&view.eye,1));
+    // Num cômodo, o teto também é laje: a procura começa no piso dele. O apoio vale para o corpo todo.
+    constexpr float width = .26f, headroom = .13f;
+    const auto stand = [&](glm::vec2 at) -> std::optional<vec3> {
+        const auto* zone = room.zone(view.eye);
+        const float reach = zone ? zone->floor+.05f : view.eye.y;
+        const float floor = support(room,at,reach,terrain);
+        if (!std::isfinite(floor) || (zone && room.zone({at.x,view.eye.y,at.y}) != zone)) return {};
+        for (const glm::vec2 side : {glm::vec2(width,0),glm::vec2(-width,0),glm::vec2(0,width),glm::vec2(0,-width)})
+            if (support(room,at+side,floor+.5f,terrain) > floor+(room.heightGrid && !zone ? .2f : 1e-3f)) return {};
+        if (!uprightFits(room,at,floor,who->eye+headroom,width)) return {};
+        return vec3(at.x,floor+who->eye,at.y);
+    };
+    const auto middle = xz(view.eye);
+    auto eye = stand(middle);
+    constexpr int turns = 16;
+    for (float away = .25f; !eye && away <= 3; away += .25f)
+        for (int k = 0; !eye && k < turns; ++k) {
+            const float turn = glm::two_pi<float>()*float(k)/turns;
+            eye = stand(middle+away*glm::vec2(std::cos(turn),std::sin(turn)));
+        }
+    if (!eye) return {};
+    *eye += viewOrigin;
+    return {{"eye",{eye->x,eye->y,eye->z}},{"forward",{view.forward.x,view.forward.y,view.forward.z}}};
+}
+
+void Editor::intelligenceSpace(const View& view) {
+    const bool available = terrainStep == TerrainStep::Idle && !terrainTool.preview;
+    Json action;
+    if (workspace.space == Space::Intelligence)
+        action = intelligence.draw(workspace.center,available,[this](const std::string& id, bool line) { return sceneName(id,line); },
+                                   [this,&view] { return standing(view); });
+    else if (available) action = intelligence.poll();
+    if (action.is_object()) request("intelligence",house,action);
+}
+
 void Editor::go(Space space) {
     if (space == Space::Help && workspace.space != Space::Help) beforeHelp = workspace.space;
     workspace.space = space;
@@ -196,12 +272,7 @@ void Editor::play(const View* here) {
         const auto& room = *mesh.room;
         const auto* zone = room.zone(here->eye);
         const float floor = zone ? zone->floor : 0.f;
-        for (int i = 0; i < int(room.bodies.size()); ++i) {
-            const auto& body = room.bodies[i];
-            if (!room.collides(i) || body.top <= floor+underfoot || body.bottom >= floor+playerStandingEye) continue;
-            const auto away = xz(here->eye)-body.center;
-            if (std::abs(glm::dot(away,body.axis)) >= body.half.x ||
-                std::abs(glm::dot(away,across(body.axis))) >= body.half.y) continue;
+        if (!uprightFits(room,xz(here->eye),floor,playerStandingEye,0)) {
             notify("Não há espaço para ficar em pé sob a câmera. Leve-a a um ponto livre ou jogue do início.");
             return;
         }
@@ -962,6 +1033,7 @@ void Editor::statusBar() {
                                            "Medidas em metros  ·  Roda: zoom  ·  Botão do meio: deslocar  ·  Esc: cancelar ou voltar à Cena"; break;
     case Space::Blueprint: text = animating ? "Arraste a saída de um estado até o próximo  ·  Espaço: novo estado  ·  Esc: cancelar ou voltar à Cena" :
                                               "Ligue a saída de um nó à entrada de outro  ·  Esc: cancelar a ligação ou voltar à Cena"; break;
+    case Space::Intelligence: text = "O rascunho só vale depois de aprovado na Revisão  ·  Ctrl+Z: desfazer a última aprovação  ·  Esc: voltar à Cena"; break;
     case Space::Creatures: text = "Arraste: girar  ·  Roda: zoom  ·  Botão do meio: deslocar  ·  F: enquadrar  ·  "
                                   "Esc: parar de marcar ou voltar à Cena"; break;
     default:
@@ -1237,8 +1309,11 @@ void Editor::draw(View& view) {
             help.draw();
             ImGui::End();
         } else {
-        lines();
-        headers(view);
+        const bool thinking = workspace.space == Space::Intelligence;
+        if (!thinking) {
+            lines();
+            headers(view);
+        }
         const auto rail = [](const Area& area, const char* id, const char* icon, const char* tip, bool& open) {
             if (area.size.x <= 0) return;
             panel(area,id,{px(3),px(4)});
@@ -1286,6 +1361,7 @@ void Editor::draw(View& view) {
             }
         } else if (workspace.space == Space::Blueprint) graphSpace(view);
         else if (workspace.space == Space::Creatures) creatureSpace();
+        else if (thinking) intelligenceSpace(view);
         else {
             sceneTools(view);
             viewport(view);
@@ -1318,6 +1394,7 @@ void Editor::draw(View& view) {
         if (workspace.compact && !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopup))
             for (const auto* area : {&workspace.place,&workspace.outline,&workspace.drawer}) front(*area);
         }
+        if (workspace.space != Space::Intelligence) intelligenceSpace(view);
         palette(view);
         if (dialoguePanel.expanded(draft)) recordStudio();
         if (ImGui::IsMouseReleased(0) || ImGui::IsKeyPressed(ImGuiKey_Enter,false)) recordStudio();
@@ -1333,7 +1410,8 @@ void Editor::draw(View& view) {
             if (workspace.space == Space::Help) go(beforeHelp);
             else if ((workspace.space == Space::Blueprint && graph.cancelConnection()) || plan.cancelInteraction() ||
                 lots.cancelInteraction() || occurrences.cancelInteraction() ||
-                (workspace.space == Space::Creatures && creatures.cancelInteraction())) {}
+                (workspace.space == Space::Creatures && creatures.cancelInteraction()) ||
+                (workspace.space == Space::Intelligence && intelligence.cancelInteraction())) {}
             else if (workspace.compact && (workspace.outlineOpen || workspace.drawerOpen))
                 workspace.outlineOpen = workspace.drawerOpen = false;
             else if (workspace.space != Space::Scene) workspace.space = Space::Scene;

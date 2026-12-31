@@ -51,8 +51,9 @@ void Workspace::arrange(ImVec2 window, float scale) {
     compact = band == Band::Compact;
 
     const bool whole = clean || space == Space::Play, wide = band == Band::Wide;
-    const bool hasList = !whole && outlineOpen, hasSide = !whole && inspectorOpen;
-    const bool leftRail = !whole && !hasList, rightRail = !whole && !hasSide;
+    const bool alone = whole || space == Space::Intelligence; // O painel traz as próprias colunas.
+    const bool hasList = !alone && outlineOpen, hasSide = !alone && inspectorOpen;
+    const bool leftRail = !alone && !hasList, rightRail = !alone && !hasSide;
     panelBudget = width-std::min(middleLimit,std::floor(width*.4f));
     const int rails = int(leftRail)+int(rightRail);
     const float rail = rails ? std::min(stripWidth,panelBudget/rails) : 0.f;
@@ -72,7 +73,7 @@ void Workspace::arrange(ImVec2 window, float scale) {
     const float middle = std::max(0.f,width-list-side);
     const float shelf = whole || !drawerOpen ? 0 : std::clamp(drawerHeight,std::min(shelfLow,height*shelfShare),height*shelfShare);
     const float bottom = barHeight+height, body = height-shelf;
-    const float head = whole ? 0.f : std::min(toolsHeight,body);
+    const float head = alone ? 0.f : std::min(toolsHeight,body);
 
     auto cut = [&](float x, float y, float w, float h) {
         const ImVec2 low{std::round(x*horizontalUnit),std::round(y*scale)};

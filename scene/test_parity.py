@@ -311,11 +311,11 @@ def _cpp_source(read, name):
 
 def _editor_session_ops(read, editor_src):
     ops = _extract_ops(editor_src, 'request', {'command'}, class_name='Session')
-    drawer = _cpp_source(read, 'editor_drawer.cpp')
-    use_library = re.search(r'\bEditor::useLibrary\s*\([^)]*\)\s*\{(.*?)^}', drawer,
+    frame = _cpp_source(read, 'editor_frame.cpp')
+    space = re.search(r'\bEditor::intelligenceSpace\s*\([^)]*\)\s*\{(.*?)^}', frame,
                             flags=re.DOTALL | re.MULTILINE)
-    if use_library and re.search(r'\brequest\s*\(\s*"intelligence"\s*,\s*house\s*,', use_library[1]):
-        assert 'intelligence' in ops, 'intelligence: Editor::useLibrary envia a ação, mas falta o despacho em Session.request'
+    if space and re.search(r'\brequest\s*\(\s*"intelligence"\s*,\s*house\s*,', space[1]):
+        assert 'intelligence' in ops, 'intelligence: Editor::intelligenceSpace envia a ação, mas falta o despacho em Session.request'
     else:
         # O despacho privado de Session não torna o painel acessível na janela.
         ops.discard('intelligence')
@@ -366,7 +366,8 @@ def _discover_editor(read):
 def _discover_intelligence(read):
     discovered = set()
     if 'intelligence' in _editor_session_ops(read, read('editor.py')):
-        panel = _cpp_source(read, 'intelligence_panel.cpp')
+        panel = '\n'.join(_cpp_source(read, path.name)
+                          for path in sorted((ENGINE_DIR / 'src/editor').glob('intelligence_panel*.cpp')))
         discovered = set(re.findall(r'\{\s*"op"\s*,\s*"([^"]*)"\s*\}', panel))
         assert discovered, 'intelligence: painel ligado sem intents'
         # No terminal, a espera e a interrupção fazem parte de generate.

@@ -95,6 +95,7 @@ Area Editor::sceneArea() const {
     case Space::Occurrences:
     case Space::Test: area = workspace.center; break;
     case Space::Help:
+    case Space::Intelligence:
     case Space::Creatures: area = {}; break; // O painel ocupa a vista.
     case Space::Plan: area = districtMap ? Area{} : plan.preview(workspace); break;
     case Space::Blueprint: area = graph.preview(workspace); break;

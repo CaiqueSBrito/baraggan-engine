@@ -9,6 +9,7 @@
 #include "graph_editor.hpp"
 #include "animation_graph.hpp"
 #include "library_panel.hpp"
+#include "intelligence_panel.hpp"
 #include "cast_panel.hpp"
 #include "movement_panel.hpp"
 #include "dialogue_panel.hpp"
@@ -240,6 +241,7 @@ private:
     size_t bakedCount{};
     std::vector<std::string> selection;
     LibraryPanel library;
+    IntelligencePanel intelligence;
     GraphEditor graph;
     AnimationGraph animationGraph;
     bool animating = false; // O espaço Blueprint mostra os controladores de animação.
@@ -397,6 +399,9 @@ private:
     double nextOpen = 0;
     // Criaturas (editor_creatures.cpp).
     void creatureSpace();
+    void intelligenceSpace(const View& view); // Desenha a área, se aberta, e transporta o que ela pede.
+    nlohmann::json standing(const View& view) const; // Olho no mundo e direção de quem fica em pé perto da câmera; nulo se não cabe.
+    std::string sceneName(const std::string& id, bool line) const; // Nome de uma peça ou texto de uma fala; vazio se não há.
     void followCreatures();          // Uma vez por quadro: consultas, histórico, avisos e troca de espécie.
     void openSpecies(Json action);   // Resposta de `open` ou `new`; pergunta sozinho sobre pendências.
     void editSpecies(const std::string& id); // Vai à aba Criaturas com a espécie aberta.

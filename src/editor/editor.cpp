@@ -288,6 +288,7 @@ void Editor::enter() {
     locked.clear();
     filter[0] = 0;
     source = text();
+    intelligence.relocate(source);
     fields.resize(integer());
     uint32_t offset = 0;
     for (auto& field : fields) {
@@ -818,7 +819,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
     const bool world = action.starts_with("world-");
     if (terrainStep != TerrainStep::Idle && action != "world-poll" &&
         !(action == "world-cancel" && terrainStep == TerrainStep::Preview)) {
-        if (action == "intelligence") library.intelligence.refuse("bridge_unavailable");
+        if (action == "intelligence") intelligence.refuse("bridge_unavailable");
         return false;
     }
     std::ptrdiff_t count = 0;
@@ -826,7 +827,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
                 action == "construct" || action == "show" || action == "district" || action == "world-textures";
     // Com prévia ativa, só os comandos que não trocam o rascunho nem o lugar passam.
     if (terrainTool.preview && !world && action != "ready" && action != "shaders" && action != "species" && action != "cast" && action != "occurrence") {
-        if (action == "intelligence") library.intelligence.refuse("bridge_unavailable");
+        if (action == "intelligence") intelligence.refuse("bridge_unavailable");
         notify("Salve ou cancele o relevo antes de trocar o rascunho ou o lugar.");
         return false;
     }
@@ -885,7 +886,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
         }
         auto fix = text();
         if (action == "intelligence") {
-            library.intelligence.refuse("bridge_unavailable");
+            intelligence.refuse("bridge_unavailable");
             fail(from,withNames(std::move(status)),{},withNames(std::move(fix)));
             return false;
         }
@@ -956,7 +957,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
     }
     problems.report(from,{});
     if (action == "intelligence") {
-        library.intelligence.reply(operation,Json::parse(text()));
+        intelligence.reply(operation,Json::parse(text()));
         return true;
     }
     if (action == "open") {
@@ -1294,16 +1295,19 @@ void Editor::finishEdit() {
 }
 
 bool Editor::canUndo() const {
+    if (workspace.space == Space::Intelligence) return intelligence.canUndo();
     if (animationHistory()) return animationGraph.canUndo();
     return !dragging && !occurrences.interacting() && (cursor || rewinds(false));
 }
 
 bool Editor::canRedo() const {
+    if (workspace.space == Space::Intelligence) return intelligence.canRedo();
     if (animationHistory()) return animationGraph.canRedo();
     return !dragging && !occurrences.interacting() && (cursor < edits.size() || rewinds(true));
 }
 
 void Editor::history(bool redo) {
+    if (workspace.space == Space::Intelligence) return intelligence.step(redo);
     if (animationHistory()) return animationGraph.history(redo);
     if (terrainTool.preview) {
         request("world-cancel",house);

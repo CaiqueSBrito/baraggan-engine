@@ -303,6 +303,10 @@ add_executable(vigilia-engine
     src/editor/animation_panel.cpp
     src/editor/animation_retarget_panel.cpp
     src/editor/intelligence_panel.cpp
+    src/editor/intelligence_panel_profile.cpp
+    src/editor/intelligence_panel_tasks.cpp
+    src/editor/intelligence_panel_trial.cpp
+    src/editor/intelligence_text.cpp
     src/editor/library_panel.cpp
     src/editor/life_panel.cpp
     src/editor/movement_panel.cpp

@@ -50,13 +50,28 @@
     "commands": []
   },
   {
+    "id": "inteligencia-perfis",
+    "group": "Biblioteca e personagens",
+    "title": "Criar um perfil de inteligência e ensaiar o que o personagem decide",
+    "steps": [
+      "Abra a aba Inteligência (Ctrl+8) com o mundo ou uma casa aberta. À esquerda, escolha Criar, escreva o nome do perfil e aperte Enter.",
+      "No centro, adicione traços, objetivos e regras. Abra o cartão da regra para escolher a ação, o destino ou a fala, o horário, as condições e o peso de cada traço. O sinal de aviso marca a regra sem destino nem fala: o jogo a ignora. Vence a regra cujo objetivo tem a maior prioridade; no empate, valem a prioridade da regra e depois os traços.",
+      "Suas mudanças ficam num rascunho. Escolha Revisar mudanças, confira o antes e o depois na Revisão e aprove tudo ou só o que marcar. Desfazer volta a última aprovação.",
+      "Em Vínculos, marque os personagens da cena, vincule-os ao perfil e aprove na Revisão. Para mudar só um deles, escolha a vista desse personagem no cabeçalho do perfil.",
+      "Em Ensaio, escolha o personagem, escreva em Começar às a hora que quer testar (vazio usa a hora da cena) e aperte Ensaiar para ler qual regra ele escolheu e por que as outras não valeram. O ensaio não simula lista o que ficou de fora. Quando estiver bom, escolha Publicar à esquerda; a confirmação diz quais regras o jogo vai ignorar.",
+      "Para receber uma proposta pronta, abra Gerar, descreva a mudança e marque o que ela pode tocar. A rota inicial, OpenRouter, precisa da variável OPENROUTER_API_KEY definida antes de abrir o editor e de uma tarifa vigente. Confira o custo máximo e o teto, prepare e confirme o envio; nada muda até você aprovar na Revisão. O cadeado protege um item, e numa regra protegida em parte só o resto pode ser gerado."
+    ],
+    "result": "O personagem segue o perfil publicado no jogo e você sabe explicar cada decisão do ensaio.",
+    "commands": []
+  },
+  {
     "id": "ajuda-paineis-e-paleta",
     "group": "Projetos e interface V02",
     "title": "Pesquisar na Ajuda e na paleta, ajustar os painéis e consultar a versão",
     "steps": [
       "Aperte F1 ou Ctrl+7 no editor para abrir a aba Ajuda. Procure por câmera vigilância ou abra Criar e jogar a Casa de exemplo. Esc volta à aba anterior. No menu Ajuda, consulte Atalhos e Sobre a engine; na ocorrência, F1 continua sendo a ação Guia quando configurada.",
       "Na primeira visita, escolha Começar tour ou Dispensar. Para repetir, use Reabrir tour na Ajuda. Selecione uma peça na Cena, alterne a gaveta com Ctrl+B, abra Teste, jogue do começo da cena e volte com Esc. Abra a Ajuda para concluir. Pular etapa permite seguir sem fazer a ação.",
-      "Use Ctrl+1 a Ctrl+6 para Cena, Planta, Blueprint, Criaturas, Teste e Ocorrências. Em Ver, alterne Lista, Inspetor e Gaveta (Ctrl+B). Arraste as divisórias para redimensionar e use o botão de minimizar para recolher um painel. Para recuperar, marque-o em Ver ou escolha Restaurar disposição.",
+      "Use Ctrl+1 a Ctrl+6 para Cena, Planta, Blueprint, Criaturas, Teste e Ocorrências. Ctrl+8 abre a Inteligência. Em Ver, alterne Lista, Inspetor e Gaveta (Ctrl+B). Arraste as divisórias para redimensionar e use o botão de minimizar para recolher um painel. Para recuperar, marque-o em Ver ou escolha Restaurar disposição.",
       "Use Ver → Tamanho do texto e altere a escala. Ctrl+Espaço alterna Tela limpa; aperte novamente para recuperar o arranjo. Ver também oferece Vistas de diagnóstico e, na instalação de desenvolvimento, Recarregar shaders (F8). Esc cancela primeiro a ação ou o campo ativo.",
       "Pressione Ctrl+K, digite o nome de uma peça e escolha o resultado para localizá-la. Busque um comando pelo nome, como Objeto vazio ou Validar, selecione o resultado e confirme. A paleta também oferece Luz, Som, Regra da cena, Decalque, Mancha de água, Mancha de sangue, Casa no bairro, Construção de cenário e Rua conforme o lugar aberto. Se bloqueado, leia a condição e abra a casa ou o bairro apropriado."
     ],

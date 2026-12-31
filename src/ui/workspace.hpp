@@ -4,7 +4,7 @@
 
 namespace venn {
 // Tarefa aberta no centro da janela.
-enum class Space { Scene, Plan, Blueprint, Creatures, Test, Occurrences, Help, Play };
+enum class Space { Scene, Plan, Blueprint, Creatures, Test, Occurrences, Help, Play, Intelligence };
 
 struct Area {
     ImVec2 at{}, size{};
