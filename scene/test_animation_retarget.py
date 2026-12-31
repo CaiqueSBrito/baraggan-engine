@@ -108,7 +108,7 @@ REAR = ('Empinar', [('Pescoco', 'rotation', [IDENTITY, QUARTER_X])])
 
 class RetargetTests(unittest.TestCase):
     def setUp(self):
-        temp = TemporaryDirectory()
+        temp = TemporaryDirectory(dir='/var/tmp')
         self.addCleanup(temp.cleanup)
         self.outside = Path(temp.name).resolve()
         self.root = self.outside / 'projeto'
@@ -201,6 +201,129 @@ class RetargetTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, 'não fica abaixo'):
             self.ask('profile-save', id='fera-longa', changes=dict(Pescoco='Cabeca', Cabeca='Pescoco'))
         self.assertEqual(self.catalog(), saved)
+
+    def test_bar_profiles_and_character(self):
+        body = self.body('baixo', SHORT)
+        catalog = self.root / 'elenco' / 'elenco.json'
+        catalog.parent.mkdir()
+        card_file = '../' + body
+        catalog.write_text(json.dumps(dict(characters=[dict(id='primeiro', name='Primeiro', file=card_file)])))
+        self.source('gesto', SOURCE, WAVE)
+        runtime = self.outside / 'runtime'
+        runtime.mkdir(mode=0o700)
+        env = dict(os.environ, UMBRA_PROJECT=str(self.outside / 'absent'),
+                   UMBRA_CACHE=str(self.outside / 'cache'), UMBRA_CONFIG_DIR=str(self.outside / 'config'),
+                   XDG_CACHE_HOME=str(self.outside / 'xdg-cache'), XDG_CONFIG_HOME=str(self.outside / 'xdg-config'),
+                   XDG_DATA_HOME=str(self.outside / 'xdg-data'), XDG_RUNTIME_DIR=str(runtime),
+                   LOCALAPPDATA=str(runtime), TMPDIR=str(self.outside), PYTHONDONTWRITEBYTECODE='1')
+
+        def snapshot():
+            return {path.relative_to(self.root): path.read_bytes()
+                    for path in self.root.rglob('*') if path.is_file()}
+
+        for engine in (False, True):
+            with self.subTest(engine=engine):
+                def bar(*args, ok=True):
+                    prefix = [str(RUN), '--project', str(self.root), 'bar'] if engine else [str(RUN.parent.parent / 'bar')]
+                    suffix = [] if engine else ['--project', str(self.root)]
+                    result = subprocess.run([*prefix, 'animation', *map(str, args), *suffix, '--json'],
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if ok else 1, result.stderr + result.stdout)
+                    payload = json.loads(result.stdout)
+                    self.assertIs(payload['ok'], ok)
+                    return payload
+
+                before = snapshot()
+                bodies = bar('bodies', '--all')
+                self.assertIn(body, [row['body'] for row in bodies['bodies']])
+                pairs = ('--pair', 'UpperArm.L=UpperArm.L', '--pair', 'Forearm.L=Forearm.L')
+                suggestion = bar('suggest', 'gesto', '--body', body, *pairs)
+                checked = bar('check', '--source', 'gesto', '--body', body, *pairs)
+                self.assertEqual(suggestion['problems'], [])
+                self.assertEqual(checked['problems'], [])
+                self.assertEqual(snapshot(), before)
+                saved = bar('profile-save', '--name', 'Baixo', '--source', 'gesto', '--body', body, *pairs)
+                ident = saved['id']
+                self.assertIn(ident, [row['id'] for row in bar('profile-list')['profiles']])
+                shown = bar('profile-show', ident)
+                self.assertEqual(shown['profile']['body'], body)
+                legacy = subprocess.run([str(RUN), '--project', str(self.root), 'animation', 'profile-show',
+                                         ident, '--json'], env=env, capture_output=True, text=True, check=True)
+                self.assertEqual(shown, json.loads(legacy.stdout))
+                before = snapshot()
+                profile = bar('retarget', 'gesto.acenar', '--profile', ident)
+                character = bar('retarget', 'gesto.acenar', '--character', 'primeiro', '--expect-file', card_file)
+                self.assertEqual(character['preview'], profile['preview'])
+                self.assertEqual((character['character'], character['profile']), ('primeiro', ident))
+                refused = bar('retarget', 'gesto.acenar', '--character', 'primeiro',
+                              '--expect-file', 'antigo.glb', ok=False)
+                self.assertEqual(refused['detail']['field'], 'expect_file')
+                self.assertEqual(snapshot(), before)
+                bar('profile-remove', ident)
+                self.assertNotIn(ident, [row['id'] for row in bar('profile-list')['profiles']])
+                print(json.dumps(dict(proof='bar_profiles_and_character', engine=engine, profile=ident,
+                                      clip='gesto.acenar', bones=len(profile['preview']['names']),
+                                      frames=len(profile['preview']['frames'])), ensure_ascii=False), flush=True)
+
+    def test_character_trial_uses_the_card_body_and_preserves_authorship(self):
+        short = self.body('baixo', SHORT)
+        tall = self.body('alto', TALL)
+        other = self.body('outro', SHORT)
+        unbound = self.body('livre', SHORT)
+        catalog = self.root / 'elenco' / 'elenco.json'
+        catalog.parent.mkdir()
+        entries = [
+            dict(id='primeiro', name='Primeiro', file='../' + short),
+            dict(id='segundo', name='Segundo', file='../' + tall),
+            dict(id='terceiro', name='Terceiro', file='../' + unbound),
+        ]
+        catalog.write_text(json.dumps(dict(characters=entries)), encoding='utf-8')
+        self.source('gesto', SOURCE, WAVE)
+        self.source('fera', BEAST, REAR)
+        for name, body_ref in (('Alfa', short), ('Zeta', short), ('Alto', tall), ('Outro', other)):
+            self.ask('profile-save', name=name, source='gesto', body=body_ref)
+        animation = self.root / 'animacoes' / 'animacoes.json'
+        data = json.loads(animation.read_text(encoding='utf-8'))
+        data.setdefault('bindings', {}).setdefault('models', {})['primeiro'] = {
+            'profiles': ['outro', 'zeta', 'alfa']
+        }
+        animation.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        before = {path.relative_to(self.root): path.read_bytes()
+                  for path in self.root.rglob('*') if path.is_file()}
+
+        card = self.from_window('retarget', clip='gesto.acenar', character='primeiro',
+                                expect_file=entries[0]['file'])
+        terminal = self.cli('retarget', 'gesto.acenar', '--character', 'primeiro',
+                            '--expect-file', entries[0]['file'])
+        preferred = self.ask('retarget', clip='gesto.acenar', profile='zeta')
+        self.assertEqual(card, terminal)
+        self.assertEqual((card['character'], card['character_name'], card['body'], card['profile']),
+                         ('primeiro', 'Primeiro', short, 'zeta'))
+        self.assertEqual(card['preview'], preferred['preview'])
+
+        tall_card = self.ask('retarget', clip='gesto.acenar', character='segundo')
+        self.assertEqual((tall_card['body'], tall_card['profile']), (tall, 'alto'))
+        self.assertEqual(tall_card['preview'], self.ask('retarget', clip='gesto.acenar', profile='alto')['preview'])
+        suggestion = self.ask('retarget', clip='gesto.acenar', character='terceiro')
+        self.assertIsNone(suggestion['profile'])
+        self.assertEqual(suggestion['body'], unbound)
+        self.assertEqual(suggestion['preview'], self.ask('retarget', clip='gesto.acenar', body=unbound)['preview'])
+
+        for fields, field in (
+            (dict(character='desconhecido'), 'character'),
+            (dict(character='primeiro', expect_file='antigo.glb'), 'expect_file'),
+            (dict(character='primeiro', profile='zeta'), 'profile'),
+            (dict(expect_file=entries[0]['file']), 'expect_file'),
+        ):
+            with self.subTest(fields=fields), self.assertRaises(Invalid) as error:
+                self.ask('retarget', clip='gesto.acenar', **fields)
+            self.assertEqual(error.exception.detail['field'], field)
+        with self.assertRaises(Invalid) as error:
+            self.ask('retarget', clip='fera.empinar', character='segundo')
+        self.assertEqual(error.exception.detail['field'], 'pairs')
+        after = {path.relative_to(self.root): path.read_bytes()
+                 for path in self.root.rglob('*') if path.is_file()}
+        self.assertEqual(after, before)
 
     def test_incompatible_correction_changes_nothing_and_history_is_shared(self):
         self.source('gesto', SOURCE, WAVE)

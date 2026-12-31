@@ -68,7 +68,7 @@ def _bodies(action):
     return dict(ok=True, bodies=rows)
 
 
-def _draft(base, action):
+def _draft(base, action, *, loaded=None):
     """(perfil pedido, GLB da fonte, esqueleto da fonte, esqueleto do corpo): a base com o que a ação muda."""
     profile = {key: base[key] for key in ('name', 'mode', 'body', 'source', 'pairs', 'translate') if key in base}
     for key in ('name', 'mode', 'body', 'source', 'pairs', 'translate'):
@@ -76,8 +76,11 @@ def _draft(base, action):
             profile[key] = action[key]
     if not profile.get('source'):
         raise Invalid('animation', 'source', 'fonte não informada', 'Informe o ID de uma fonte da biblioteca.')
-    glb, source = _source_rig(profile['source'])
-    body = _body_rig(profile.get('body'))
+    if loaded is None:
+        glb, source = _source_rig(profile['source'])
+        body = _body_rig(profile.get('body'))
+    else:
+        glb, source, body = loaded
     if profile.get('mode') is None:
         profile['mode'] = rigs.OWN if source.diagnosis or body.diagnosis else rigs.HUMANOID
     if profile['mode'] not in rigs.MODES:
@@ -216,12 +219,69 @@ def _quats(matrices):
     return actor_motion._matrix_quats(rigs.unit(matrices)).astype(np.float32).tolist()
 
 
+def _character_target(ident, expected):
+    entry = next((row for row in cast.read()['characters'] if row['id'] == ident), None)
+    if entry is None:
+        raise Invalid('animation', 'character', f'personagem desconhecido: {ident}',
+                      'Escolha um personagem do catálogo.')
+    if expected is not None and expected != entry['file']:
+        raise Invalid('animation', 'expect_file', 'o arquivo do personagem mudou',
+                      'Reabra o catálogo e escolha o personagem novamente.')
+    path = cast.locate(entry['file']).resolve()
+    for prefix, root in _roots():
+        root = root.resolve()
+        if path.is_relative_to(root):
+            return entry, path, prefix + path.relative_to(root).as_posix()
+    raise Invalid('animation', 'body', 'corpo fora das raízes permitidas',
+                  'Escolha um corpo do projeto ou dos recursos da engine.')
+
+
+def _character_profile(data, ident, path, source_id, source, body):
+    profiles = data.get('profiles', {})
+    bound = data.get('bindings', {}).get('models', {}).get(ident, {}).get('profiles', [])
+    ordered = sorted(profiles, key=lambda key: (profiles[key]['source'] != source_id, key))
+    seen = set()
+    for profile_id in (*bound, *ordered):
+        if profile_id in seen:
+            continue
+        seen.add(profile_id)
+        saved = profiles.get(profile_id)
+        if saved is None or _stale(saved, source, body):
+            continue
+        try:
+            candidate = body_path(saved['body'])
+        except Invalid:
+            continue
+        if candidate != path or _check_draft(saved, source, body):
+            continue
+        return profile_id
+    return None
+
+
 def _retarget(action):
     """Ensaia um clipe num corpo, com perfil salvo ou rascunho, sem gravar."""
+    character = action.get('character')
+    if action.get('expect_file') is not None and character is None:
+        raise Invalid('animation', 'expect_file', 'arquivo esperado sem personagem',
+                      'Informe também o personagem do catálogo.')
+    if character is not None:
+        for field in ('profile', 'body', 'mode', 'pairs', 'changes', 'translate'):
+            if action.get(field) is not None:
+                raise Invalid('animation', field, 'personagem não pode ser combinado com perfil ou rascunho',
+                              'Escolha somente o personagem para este ensaio.')
     data, _ = library.load()
     clip = library._get(data['clips'], action.get('clip'), 'clip')
     profile_id = action.get('profile')
-    if profile_id:
+    if character is not None:
+        entry, path, ref = _character_target(character, action.get('expect_file'))
+        glb, source = _source_rig(clip['source'])
+        body = _body_rig(ref)
+        profile_id = _character_profile(data, character, path, clip['source'], source, body)
+        saved = _stored(data, profile_id) if profile_id is not None else {}
+        profile, glb, source, body = _draft(saved, dict(body=ref, source=clip['source']),
+                                            loaded=(glb, source, body))
+        _require_valid(f'animation/{profile_id or "perfil"}', _check_draft(profile, source, body))
+    elif profile_id:
         saved = _stored(data, profile_id)
         # O clipe pode vir de outra fonte, desde que o esqueleto seja o validado.
         profile, glb, source, body = _draft(saved, dict(source=clip['source']))
@@ -243,8 +303,11 @@ def _retarget(action):
                    rest=body.rest[:, :3, 3].astype(np.float32).tolist(), rest_rotations=_quats(body.rest))
     if action.get('mesh_frame') is not None:
         preview['mesh'] = _mesh(profile['body'], body, worlds, action['mesh_frame'], len(times))
-    return dict(ok=True, clip=action['clip'], profile=profile_id, ratio=rigs.ratio(source, body, mode, pairs),
-                preview=preview)
+    result = dict(ok=True, clip=action['clip'], profile=profile_id, ratio=rigs.ratio(source, body, mode, pairs),
+                  preview=preview)
+    if character is not None:
+        result.update(character=character, character_name=entry.get('name') or character, body=ref)
+    return result
 
 
 OPERATIONS = {

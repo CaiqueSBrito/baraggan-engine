@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+import animation_controller
 import animation_library
 import editor
 from structure import Invalid
@@ -50,9 +51,21 @@ def write_glb(path, clips, **options):
     return path
 
 
+class MarkerClockTests(unittest.TestCase):
+    def test_bordas_do_recorte_invertido_nao_saem_da_duracao(self):
+        clip = dict(name='Beber', category='', trim=[.5, 2.0], speed=2.0, reverse=True, loop=False, root_motion=False,
+                    length=3.0, markers=[dict(id='antes', name='A', time=2.0005), dict(id='meio', name='B', time=1.0),
+                                         dict(id='depois', name='C', time=.4995),
+                                         dict(id='fora', name='D', time=2.5)])
+        self.assertEqual(animation_controller.clip_metadata(dict(clips=dict(x=clip)))['x'],
+                         dict(duration=.75, loop=False,
+                              markers=[dict(id='antes', time=0.0), dict(id='meio', time=.5),
+                                       dict(id='depois', time=.75)]))
+
+
 class AnimationLibraryTests(unittest.TestCase):
     def setUp(self):
-        temp = TemporaryDirectory()
+        temp = TemporaryDirectory(dir='/var/tmp')
         self.addCleanup(temp.cleanup)
         self.outside = Path(temp.name).resolve()
         self.root = self.outside / 'projeto'
@@ -84,6 +97,85 @@ class AnimationLibraryTests(unittest.TestCase):
     def adjust(self):
         return self.ask('set', id='gestos.andar', trim=[0.5, 1.5], speed=2.0, reverse=True, loop=True,
                         root_motion=True, markers=[dict(name='Passo', time=1.0)])
+
+    def test_bar_clip_lifecycle(self):
+        runtime = self.outside / 'runtime'
+        runtime.mkdir(mode=0o700)
+        env = dict(os.environ, UMBRA_PROJECT=str(self.outside / 'absent'),
+                   UMBRA_CACHE=str(self.outside / 'cache'), UMBRA_CONFIG_DIR=str(self.outside / 'config'),
+                   XDG_CACHE_HOME=str(self.outside / 'xdg-cache'), XDG_CONFIG_HOME=str(self.outside / 'xdg-config'),
+                   XDG_DATA_HOME=str(self.outside / 'xdg-data'), XDG_RUNTIME_DIR=str(runtime),
+                   LOCALAPPDATA=str(runtime), TMPDIR=str(self.outside), PYTHONDONTWRITEBYTECODE='1')
+        for engine in (False, True):
+            with self.subTest(engine=engine):
+                self.root = self.outside / ('engine-project' if engine else 'bar-project')
+                self.root.mkdir()
+                (self.root / 'projeto.json').write_text(json.dumps(dict(nome='Prova', planta='plan.json')))
+
+                def bar(*args, ok=True):
+                    prefix = [str(RUN), '--project', str(self.root), 'bar'] if engine else [str(RUN.parent.parent / 'bar')]
+                    suffix = [] if engine else ['--project', str(self.root)]
+                    result = subprocess.run([*prefix, 'animation', *map(str, args), *suffix, '--json'],
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if ok else 1, result.stderr + result.stdout)
+                    payload = json.loads(result.stdout)
+                    self.assertIs(payload['ok'], ok)
+                    return payload
+
+                source = write_glb(self.outside / 'gestos.glb', [('Andar', 2.0), ('Acenar', 1.0)])
+                original = source.read_bytes()
+                self.assertEqual(bar('inspect', source)['imported_as'], None)
+                imported = bar('import', source, '--clip', 'Andar', '--clip', 'Acenar', '--category', 'Gestos')
+                self.assertEqual(imported['added'], ['gestos.andar', 'gestos.acenar'])
+                inspected = bar('inspect', source)
+                self.assertEqual((inspected['imported_as'], inspected['linked']), ('gestos', ['Acenar', 'Andar']))
+                bar('credits', 'gestos', '--author', 'Ana Sá', '--license', 'CC0')
+                found = bar('list', '--search', 'ana andar', '--category', 'gestos')
+                self.assertEqual([row['id'] for row in found['clips']], ['gestos.andar'])
+                shown = bar('show', 'gestos.andar')
+                self.assertEqual(shown['source']['credits']['autor'], 'Ana Sá')
+                bar('set', 'gestos.andar', '--trim', '.5', '1.5', '--speed', '2', '--reverse', '--loop',
+                    '--root-motion', '--marker', 'Passo=1.0', '--marker', 'Fim=1.5')
+                shown = bar('show', 'gestos.andar')
+                clip = shown['clip']
+                self.assertEqual((clip['trim'], clip['duration'], clip['reverse'], clip['loop'], clip['root_motion']),
+                                 ([.5, 1.5], .5, True, True, True))
+                self.assertEqual([row['id'] for row in clip['playback_markers']], ['fim', 'passo'])
+                legacy = subprocess.run([str(RUN), '--project', str(self.root), 'animation', 'show', 'gestos.andar',
+                                         '--json'], env=env, capture_output=True, text=True, check=True)
+                self.assertEqual(json.loads(legacy.stdout), shown)
+                before = self.snapshot()
+                preview = bar('preview', 'gestos.andar', '--no-trim', '--no-markers', '--no-loop')
+                self.assertEqual((preview['clip']['trim'], preview['clip']['markers'], preview['clip']['loop']),
+                                 (None, [], False))
+                bar('set', 'gestos.andar', '--trim', '0', '9', ok=False)
+                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(source.read_bytes(), original)
+                write_glb(source, [('Andar', 3.0), ('Acenar', 1.0), ('Sentar', 1.0), ('Pular', 1.0)])
+                updated = bar('reimport', 'gestos', '--add', 'Sentar', '--add', 'Pular')
+                self.assertTrue(updated['changed'])
+                self.assertEqual(updated['added'], ['gestos.sentar', 'gestos.pular'])
+                self.assertEqual(bar('show', 'gestos.andar')['clip']['length'], 3.0)
+                self.assertTrue(bar('verify')['ok'])
+                stored = self.root / 'animacoes' / updated['sources']['gestos']['file']
+                intact = stored.read_bytes()
+                stored.write_bytes(intact + b'\0\0\0\0')
+                damaged = self.snapshot()
+                report = bar('verify', ok=False)
+                self.assertEqual(report['sources'][0]['stored'], 'altered')
+                self.assertTrue(report['problems'])
+                self.assertEqual(self.snapshot(), damaged)
+                stored.write_bytes(intact)
+                self.assertTrue(bar('verify')['ok'])
+                before = self.snapshot()
+                bar('remove', 'gestos.pular')
+                self.assertNotIn('gestos.pular', [row['id'] for row in bar('list')['clips']])
+                bar('undo')
+                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(bar('show', 'gestos.pular')['clip']['id'], 'gestos.pular')
+                print(json.dumps(dict(proof='bar_clip_lifecycle', engine=engine, ids=updated['added'],
+                                      duration=clip['duration'], markers=clip['playback_markers'],
+                                      status=report['sources'][0]['stored']), ensure_ascii=False), flush=True)
 
     def test_new_process_reads_adjustments_and_source_stays_untouched(self):
         original = self.source.read_bytes()

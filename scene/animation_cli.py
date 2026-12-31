@@ -9,7 +9,7 @@ from structure import Invalid
 
 _PLAIN = ('file', 'id', 'source', 'search', 'category', 'name', 'speed', 'reverse', 'loop', 'root_motion',
           'clips', 'add', 'body', 'mode', 'translate', 'clip', 'profile', 'all', 'mesh_frame',
-          'revision', 'model', 'instance', 'controller', 'profiles')
+          'revision', 'model', 'instance', 'controller', 'profiles', 'character', 'expect_file')
 _CREDITS = dict(author='autor', license='licenca', url='url', notes='notas')
 
 
@@ -101,6 +101,8 @@ def register(commands):
     trial = add('retarget', 'Ensaiar um clipe em um corpo, sem gravar')
     trial.add_argument('clip', metavar='CLIPE', help='Identificador do clipe.')
     trial.add_argument('--profile', metavar='PERFIL', help='Perfil salvo; sem ele, um rascunho com --body.')
+    trial.add_argument('--character', metavar='ID', help='Personagem do catálogo de elenco.')
+    trial.add_argument('--expect-file', metavar='ARQUIVO', help='Arquivo esperado do cartão do personagem.')
     trial.add_argument('--mesh-frame', type=int, metavar='N', help='Incluir a malha deformada do quadro (-1: repouso).')
     draft(trial)
 
@@ -158,9 +160,10 @@ def register(commands):
         graph.add_argument('id', metavar='ID')
         graph.add_argument('definition', type=Path, metavar='GRAFO.json')
         graph.add_argument('--revision', help='Revisão esperada da biblioteca.')
-    rehearsal = add('controller-preview', 'Ensaiar estados com parâmetros e gatilhos, sem gravar')
+    rehearsal = add('controller-preview', 'Ensaiar estados, marcadores e retomada, sem gravar')
     rehearsal.add_argument('id', metavar='ID')
-    rehearsal.add_argument('script', type=Path, metavar='PASSOS.json')
+    rehearsal.add_argument('script', type=Path, metavar='PASSOS.json',
+                           help='Lista de passos: set, fire, step, request, weight, save ou restore.')
     rehearsal.add_argument('--definition', type=Path, metavar='GRAFO.json', help='Ensaiar um rascunho em vez do grafo salvo.')
     rehearsal.add_argument('--revision', help='Revisão esperada da biblioteca.')
     binding = add('controller-bind', 'Vincular um controlador ao modelo ou a uma instância')
@@ -173,3 +176,4 @@ def register(commands):
                          help='Perfil do modelo, em ordem de preferência (repetível).')
     binding.add_argument('--revision', help='Revisão esperada da biblioteca.')
     add('controller-prepare', 'Compilar o pacote nativo de animações em .umbra/')
+    add('controller-verify', 'Verificar controladores e vínculos de animação sem gravar')

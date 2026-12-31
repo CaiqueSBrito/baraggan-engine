@@ -60,6 +60,54 @@ class MaquinaDeEstados(unittest.TestCase):
             self.assertEqual((source['clip'], source['alpha'], source['phase']), ('', 1.0, 0.25))
             self.assertEqual([(s['index'], s['weight'], s['seconds']) for s in source['samples']],
                              [(1, 0.75, 0.5), (0, 0.25, 0.5)])
+            layered = dict(graph, parameters=dict(graph['parameters'], leva=dict(type='bool')),
+                           layers=[dict(id='carga', clip='c', mode='override', param='leva', fade=.5,
+                                        mask=dict(bracos=1))])
+            done = run(dict(request, controllers=dict(m=layered), script=[dict(set=dict(leva=True)), dict(step=.25)]))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            layer, = json.loads(done.stdout)['frames'][-1]['layers']
+            self.assertEqual((layer['id'], layer['clip'], layer['mode'], layer['weight']),
+                             ('carga', 'c', 'override', .5))
+            drink = dict(entry='parado', parameters=dict(beber=dict(type='trigger')),
+                         states=dict(parado=dict(type='auto'), bebendo=dict(type='clip', clip='b')),
+                         transitions=[{'from': 'parado', 'to': 'bebendo', 'when': [dict(param='beber')]}])
+            action = dict(clips=dict(b=dict(duration=2, loop=False, markers=[dict(id='gole', time=1)])),
+                          controllers=dict(m=drink), id='m')
+
+            def frames(script):
+                done = run(dict(action, script=script))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return json.loads(done.stdout)['frames']
+
+            def facts(rows):
+                return [event['marker'] or event['kind'] for row in rows for event in row['events']]
+
+            # Cada ensaio é um processo novo: o segundo retoma o progresso do primeiro.
+            saved = frames([dict(fire='beber'), dict(step=0), dict(step=.5), dict(save=True)])[-1]['saved']
+            resumed = frames([dict(restore=saved), dict(step=.5), dict(save=True)])
+            self.assertEqual(facts(resumed), ['gole'])
+            self.assertEqual(facts(frames([dict(restore=resumed[-1]['saved']), dict(step=10)])), ['end'])
+            done = run(dict(action, script=[dict(restore=dict(saved, controller='outro'))]))
+            self.assertEqual((done.returncode, done.stdout), (1, ''))
+            self.assertIn('outro controlador', done.stderr)
+            carried = dict(action, controllers=dict(m=dict(drink, layers=[dict(
+                id='gesto', clip='b', mode='override', weight=0, fade=.5, mask=dict(bracos=1))])))
+
+            def rehearse(script):
+                done = run(dict(carried, script=script))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return json.loads(done.stdout)['frames']
+
+            saved = rehearse([dict(request='bebendo'), dict(step=0), dict(weight=dict(gesto=.5)), dict(step=.25),
+                              dict(save=True)])[-1]['saved']
+            last = rehearse([dict(restore=saved), dict(request=dict(state='parado', duration=1, curve='linear')),
+                             dict(step=.5)])[-1]
+            self.assertEqual((last['state'], last['layers'][0]['weight'], facts([last])), ('parado', .5, ['interrupted']))
+            for step, reason in ((dict(request='sumiu'), 'estado recusado: sumiu'),
+                                 (dict(weight=dict(gesto=2)), 'peso recusado: gesto')):
+                done = run(dict(carried, script=[step]))
+                self.assertEqual((done.returncode, done.stdout), (1, ''))
+                self.assertIn(reason, done.stderr)
             done = run(dict(request, models=dict(mara='outro')))
             self.assertEqual((done.returncode, done.stdout), (1, ''))
             self.assertIn("'outro'", done.stderr)

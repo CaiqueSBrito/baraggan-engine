@@ -111,11 +111,15 @@ def source_time(clip, seconds):
 
 
 def playback_markers(clip):
-    """Marcadores dentro do recorte, no tempo de reprodução."""
+    """Marcadores dentro do recorte, no tempo de reprodução; a tolerância da borda não sai da duração."""
     start, stop = window(clip)
-    result = [dict(marker, time=round(((stop - marker['time']) if clip['reverse'] else (marker['time'] - start))
-                                      / clip['speed'], 6))
-              for marker in clip['markers'] if start - _TOLERANCE <= marker['time'] <= stop + _TOLERANCE]
+    length = duration(clip)
+    result = []
+    for marker in clip['markers']:
+        if not start - _TOLERANCE <= marker['time'] <= stop + _TOLERANCE:
+            continue
+        time = ((stop - marker['time']) if clip['reverse'] else (marker['time'] - start)) / clip['speed']
+        result.append(dict(marker, time=min(max(round(time, 6), 0.0), length)))
     return sorted(result, key=lambda marker: (marker['time'], marker['id']))
 
 
@@ -403,10 +407,12 @@ def _set(action):
         raise Invalid(f'animation/{clip_id}', 'set', 'nenhum ajuste informado', f'Use {", ".join(_ADJUSTMENTS)}.')
     fresh = _adjusted(data, clip_id, changes)
     _require_intact(fresh['source'], _get(data['sources'], fresh['source'], 'source'))
-    repeated = data['clips'][clip_id]['loop']
+    previous = data['clips'][clip_id]
     data['clips'][clip_id] = fresh
-    if repeated and not fresh['loop'] and data.get('controllers'):
-        # Árvores de mistura e transições sincronizadas exigem o laço; quem decide é o compilador da engine.
+    lost = previous['loop'] and not fresh['loop'] or duration(fresh) < duration(previous)
+    if lost and data.get('controllers'):
+        # Árvores e transições sincronizadas exigem o laço, e a referência de uma camada aditiva tem de caber no
+        # clipe; quem decide é o compilador da engine.
         import animation_controller
 
         animation_controller._native(animation_controller.runtime_definition(data))
@@ -468,9 +474,12 @@ def _remove(action):
             for state, definition in graph['states'].items()
             if (definition.get('type') == 'clip' and definition['clip'] == ident)
             or any(sample['clip'] == ident for sample in definition.get('samples', ()))]
+    uses += [f'{controller}/camada {layer["id"]}' for controller, graph in data.get('controllers', {}).items()
+             for layer in graph.get('layers', ())
+             if ident in (layer['clip'], layer.get('reference', {}).get('clip'))]
     if uses:
         raise Invalid(f'animation/{ident}', 'clip', f'clipe em uso: {", ".join(sorted(uses))}',
-                      'Troque o clipe nesses estados antes de removê-lo da biblioteca.')
+                      'Troque o clipe nesses estados e camadas antes de removê-lo da biblioteca.')
     del data['clips'][ident]
     removed = []
     if not any(clip['source'] == source_id for clip in data['clips'].values()):
@@ -542,7 +551,7 @@ def _controller(action):
 _OPERATIONS = {
     'controller-list': _controller, 'controller-show': _controller, 'controller-check': _controller,
     'controller-apply': _controller, 'controller-preview': _controller, 'controller-bind': _controller,
-    'controller-prepare': _controller,
+    'controller-prepare': _controller, 'controller-verify': _controller,
     'bodies': _retarget, 'suggest': _retarget, 'check': _retarget, 'profile-save': _retarget,
     'profile-list': _retarget, 'profile-show': _retarget, 'profile-remove': _retarget, 'retarget': _retarget,
     'inspect': _inspect, 'import': _import, 'reimport': _reimport, 'list': _list, 'show': _show, 'set': _set,

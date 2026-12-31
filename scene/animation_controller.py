@@ -19,11 +19,14 @@ def _controllers(data):
 
 
 def clip_metadata(data):
-    """A duração de execução considera o recorte e a velocidade, sem depender do arquivo fonte."""
+    """Duração e marcadores no tempo de execução (recorte, velocidade e inversão), sem depender do arquivo fonte."""
     clips = {}
     for ident, clip in data['clips'].items():
         library._validate(ident, clip)
         clips[ident] = dict(duration=library.duration(clip), loop=clip['loop'])
+        if clip['markers']:
+            clips[ident]['markers'] = [dict(id=marker['id'], time=marker['time'])
+                                       for marker in library.playback_markers(clip)]
     return clips
 
 
@@ -139,16 +142,23 @@ def _preview(action):
     script = action.get('script')
     if not isinstance(script, list):
         raise Invalid(f'animation/{ident}', 'script', 'o ensaio precisa de uma lista de passos',
-                      'Informe passos set, fire e step.')
+                      'Informe passos set, fire, step, request, weight, save ou restore.')
     result = _native(runtime_definition(data) | dict(id=ident, script=script))
     return dict(ok=True, id=ident, frames=result['frames'])
 
 
-def _bind(action):
+def _models():
     import cast
 
+    catalog = cast.read()
+    models = {entry['id']: entry for entry in catalog['characters']}
+    models.update((entry['id'], entry) for entry in catalog.get('extras', []) if entry['kind'] == 'player')
+    return models
+
+
+def _bind(action):
     model = key(action.get('model'), 'animation', 'model')
-    characters = {entry['id']: entry for entry in cast.read()['characters']}
+    characters = _models()
     if model not in characters:
         raise Invalid('animation', 'model', f'{model} não está no catálogo do elenco',
                       'Informe um modelo de personagem cadastrado.')
@@ -192,13 +202,19 @@ def _bind(action):
 
 
 def _prepare(_action):
-    from animation_controller_prepare import prepare
+    from animation_controller_prepare import ensure
 
-    return prepare(library.load()[0])
+    return ensure()
+
+
+def _verify(_action):
+    from animation_controller_prepare import verify
+
+    return verify()
 
 
 OPERATIONS = {
     'controller-list': _list, 'controller-show': _show, 'controller-check': _check,
     'controller-apply': _apply, 'controller-preview': _preview, 'controller-bind': _bind,
-    'controller-prepare': _prepare,
+    'controller-prepare': _prepare, 'controller-verify': _verify,
 }
