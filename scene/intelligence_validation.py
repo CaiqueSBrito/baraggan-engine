@@ -1,5 +1,6 @@
 """Validação de referências e conhecimento inicial por indivíduo."""
 from math import isfinite
+import re
 from typing import AbstractSet, Mapping
 
 import blueprint
@@ -7,6 +8,7 @@ import intelligence_schema
 from structure import Invalid, key
 
 _FIELDS = frozenset(('formato', 'acoes', 'condicoes', 'efeitos', 'conhecimento'))
+_CLOCK = re.compile(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]')
 _CATEGORIES = ('acoes', 'condicoes', 'efeitos')
 
 
@@ -51,6 +53,13 @@ def _bounded(value, owner, field, low, high, *, integer=False):
         _invalid(owner, field, 'número ou faixa inválidos')
 
 
+def clock_minutes(value, owner, field) -> int:
+    """Minutos desde a meia-noite de um horário "HH:MM"."""
+    if not isinstance(value, str) or not _CLOCK.fullmatch(value):
+        _invalid(owner, field, 'horário inválido; use HH:MM')
+    return int(value[:2]) * 60 + int(value[3:])
+
+
 def validate_profile(profile: object, *, owner: str, allow_execution=True, allow_perception=True) -> None:
     _object(profile, owner, 'perfil', {'tracos', 'objetivos', 'regras', 'conhecimento'})
     for field in ('tracos', 'objetivos', 'regras'):
@@ -61,8 +70,6 @@ def validate_profile(profile: object, *, owner: str, allow_execution=True, allow
         _bounded(value, owner, f'tracos.{identifier}', -1, 1)
     for identifier, value in profile['objetivos'].items():
         _bounded(value, owner, f'objetivos.{identifier}', -32768, 32767, integer=True)
-    if not profile['regras']:
-        _invalid(owner, 'regras', 'ao menos uma regra é necessária')
     _ids(profile['conhecimento'], owner, 'conhecimento')
     for identifier, rule in profile['regras'].items():
         field = f'regras.{identifier}'
@@ -79,7 +86,20 @@ def validate_profile(profile: object, *, owner: str, allow_execution=True, allow
             _ids(rule[category], owner, f'{field}.{category}')
         if 'execucao' in rule:
             execution = rule['execucao']
-            _object(execution, owner, f'{field}.execucao', {'alvo', 'ritmo', 'expressao'})
+            _object(execution, owner, f'{field}.execucao')
+            timing = {'horario', 'permanencia'} if allow_perception else set()
+            if execution.keys() - timing != {'alvo', 'ritmo', 'expressao'}:
+                _invalid(owner, f'{field}.execucao', 'objeto ou campos inválidos')
+            if ('horario' in execution) != (allow_perception and 'relogio.entre' in rule['condicoes']):
+                _invalid(owner, f'{field}.execucao.horario', 'horário e condição relogio.entre andam juntos')
+            if 'horario' in execution:
+                _object(execution['horario'], owner, f'{field}.execucao.horario', {'de', 'ate'})
+                for end in ('de', 'ate'):
+                    clock_minutes(execution['horario'][end], owner, f'{field}.execucao.horario.{end}')
+            if 'permanencia' in execution:
+                if rule['acao'] != 'npc.andar':
+                    _invalid(owner, f'{field}.execucao.permanencia', 'só npc.andar admite permanência')
+                _bounded(execution['permanencia'], owner, f'{field}.execucao.permanencia', 0.25, 720)
             if rule['acao'] == 'npc.andar':
                 target = execution['alvo']
                 target_field = f'{field}.execucao.alvo'

@@ -46,8 +46,9 @@ class IntelligenceStudioTests(unittest.TestCase):
         for path, data in zip(paths, original):
             path.write_bytes(data)
         library = Library()
-        self.assertEqual(library.list_profiles(), [{'id': 'comum', 'individuals': ['dois', 'um']},
-                                                   {'id': 'vazio', 'individuals': []}])
+        self.assertEqual(library.list_profiles(),
+                         [{'id': 'comum', 'individuals': ['dois', 'um'], 'rules': 3, 'incomplete': []},
+                          {'id': 'vazio', 'individuals': [], 'rules': 3, 'incomplete': []}])
         shown = library.show_profile('comum', individual='dois')
         self.assertEqual(shown['effective']['tracos']['cautela'], -0.5)
         shown['base']['tracos']['cautela'] = 1

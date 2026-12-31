@@ -54,13 +54,15 @@ class IntelligenceToolTests(unittest.TestCase):
         studio['instances'].clear()
         del studio['bindings'][SWITCH]
         # O palco não tem tela; observação e decisão são verificadas pela trilha nativa.
-        del studio['bindings']['A/regra/privacy'], studio['bindings']['A/regra/decision']
+        del studio['bindings']['A/regra/privacy']
+        self.notice = studio['bindings'].pop('A/regra/decision')
         studio['players'] = {PLAYER: {'plays': True, 'eye': 1.6}}
         scene['entities'] = {subject: entity for subject, entity in scene['entities'].items()
                              if entity['kind'] in ('object', 'npc', 'regra')}
         scene.update(doors=[], devices=[], names={})
         scene['sound']['bodies'] = [0] * 4
-        self.casa.with_suffix('.studio').write_bytes(stage.block(scene) + struct.pack('<I', 0))
+        self.scene = scene
+        self.write_studio()
 
         snapshot = (json.dumps(profiles).encode(), json.dumps(fixture['autorizacoes']).encode())
         payload, bundle = intelligence_compiler.prepare_snapshot(snapshot)
@@ -68,6 +70,9 @@ class IntelligenceToolTests(unittest.TestCase):
         self.revisions = {npc: intelligence_compiler.behavior_revision(bundle[0][npc][1])
                           for npc in (HOST, NEIGHBOR)}
         self.write_room(slab=True)
+
+    def write_studio(self):
+        self.casa.with_suffix('.studio').write_bytes(stage.block(self.scene) + struct.pack('<I', 0))
 
     def write_room(self, *, slab):
         x, y, z = self.eye
@@ -114,7 +119,9 @@ class IntelligenceToolTests(unittest.TestCase):
 
     def test_help_explanation_and_replay_use_one_native_trace(self):
         scenario = self.scenario()
-        trace = self.trial('simulate', scenario)['trace']
+        answer = self.trial('simulate', scenario)
+        self.assertEqual(answer['notes'], [])
+        trace = answer['trace']
         entries = trace['entries']
         self.assertIs(trace['complete'], True)
         self.assertEqual(set(trace['identity']['subjects']), {HOST})
@@ -196,6 +203,7 @@ class IntelligenceToolTests(unittest.TestCase):
         self.assertEqual(result['scope'], 'native_intelligence')
         self.assertEqual(result['tick_hz'], 60)
         self.assertEqual(result['population_requested'], 5)
+        self.assertEqual(result['notes'], [])
         self.assertIs(result['renderer_initialized'], False)
         self.assertEqual(result['lod4_coverage'], 'not_measured')
         self.assertIsNone(result['shared_heap_bytes'])
@@ -246,7 +254,42 @@ class IntelligenceToolTests(unittest.TestCase):
         # Mesmos olhos e mesma zona; só a lista de lajes NAV1 passa a ficar vazia.
         self.write_room(slab=False)
         unsupported = self.trial('simulate', scenario, ok=False)
-        self.assertEqual(unsupported, {'format': 1, 'ok': False, 'code': 'intelligence_trial_failed'})
+        self.assertEqual(unsupported, {'format': 1, 'ok': False, 'code': 'intelligence_trial_start',
+                                       'reason': 'Não há piso a até meio metro dos pés no início pedido.'})
+
+    def test_missing_systems_become_notes_and_the_trial_goes_on(self):
+        self.scene['studio']['bindings']['A/regra/decision'] = self.notice
+        self.scene['creatures'], self.scene['species'] = [{'id': 'A/criatura/prova'}], {}
+        self.write_studio()
+        scenario = self.scenario()
+        answer = self.trial('simulate', scenario)
+        creatures, stopped = answer['notes']
+        self.assertEqual(creatures, 'O ensaio não simula as criaturas desta cena.')
+        self.assertIn('A/regra/decision', stopped)
+        self.assertNotIn(str(self.root), stopped)
+        decided = [entry['tick'] for entry in answer['trace']['entries'] if entry['kind'] == 'decision']
+        self.assertGreater(max(decided), STOP_TICK, 'O ensaio não seguiu depois da parada do blueprint')
+        self.assertNotIn('notes', answer['trace'])
+        self.assertTrue(self.trial('replay', scenario, trace=answer['trace'])['ok'])
+
+    def test_start_settles_on_the_floor_and_explains_a_refusal(self):
+        base = dict(self.scenario(), ticks=2, inputs=[])
+        x, y, z = self.eye
+
+        def start(eye, ok=True, **more):
+            return self.trial('simulate', dict(base, start=dict(eye=eye, forward=FORWARD, **more)), ok=ok)
+        level = start(self.eye)['trace']['entries']
+        self.assertEqual(start([x, y + .4, z])['trace']['entries'], level)
+        for eye in ([x, y + .7, z], [x, y - .7, z], [10000, y, z]):
+            with self.subTest(eye=eye):
+                refused = start(eye, ok=False)
+                self.assertEqual(refused['code'], 'intelligence_trial_start', refused)
+                self.assertTrue(refused['reason'].endswith('.'), refused)
+        self.assertNotEqual(start(self.eye, hour=21.5)['trace']['identity']['scene_content'],
+                            start(self.eye, hour=3)['trace']['identity']['scene_content'])
+        for hour in (24, -1, '21'):
+            with self.subTest(hour=hour):
+                self.assertEqual(start(self.eye, ok=False, hour=hour)['code'], 'intelligence_bad_request')
 
 
 if __name__ == '__main__':

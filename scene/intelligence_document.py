@@ -51,6 +51,7 @@ class Document:
         return {name: len(entries) for name, entries in stacks.items()}
 
     def publish(self, command, *, author=None, batch):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         with editing.authoring_lock(self.path.parent):
             current = self.read()
             if current != batch['base']:
@@ -80,6 +81,8 @@ class Document:
             stacks['redo' if command == 'undo' else 'undo'].append(inverse)
             if self.read() != current:
                 _stale()
+            if not self.paths[1].exists():
+                editing._replace(self.paths[1], current[1])
             editing.publish_history(self.history_path, self.path, candidate, before=_hash(current[0]), stacks=stacks,
                                     command=command, popped=popped, previous_redo=old['redo'])
             return {name: len(entries) for name, entries in stacks.items()}

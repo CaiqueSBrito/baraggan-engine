@@ -1192,7 +1192,7 @@ class Session:
                 report = future.result()['report']
             except Invalid as error:
                 return {'ok': True, 'trial': {'state': 'failed', 'op': trial_op,
-                                              'code': error.detail['code']}}
+                                              **{name: error.detail[name] for name in ('code', 'cause', 'fix')}}}
             return {'ok': True, 'trial': {'state': 'completed', 'op': trial_op, 'report': report}}
         if op in ('simulate', 'explain', 'replay', 'bench'):
             if getattr(self, 'trial', None) is not None:
@@ -1239,7 +1239,7 @@ class Session:
                 scene = Path(view.document.path if view is not None else (project.world_path() or project.PLAN)).resolve()
                 return stage.block(Session._intelligence(self, action, scene))
             except Invalid as error:
-                return stage.block(dict(ok=False, code=error.detail['code']))
+                return stage.block(dict(ok=False, **{name: error.detail[name] for name in ('code', 'cause', 'fix')}))
         if command == 'shaders':
             compile_shaders()
             return b''

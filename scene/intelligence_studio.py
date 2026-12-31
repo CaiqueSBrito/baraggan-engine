@@ -21,7 +21,7 @@ import project
 import studio
 import intelligence_source as source
 from intelligence_validation import profile_references
-from structure import Invalid
+from structure import Invalid, key
 
 
 _MISSING = object()
@@ -64,8 +64,13 @@ class Library:
 
     def list_profiles(self):
         return [{'id': profile, 'individuals': sorted(individual for individual, binding in self._individuals.items()
-                                                      if binding['perfil'] == profile)}
+                                                      if binding['perfil'] == profile),
+                 'rules': len(self._profiles[profile]['regras']), 'incomplete': self.incomplete(profile)}
                 for profile in sorted(self._profiles)]
+
+    def incomplete(self, profile):
+        """Regras da base sem execução: o motor nunca as elege."""
+        return sorted(name for name, rule in self._profiles[profile]['regras'].items() if 'execucao' not in rule)
 
     def show_profile(self, profile: str, *, individual: str | None = None):
         if profile not in self._profiles:
@@ -176,6 +181,13 @@ def _receipt_id(proposal):
     return value
 
 
+def _scene_stamps(path, data):
+    try:
+        return editing._stamps(path, data)
+    except (OSError, TypeError):
+        return None  # `editing.Document` explica a cena inválida.
+
+
 class Studio:
     """Serviço interno de autoria e publicação explícita."""
 
@@ -188,6 +200,7 @@ class Studio:
         self.protection_path = project.BUILD / '.vigilia-history' / 'inteligencia' / 'protecao.json'
         self._lots = lots
         self._generation = None
+        self._loaded_scene = None  # (caminho, documento, conteúdo, entidades), só para leitura.
 
     def _lot_service(self):
         if self._lots is None:
@@ -230,12 +243,20 @@ class Studio:
     def _scene(self):
         path = self.scene if self.scene is not None else (project.world_path() or project.PLAN)
         path = Path(path).resolve()
-        data = house.read_json(path)
-        if not isinstance(data, dict) or not ({'buildings', 'rooms'} & data.keys()):
-            _invalid('scene', 'cena inválida')
-        doc = editing.Document(path, 'buildings' in data)
-        contents = studio.contents(doc.data)
-        entities = studio.validate(doc, contents)
+        loaded = self._loaded_scene
+        if loaded is None or loaded[0] != path or not loaded[1]._fresh():
+            self._loaded_scene = None
+            data = house.read_json(path)
+            if not isinstance(data, dict) or not ({'buildings', 'rooms'} & data.keys()):
+                _invalid('scene', 'cena inválida')
+            before = _scene_stamps(path, data)
+            doc = editing.Document(path, 'buildings' in data)
+            contents = studio.contents(doc.data)
+            loaded = path, doc, contents, studio.validate(doc, contents)
+            # Uma planta trocada durante a leitura teria a identidade nova com o conteúdo antigo.
+            if before is not None and before == doc._loaded[1]:
+                self._loaded_scene = loaded
+        _, doc, contents, entities = loaded
         identity = os.path.relpath(path, Path(project.PLAN).resolve().parent)
         return contents, entities, _canonical([identity, studio.revision(doc)])
 
@@ -489,8 +510,9 @@ class Studio:
         result.update(comparison)
         return {'ok': True, **status}
 
-    def _plan(self, action, context):
-        snapshot, library, protections, contents, entities, revision = context
+    def _plan_options(self, action, context):
+        """Confere o pedido de geração e monta as opções comuns ao plano e à estimativa."""
+        _, library, protections, contents, entities, revision = context
         profile, individual = action['profile'], action.get('individual')
         self._shown(library, profile, individual)
         if 'revision' in action and action['revision'] != revision:
@@ -515,6 +537,18 @@ class Studio:
                                                   'allowed', 'max_attempts', 'max_output_tokens') if key in action}
         options.update(individual=individual, fields=fields, protected=protected,
                        draft={tuple(item['field']): item['value'] for item in draft})
+        return options
+
+    def _estimate(self, action, context):
+        plan = self._lot_service().estimate(self._plan_options(action, context))
+        if plan.revision != baker.revision(context[0]):
+            _stale()
+        return {'ok': True, 'estimate': {'attempt': plan.reservation, 'maximum': plan.reservation * plan.max_attempts,
+                                         'max_attempts': plan.max_attempts, 'model': plan.model}}
+
+    def _plan(self, action, context):
+        snapshot, revision = context[0], context[-1]
+        options = self._plan_options(action, context)
 
         def guard():
             try:
@@ -527,9 +561,64 @@ class Studio:
         if plan['source_revision'] != baker.revision(snapshot) or guard() is not None:
             lots.cancel()
             _stale()
-        self._generation = {'revision': revision, 'profile': profile, 'individual': individual,
-                            'draft': sorted(deepcopy(draft), key=lambda item: item['field']), 'fields': set(fields)}
+        self._generation = {'revision': revision, 'profile': options['profile'], 'individual': options['individual'],
+                            'draft': sorted(deepcopy(action.get('draft', [])), key=lambda item: item['field']),
+                            'fields': set(options['fields'])}
         return {'ok': True, 'plan': plan}
+
+    def _manage(self, op, action, context):
+        """Cria, duplica, renomeia ou exclui um perfil, com desfazer pelo histórico da fonte."""
+        snapshot, library, protections, contents, _, revision = context
+        if action.get('revision', revision) != revision:
+            _stale()
+        profile = action['profile']
+        name = None if op == 'delete' else key(profile if op == 'create' else action['name'], 'inteligencia', 'name')
+        data = json.loads(snapshot[0])
+        profiles, bindings = data['perfis'], data['individuos']
+        if op != 'create' and (not isinstance(profile, str) or profile not in profiles):
+            raise Invalid('inteligencia', 'profile', 'perfil não encontrado', 'Escolha um perfil existente',
+                          code='intelligence_profile_not_found')
+        if name in profiles:
+            raise Invalid('inteligencia', 'name', f'já existe o perfil {name}', 'Escolha outro nome',
+                          code='intelligence_profile_exists')
+        if op == 'create':
+            profiles[name] = {'tracos': {}, 'objetivos': {}, 'regras': {}, 'conhecimento': []}
+        elif op == 'duplicate':
+            profiles[name] = deepcopy(profiles[profile])
+        elif op == 'rename':
+            profiles[name] = profiles.pop(profile)
+            for binding in bindings.values():
+                if binding['perfil'] == profile:
+                    binding['perfil'] = name
+        else:
+            users = sorted(individual for individual, binding in bindings.items() if binding['perfil'] == profile)
+            if users:
+                npcs = contents.get('npcs', {})
+                named = ', '.join(f'{npcs[user]["name"]} ({user})' if user in npcs else user for user in users)
+                raise Invalid('inteligencia', 'profile', f'o perfil {profile} está em uso por {named}',
+                              'Desvincule antes de excluir', code='intelligence_profile_bound')
+            del profiles[profile]
+        candidate = baker.encode_source(data)
+        comparison = library.compare(Library((candidate, snapshot[1])))
+
+        def guard(current):
+            if self._context(current)[-1] != revision:
+                _stale()
+
+        doc = intelligence_document.Document(guard=guard)
+        history = bar_tx.commit_candidate(doc, base=snapshot, state=candidate, changes=comparison['diff'],
+                                          author=self.author)
+        if name is not None:
+            # O nome antigo fica: desfazer a troca reencontra as proteções dele.
+            kept = [entry for entry in protections if entry['profile'] != name]
+            if op != 'create':
+                kept += [entry | {'profile': name} for entry in protections if entry['profile'] == profile
+                         and (op == 'rename' or entry['individual'] is None)]
+            kept.sort(key=lambda entry: (entry['profile'], entry['individual'] or ''))
+            if kept != protections:
+                with editing.authoring_lock(self.document.path.parent):
+                    editing._replace(self.protection_path, _canonical({'version': 1, 'selections': kept}))
+        return {'ok': True, 'profile': name, 'revision': self._context()[-1], **comparison, 'history': history}
 
     @staticmethod
     def _public_receipt(receipt):
@@ -540,8 +629,10 @@ class Studio:
             _invalid('op')
         op = action['op']
         specs = {
-            'list': (set(), set()), 'catalog': (set(), set()), 'check': (set(), set()),
+            'list': (set(), set()), 'catalog': (set(), set()), 'check': (set(), set()), 'routes': (set(), set()),
             'history': (set(), set()), 'show': ({'profile'}, {'individual'}),
+            'create': ({'profile'}, {'revision'}), 'delete': ({'profile'}, {'revision'}),
+            'duplicate': ({'profile', 'name'}, {'revision'}), 'rename': ({'profile', 'name'}, {'revision'}),
             'edit': ({'profile', 'changes'}, {'individual', 'revision'}),
             'bind': ({'profile', 'revision'}, {'individual', 'individuals'}),
             'protect': ({'profile', 'field', 'enabled', 'revision'}, {'individual'}),
@@ -550,6 +641,8 @@ class Studio:
             'select': ({'proposal', 'fields'}, set()),
             'plan': ({'profile', 'description', 'max_cost_microusd', 'route', 'fields', 'allowed'},
                      {'individual', 'draft', 'revision', 'max_attempts', 'max_output_tokens'}),
+            'estimate': ({'profile', 'description', 'route', 'fields', 'allowed'},
+                         {'individual', 'draft', 'revision', 'max_attempts', 'max_output_tokens'}),
             'generate': ({'token'}, set()), 'poll': (set(), set()), 'cancel': (set(), set()),
             'bake': (set(), {'revision', 'incremental'}),
             'simulate': ({'individual', 'scenario'}, {'source', 'proposal'}),
@@ -561,8 +654,12 @@ class Studio:
             _invalid('op', 'operação desconhecida')
         required, optional = specs[op]
         fields = set(action) - {'op'}
-        if not required <= fields or fields - required - optional:
-            _invalid('action')
+        missing, extra = required - fields, fields - required - optional
+        if missing or extra:
+            causes = [f'faltam: {", ".join(sorted(missing))}'] if missing else []
+            if extra:
+                causes.append(f'não valem em {op}: {", ".join(sorted(extra))}')
+            _invalid('action', '; '.join(causes))
         try:
             return self._request(op, action, trial_control=trial_control)
         except Invalid:
@@ -576,10 +673,10 @@ class Studio:
             _receipt_id(proposal)
         if trial_control is not None:
             trial_control.check()
-        if op == 'list':
-            return {'ok': True, 'profiles': Library().list_profiles()}
         if op == 'catalog':
             return {'ok': True, 'capabilities': catalog()}
+        if op == 'routes':
+            return {'ok': True, 'routes': self._lot_service().routes()}
         if op == 'history':
             return {'ok': True, 'history': self.document.history()}
         if op == 'check':
@@ -628,6 +725,12 @@ class Studio:
             return {'ok': True, 'report': report}
         context = self._context()
         snapshot, library, protections, contents, entities, revision = context
+        if op == 'list':
+            return {'ok': True, 'profiles': library.list_profiles(), 'revision': revision,
+                    'individuals': sorted(identifier for identifier, entity in entities.items()
+                                          if entity.get('kind') == 'npc')}
+        if op in ('create', 'duplicate', 'rename', 'delete'):
+            return self._manage(op, action, context)
         if op == 'show':
             profile, individual = action['profile'], action.get('individual')
             shown = self._shown(library, profile, individual)
@@ -639,13 +742,20 @@ class Studio:
                     'publication': {'available': True}}
         if op == 'plan':
             return self._plan(action, context)
+        if op == 'estimate':
+            return self._estimate(action, context)
         if op == 'bake':
             if 'revision' in action and action['revision'] != revision:
                 _stale()
             if 'incremental' in action and action['incremental'] is not True:
                 _invalid('incremental')
+            if source.absent():
+                raise Invalid('inteligencia', 'publication', 'nenhum perfil para publicar', 'Crie um perfil antes',
+                              code='intelligence_source_absent')
             receipt = pack.publish_intelligence(expected=snapshot)
-            return {'ok': True, 'revision': revision, 'publication': self._public_receipt(receipt)}
+            return {'ok': True, 'revision': revision, 'publication': self._public_receipt(receipt),
+                    'incomplete': {profile: rules for profile in sorted(library._profiles)
+                                   if (rules := library.incomplete(profile))}}
         if op == 'select':
             proposal = action['proposal']
             self._candidate(proposal, context)

@@ -10,7 +10,7 @@ import tempfile
 
 import intelligence_schema as schema
 import intelligence_source as source
-from intelligence_validation import native_id, profile_references, validate_profile, validate_references
+from intelligence_validation import clock_minutes, native_id, profile_references, validate_profile, validate_references
 from host import lock_file, unlock_file
 from structure import Invalid, key
 
@@ -94,6 +94,10 @@ def _tables(effective, memory=None, migrations=None):
                     encoded_target = [0, target['validade']] if isinstance(target, dict) else intern(target)
                     arguments = [encoded_target, execution['ritmo'],
                                  None if execution['expressao'] is None else intern(execution['expressao'])]
+                    window, stay = execution.get('horario'), execution.get('permanencia')
+                    if window is not None or stay is not None:
+                        arguments += [None if window is None else
+                                      [clock_minutes(window[end], subject, end) for end in ('de', 'ate')], stay]
                 rules.append([rule_id, action_id, objective_rows[rule['objetivo']], rule['prioridade'],
                               condition_start, len(rule['condicoes']), effect_start, len(rule['efeitos']),
                               factor_start, len(rule['fatores']), arguments])
@@ -178,7 +182,10 @@ def read_package(path=None, *, include_memory=False):
                     'prioridade': priority, 'condicoes': [ident(v) for v in span(conditions, cs, cn)],
                     'efeitos': [ident(v) for v in span(effects, es, en)], 'fatores': rule_factors}
                 if arguments is not None:
-                    target, rhythm, expression = row(arguments, 3)
+                    if not isinstance(arguments, list) or len(arguments) not in (3, 5):
+                        raise ValueError('argumentos inválidos')
+                    target, rhythm, expression = arguments[:3]
+                    window, stay = arguments[3:] or (None, None)
                     if isinstance(target, list):
                         kind, validity = row(target, 2)
                         if type(kind) is not int or kind != 0:
@@ -188,6 +195,12 @@ def read_package(path=None, *, include_memory=False):
                         target = ident(target)
                     rule['execucao'] = {'alvo': target, 'ritmo': rhythm,
                                         'expressao': None if expression is None else ident(expression)}
+                    if window is not None:
+                        hours = [divmod(index(minute, 24 * 60), 60) for minute in row(window, 2)]
+                        rule['execucao']['horario'] = {end: f'{hour:02}:{minute:02}'
+                                                       for end, (hour, minute) in zip(('de', 'ate'), hours)}
+                    if stay is not None:
+                        rule['execucao']['permanencia'] = stay
                 profile['regras'][ident(rule_id)] = rule
             validate_profile(profile, owner=profile_id)
             validate_references(profile_references(profile), subject_id=profile_id, authorized_facts={})
@@ -273,6 +286,8 @@ def check_project() -> dict:
     snapshot = source.read_source(paths)
     effective, memory, migrations = _bundle(snapshot)
     target = schema.package_path()
+    if source.absent() and not target.exists():
+        return {'status': 'absent', 'arquivo': str(target), 'individuos': 0, 'bytes': 0}
     if (read_package(target, include_memory=True) != (effective, memory, migrations)
             or source.read_source(paths) != snapshot):
         _changed()

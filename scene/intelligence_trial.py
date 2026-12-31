@@ -29,6 +29,7 @@ _LIMIT = 16 * 1024 * 1024
 _TIMEOUT = 120
 _CODE = re.compile(r'[a-z][a-z0-9_]{0,127}\Z')
 _FIX = 'Prepare uma compilação DEV compatível ou veja o cenário'
+_FIXES = {'intelligence_trial_start': 'Ponha a câmera sobre um piso livre e ensaie de novo'}
 
 
 def _invalid(field, cause, *, code='intelligence_trial_failed', fix=_FIX):
@@ -138,6 +139,8 @@ def _scenario(value):
         if (not isinstance(vector, list) or len(vector) != 3
                 or not all(_finite(item) for item in vector)):
             _invalid('scenario.start.' + field, 'esperados três números finitos')
+    if 'hour' in start and not (_finite(start['hour']) and 0 <= start['hour'] < 24):
+        _invalid('scenario.start.hour', 'esperado número de 0 até antes de 24')
     ticks, seed = value.get('ticks'), value.get('seed')
     if type(ticks) is not int or not 1 <= ticks <= 3600:
         _invalid('scenario.ticks', 'esperado inteiro de 1 a 3600')
@@ -238,6 +241,31 @@ def _dependencies(base, *, default_player):
         changed()
 
 
+def _phrase(value, private_path):
+    """Frase curta da ferramenta nativa, sem quebra de linha nem caminho desta máquina."""
+    if (not isinstance(value, str) or not value.strip() or not value.isprintable()
+            or any(str(path) in value for path in (private_path, project.ROOT, Path.home()) if path is not None)):
+        _invalid('relatório', 'relatório nativo inválido')
+    return value
+
+
+def _reason(response, private_path):
+    if 'reason' not in response:
+        return 'ensaio nativo recusado'
+    reason = _phrase(response['reason'], private_path)
+    if len(reason.encode('utf-8')) > 400:
+        _invalid('relatório', 'relatório nativo inválido')
+    return reason
+
+
+def _notes(response, private_path):
+    notes = response.get('notes', [])
+    if not isinstance(notes, list) or len(notes) > 16:
+        _invalid('relatório', 'relatório nativo inválido')
+    if len({_phrase(note, private_path) for note in notes}) != len(notes):
+        _invalid('relatório', 'relatório nativo inválido')
+
+
 def _call(request, *, private_path=None, control=None):
     control = control or TrialControl()
     control.check()
@@ -274,13 +302,16 @@ def _call(request, *, private_path=None, control=None):
                     and response['code'] in {'identity_mismatch', 'replay_divergence', 'trace_incomplete'}
                     and isinstance(response.get('error'), dict) and response['error'].get('code') == response['code']):
                 return response
-            _invalid('processo', 'ensaio nativo recusado', code=response['code'])
+            _invalid('processo', _reason(response, private_path), code=response['code'],
+                     fix=_FIXES.get(response['code'], _FIX))
         _invalid('processo', 'falha no ensaio nativo')
     _versioned(response, 'relatório')
     if response.get('ok') is not True:
         _invalid('processo', 'resposta nativa inválida')
     if request['op'] == 'simulate':
         _versioned(response.get('trace'), 'trace')
+    if request['op'] in ('simulate', 'bench'):
+        _notes(response, private_path)
     return response
 
 

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -23,6 +24,7 @@ import intelligence_providers as providers
 import intelligence_schema
 import intelligence_source
 import intelligence_studio
+import intelligence_trial
 import project
 from structure import Invalid
 
@@ -33,18 +35,113 @@ CURIOSITY = ['tracos', 'curiosidade']
 ENGINE = Path(__file__).resolve().parents[1]
 
 
+def write_project(root):
+    # Sem vista aberta, os dois adaptadores resolvem o mesmo bairro pelo manifesto.
+    (root / 'projeto.json').write_text(json.dumps({'nome': 'Autoria', 'planta': 'plan.json',
+                                                  'mundo': 'district.json'}), encoding='utf-8')
+    project.SCENES.mkdir()
+    plan, district = project.PLAN, project.world_path()
+    shutil.copyfile(ENGINE / 'templates' / 'bairro' / 'cenas' / 'plan.json', plan)
+    district.write_text('{"format":1,"buildings":[]}', encoding='utf-8')
+    return plan, district
+
+
+class FirstProfileTests(unittest.TestCase):
+    @contextmanager
+    def surface(self, name):
+        """Projeto novo sem a pasta `inteligencia`, operado pelo serviço ou pelo terminal."""
+        with TemporaryDirectory() as temporary, patch.dict(os.environ, UMBRA_PROJECT=temporary):
+            write_project(Path(temporary))
+            studio = intelligence_studio.Studio()
+            adapter = bar_argparse.Adapter(intelligence_cli.register)
+
+            def service(op, **fields):
+                return studio.request({'op': op, **fields})
+
+            def terminal(op, **fields):
+                command = ['profile', op] if op in ('list', 'create', 'duplicate', 'rename', 'delete') else [op]
+                options = [text for field, value in fields.items() for text in (f'--{field}', value)]
+                return adapter.execute(['ai', *command, *options], as_json=True)
+
+            try:
+                yield {'serviço': service, 'terminal': terminal}[name]
+            finally:
+                studio.close()
+
+    def write_source(self, profile, individuals):
+        profiles, grants = intelligence_source.source_files()
+        profiles.parent.mkdir()
+        profiles.write_text(json.dumps({'formato': intelligence_source.SOURCE_FORMAT, 'perfis': {PROFILE: profile},
+                                        'individuos': individuals}), encoding='utf-8')
+        grants.write_text(json.dumps({'formato': intelligence_source.AUTHORIZATION_FORMAT,
+                                      'fatos': {}, 'vozes': {}}), encoding='utf-8')
+        return profiles
+
+    def assert_refused(self, code, request, op, **fields):
+        path = intelligence_source.source_files()[0]
+        before = path.read_bytes()
+        with self.assertRaises(Invalid) as caught:
+            request(op, **fields)
+        self.assertEqual(caught.exception.detail['code'], code)
+        self.assertEqual(path.read_bytes(), before)
+        return caught.exception.detail
+
+    def test_empty_project_lists_and_checks_without_files(self):
+        for name in ('serviço', 'terminal'):
+            with self.subTest(surface=name), self.surface(name) as request:
+                self.assertEqual(request('list')['profiles'], [])
+                self.assertEqual(request('check')['status'], 'absent')
+                self.assertFalse(intelligence_source.source_files()[0].parent.exists())
+
+    def test_first_profile_from_each_surface(self):
+        for name in ('serviço', 'terminal'):
+            with self.subTest(surface=name), self.surface(name) as request:
+                self.assertEqual(request('create', profile='mara')['profile'], 'mara')
+                for path in intelligence_source.source_files():
+                    self.assertTrue(path.is_file(), path.name)
+                listed = [{'id': 'mara', 'individuals': [], 'rules': 0, 'incomplete': []}]
+                self.assertEqual(request('list')['profiles'], listed)
+                self.assertEqual(request('undo')['history'], {'undo': 0, 'redo': 1})
+                self.assertEqual(request('list')['profiles'], [])
+                self.assertEqual(request('redo')['history'], {'undo': 1, 'redo': 0})
+                self.assertEqual(request('list')['profiles'], listed)
+
+    def test_rename_duplicate_and_delete(self):
+        profile = {'tracos': {'cautela': 0.2}, 'objetivos': {}, 'regras': {}, 'conhecimento': []}
+        for name in ('serviço', 'terminal'):
+            with self.subTest(surface=name), self.surface(name) as request:
+                path = self.write_source(profile, {'herdeiro': {'perfil': PROFILE, 'ajuste': {}}})
+                self.assertEqual(request('rename', profile=PROFILE, name='mara')['profile'], 'mara')
+                renamed = {'id': 'mara', 'individuals': ['herdeiro'], 'rules': 0, 'incomplete': []}
+                self.assertEqual(request('list')['profiles'], [renamed])
+                self.assertEqual(request('duplicate', profile='mara', name='copia')['profile'], 'copia')
+                self.assertEqual(request('list')['profiles'],
+                                 [{'id': 'copia', 'individuals': [], 'rules': 0, 'incomplete': []}, renamed])
+                self.assertEqual(json.loads(path.read_bytes())['perfis'], {'copia': profile, 'mara': profile})
+                self.assert_refused('intelligence_profile_exists', request, 'create', profile='mara')
+                detail = self.assert_refused('intelligence_profile_bound', request, 'delete', profile='mara')
+                self.assertIn('herdeiro', detail['cause'])
+                request('delete', profile='copia')
+                self.assertEqual(request('list')['profiles'], [renamed])
+
+    def test_null_removes_a_field(self):
+        with self.surface('serviço') as request:
+            path = self.write_source({'tracos': {'cautela': 0.2, 'curiosidade': 0.1}, 'objetivos': {},
+                                      'regras': {}, 'conhecimento': []}, {})
+            removal = [{'field': CAUTION, 'value': None}]
+            request('apply', proposal=request('edit', profile=PROFILE, changes=removal)['proposal'])
+            applied = path.read_bytes()
+            self.assertEqual(json.loads(applied)['perfis'][PROFILE]['tracos'], {'curiosidade': 0.1})
+            with self.assertRaises(Invalid):
+                request('edit', profile=PROFILE, changes=removal)
+            self.assertEqual(path.read_bytes(), applied)
+
+
 class IntelligenceAuthoringTests(unittest.TestCase):
     def setUp(self):
         temporary = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, UMBRA_PROJECT=temporary))
-        root = Path(temporary)
-        # Sem vista aberta, os dois adaptadores resolvem o mesmo bairro pelo manifesto.
-        (root / 'projeto.json').write_text(json.dumps({'nome': 'Autoria', 'planta': 'plan.json',
-                                                      'mundo': 'district.json'}), encoding='utf-8')
-        project.SCENES.mkdir()
-        plan, district = project.PLAN, project.world_path()
-        shutil.copyfile(ENGINE / 'templates' / 'bairro' / 'cenas' / 'plan.json', plan)
-        district.write_text('{"format":1,"buildings":[]}', encoding='utf-8')
+        plan, district = write_project(Path(temporary))
 
         rule = {'acao': 'npc.andar', 'objetivo': 'buscar', 'prioridade': 1,
                 'condicoes': ['npc.andando'], 'efeitos': ['npc.expressao'],
@@ -70,7 +167,7 @@ class IntelligenceAuthoringTests(unittest.TestCase):
         self.adapter = bar_argparse.Adapter(intelligence_cli.register)
 
     def bar(self, op, **fields):
-        command = ['profile', 'show'] if op == 'show' else [op]
+        command = ['profile', op] if op in ('list', 'show') else [op]
         return self.adapter.execute(['ai', *command, '--request', json.dumps(fields)], as_json=True)
 
     def bar_process(self, op, *, code=None, **fields):
@@ -215,7 +312,6 @@ class IntelligenceAuthoringTests(unittest.TestCase):
         route, output_limit = 'openai', 64
         config = providers.ROUTES[route]
         tariff = baker.Tariff(route, 'tarifa-teste', 1_000_000, 2_000_000, 4_102_444_800)
-        ceiling = config.input_token_ceiling + 2 * output_limit
         posts = []
         offline = self.enterContext(patch.object(
             providers, '_transport', side_effect=AssertionError('Transporte real proibido')))
@@ -235,10 +331,11 @@ class IntelligenceAuthoringTests(unittest.TestCase):
         generated_edit = {'field': CURIOSITY, 'value': 0.8}
         studio = intelligence_studio.Studio(lots=Lots(tariff=lambda _route: tariff, transport=send))
         try:
-            plan = studio.request({'op': 'plan', 'profile': PROFILE, 'description': 'Revisar a curiosidade',
-                                   'fields': [CURIOSITY], 'draft': [draft], 'allowed': {}, 'route': route,
-                                   'max_cost_microusd': ceiling, 'max_attempts': 1,
-                                   'max_output_tokens': output_limit})['plan']
+            options = {'op': 'plan', 'profile': PROFILE, 'description': 'Revisar a curiosidade',
+                       'fields': [CURIOSITY], 'draft': [draft], 'allowed': {}, 'route': route,
+                       'max_attempts': 1, 'max_output_tokens': output_limit}
+            ceiling = studio.request(options | {'max_cost_microusd': 1})['plan']['reservation']
+            plan = studio.request(options | {'max_cost_microusd': ceiling})['plan']
             self.assertIn(tuple(CAUTION), plan['protected'])
             self.assertEqual(posts, [])
             self.assertEqual(self.snapshot(), initial)
@@ -324,6 +421,120 @@ class IntelligenceAuthoringTests(unittest.TestCase):
         self.assertEqual(len(posts), 1)
         offline.assert_not_called()
 
+    def test_rules_without_execution_are_named_in_list_and_publication(self):
+        document = json.loads(self.original)
+        rules = document['perfis'][PROFILE]['regras']
+        rules['aguardar'] = rules['mover']
+        document['perfis']['vazio'] = {'tracos': {}, 'objetivos': {}, 'regras': {}, 'conhecimento': []}
+        self.profiles.write_text(json.dumps(document), encoding='utf-8')
+        self.assertEqual({row['id']: (row['rules'], row['incomplete']) for row in self.bar('list')['profiles']},
+                         {PROFILE: (2, ['aguardar', 'mover']), 'vazio': (0, [])})
+        self.assertEqual(self.bar('bake')['incomplete'], {PROFILE: ['aguardar', 'mover']})
+
+    def test_routes_tell_only_whether_the_key_is_present(self):
+        fake = 'chave-falsa-da-prova'
+        config = Path(self.enterContext(TemporaryDirectory()))
+        tariffs = config / 'baraggan' / 'inteligencia-tarifas.json'
+        tariffs.parent.mkdir()
+        tariffs.write_text(json.dumps({'formato': 1, 'rotas': {'openai': {
+            'revision': 'prova', 'input_per_million': 1, 'output_per_million': 1, 'expires_at': 4_102_444_800}}}),
+            encoding='utf-8')
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=str(config), OPENROUTER_API_KEY=fake, OPENAI_API_KEY=''))
+        process = subprocess.run([sys.executable, str(ENGINE / 'scene' / 'bar_cli.py'), '--project', str(project.ROOT),
+                                  'ai', 'routes', '--json'], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                 timeout=10)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertNotIn(fake, process.stdout + process.stderr)
+        self.assertEqual(json.loads(process.stdout)['routes'], [
+            {'id': 'openrouter', 'model': providers.ROUTES['openrouter'].model, 'variable': 'OPENROUTER_API_KEY',
+             'key': True, 'tariff': False},
+            {'id': 'openai', 'model': providers.ROUTES['openai'].model, 'variable': 'OPENAI_API_KEY',
+             'key': False, 'tariff': True}])
+
+    def test_estimate_keeps_the_pending_plan(self):
+        tariff = baker.Tariff('openai', 'tarifa-teste', 1_000_000, 2_000_000, 4_102_444_800)
+        posts = []
+
+        def send(route, _body):
+            posts.append(route)
+            text = '{"formato": 1, "edicoes": {"e0": 0.8}}'
+            return 200, json.dumps({'model': providers.ROUTES[route].model, 'status': 'completed', 'output': [
+                {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': text}]}]}).encode()
+
+        studio = intelligence_studio.Studio(lots=Lots(tariff=lambda _route: tariff, transport=send))
+        self.addCleanup(studio.close)
+        options = {'profile': PROFILE, 'description': 'Revisar a cautela', 'fields': [CAUTION], 'allowed': {},
+                   'route': 'openai', 'max_attempts': 2, 'max_output_tokens': 64}
+        plan = studio.request({'op': 'plan', 'max_cost_microusd': 1_000_000, **options})['plan']
+        self.assertEqual(studio.request({'op': 'estimate', **options})['estimate'],
+                         {'attempt': plan['reservation'], 'maximum': 2 * plan['reservation'], 'max_attempts': 2,
+                          'model': plan['model']})
+        studio.request({'op': 'estimate', **options, 'fields': [CURIOSITY]})
+        with self.assertRaises(Invalid):
+            studio.request({'op': 'estimate', **options, 'fields': [['tracos', 'cautela', 'extra']]})
+        self.assertEqual(posts, [])
+        studio.request({'op': 'generate', 'token': plan['token']})
+        job = studio.wait()['job']
+        self.assertEqual(job['state'], 'completed', job)
+        self.assertEqual([change['field'] for change in job['result']['proposal']['changes']], [CAUTION])
+        self.assertEqual(posts, ['openai'])
+
+    @contextmanager
+    def native_tool(self, response, status=0):
+        """Ferramenta nativa de mentira, que devolve sempre a mesma resposta."""
+        with TemporaryDirectory() as folder, patch.object(intelligence_trial.editor, 'BUILD', Path(folder)):
+            (Path(folder) / 'resposta.json').write_text(json.dumps(response), encoding='utf-8')
+            tool = Path(folder) / intelligence_trial.host.ENGINE_EXE
+            tool.write_text(f'#!/bin/sh\ncat >/dev/null\ncat "$(dirname "$0")/resposta.json"\nexit {status}\n',
+                            encoding='utf-8')
+            tool.chmod(0o755)
+            yield
+
+    def test_failed_trial_explains_the_cause_and_the_fix(self):
+        refusal = {'format': 1, 'ok': False, 'code': 'intelligence_trial_start'}
+        cases = [(refusal | {'reason': 'A câmera está fora da cena.'}, 'intelligence_trial_start',
+                  'A câmera está fora da cena.', 'Ponha a câmera sobre um piso livre e ensaie de novo'),
+                 (refusal | {'code': 'intelligence_trial_failed'}, 'intelligence_trial_failed',
+                  'ensaio nativo recusado', intelligence_trial._FIX)]
+        cases += [(refusal | {'reason': reason}, 'intelligence_trial_failed', 'relatório nativo inválido',
+                   intelligence_trial._FIX)
+                  for reason in (f'Falta {project.ROOT}/cena.json', 'ã' * 201, '', 7)]
+        for response, code, cause, fix in cases:
+            with self.subTest(response=response), self.native_tool(response, status=1), self.window() as window:
+                started = window('explain', individual='herdeiro', trace={'format': 1})
+                self.assertEqual(started['trial']['state'], 'running')
+                deadline = time.monotonic() + 10
+                while (trial := window('poll', task='trial')['trial'])['state'] == 'running':
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                self.assertEqual(trial, {'state': 'failed', 'op': 'explain', 'code': code, 'cause': cause, 'fix': fix})
+        with self.window() as window:
+            refused = window('show')
+            self.assertEqual((refused['ok'], refused['cause'], refused['fix']),
+                             (False, 'faltam: profile', 'Revise a solicitação'))
+
+    def test_trial_notes_and_start_hour_are_checked(self):
+        for op in ('simulate', 'bench'):
+            report = {'format': 1, 'ok': True, 'trace': {'format': 1}}
+            for notes, valid in ((None, True), ([], True), (['O veículo fica parado.', 'Sem criaturas.'], True),
+                                 (['igual', 'igual'], False), ([str(n) for n in range(17)], False),
+                                 ('texto', False), ([''], False), ([{}], False)):
+                response = report if notes is None else report | {'notes': notes}
+                with self.subTest(op=op, notes=notes), self.native_tool(response):
+                    if valid:
+                        self.assertEqual(intelligence_trial._call({'format': 1, 'op': op}), response)
+                    else:
+                        with self.assertRaises(Invalid):
+                            intelligence_trial._call({'format': 1, 'op': op})
+        start = {'eye': [0, 1.6, 0], 'forward': [1, 0, 0]}
+        scenario = {'format': 1, 'start': start, 'ticks': 1, 'seed': 0, 'inputs': []}
+        for hour in (0, 23.5):
+            self.assertEqual(intelligence_trial._scenario(scenario | {'start': start | {'hour': hour}})['start']['hour'], hour)
+        for hour in (True, None, '7', -0.1, 24):
+            with self.subTest(hour=hour), self.assertRaises(Invalid) as caught:
+                intelligence_trial._scenario(scenario | {'start': start | {'hour': hour}})
+            self.assertEqual(caught.exception.detail['field'], 'scenario.start.hour')
+
     def seed_redo(self, window):
         # Uma recusa não pode apagar nem reescrever um diário com refazimento disponível.
         revision = window('show', profile=PROFILE)['revision']
@@ -358,6 +569,42 @@ class IntelligenceAuthoringTests(unittest.TestCase):
             self.assert_refused(window, 'stale_revision', 'apply', proposal)
             self.assertEqual(self.snapshot(), before | {self.grants: changed})
 
+    def test_scene_is_reread_only_when_its_files_change(self):
+        plan, district = project.PLAN, project.world_path()
+        row = {'id': 'A', 'classification': 'playable', 'position': [0, 0, 0], 'plan': 'plan.json'}
+        district.write_text(json.dumps({'format': 1, 'buildings': [row]}), encoding='utf-8')
+        house = json.loads(plan.read_bytes())
+        document = intelligence_studio.editing.Document
+        studio = intelligence_studio.Studio()
+        self.addCleanup(studio.close)
+        with patch.object(intelligence_studio.editing, 'Document', side_effect=document) as read:
+            def edit():
+                return studio.request({'op': 'edit', 'profile': PROFILE, 'changes': [{'field': CAUTION, 'value': 0.4}]})
+
+            preview = edit()
+            self.assertEqual(studio.request({'op': 'show', 'profile': PROFILE})['revision'], preview['revision'])
+            self.assertEqual(read.call_count, 1)
+            for path, changed in ((district, {'format': 1, 'buildings': [row | {'position': [1, 0, 0]}]}),
+                                  (plan, house | {'facade': 'sage'})):
+                with self.subTest(file=path.name):
+                    reads = read.call_count
+                    path.write_text(json.dumps(changed), encoding='utf-8')
+                    with self.assertRaises(Invalid) as caught:
+                        studio.request({'op': 'apply', 'proposal': preview['proposal']})
+                    self.assertEqual(caught.exception.detail['code'], 'stale_revision')
+                    current = edit()
+                    self.assertNotEqual(current['revision'], preview['revision'])
+                    self.assertEqual(read.call_count, reads + 1)
+                    preview = current
+            valid = district.read_bytes()
+            district.write_text('{}', encoding='utf-8')
+            for _ in range(2):
+                with self.assertRaises(Invalid):
+                    studio.request({'op': 'list'})
+            district.write_bytes(valid)
+            self.assertEqual(studio.request({'op': 'list'})['revision'], preview['revision'])
+        self.assertEqual(self.profiles.read_bytes(), self.original)
+
     def test_another_authors_protection_requires_a_fresh_preview(self):
         with self.window() as window:
             self.seed_redo(window)
@@ -390,6 +637,16 @@ class IntelligenceAuthoringTests(unittest.TestCase):
             forged = preview['proposal'] | {'after': other['proposal']['after']}
             for op in ('compare', 'apply'):
                 self.assert_refused(window, 'invalid_intelligence_request', op, forged)
+        studio = intelligence_studio.Studio()
+        self.addCleanup(studio.close)
+        for fields, cause in (({'profile': PROFILE}, 'faltam: revision'),
+                              ({'profile': PROFILE, 'revision': revision, 'foo': 1, 'bar': 1}, 'não valem em bind: bar, foo'),
+                              ({'foo': 1}, 'faltam: profile, revision; não valem em bind: foo')):
+            with self.subTest(cause=cause), self.assertRaises(Invalid) as caught:
+                studio.request({'op': 'bind', 'individual': 'herdeiro', **fields})
+            detail = caught.exception.detail
+            self.assertEqual((detail['code'], detail['field'], detail['cause']),
+                             ('invalid_intelligence_request', 'action', cause))
 
 
 if __name__ == '__main__':

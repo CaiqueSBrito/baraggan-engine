@@ -675,11 +675,15 @@ def _prepare_editor_sandbox(session_root: Path, scene_src: Path, scene_flag: str
 
     # Cópia gravável do projeto para isolar edições da sessão.
     if (project.ROOT / 'projeto.json').is_file():
-        _safe_copy_file(project.ROOT / 'projeto.json', repo_project / 'projeto.json')
+        # O módulo nativo só roda autorizado, e a autorização é do criador: a sessão abre sem ele.
+        manifest = json.loads((project.ROOT / 'projeto.json').read_text(encoding='utf-8'))
+        manifest.pop('modulo', None)
+        _safe_write_text(repo_project / 'projeto.json', json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
     for source in (project.INTERVIEWS, project.CASTS):
         if source.is_file():
             _safe_copy_file(source, repo_project / source.name)
-    for folder_name, target in (('ocorrencias', project.OCCURRENCES), ('criaturas', project.CREATURES)):
+    for folder_name, target in (('ocorrencias', project.OCCURRENCES), ('criaturas', project.CREATURES),
+                                ('inteligencia', project.ROOT / 'inteligencia')):
         if target.is_dir():
             shutil.copytree(target, repo_project / folder_name, dirs_exist_ok=True)
     if project.SCENES.is_dir():
@@ -698,6 +702,14 @@ def _prepare_editor_sandbox(session_root: Path, scene_src: Path, scene_flag: str
     for link_name, target in (('vozes', project.VOICES), ('sons', project.SOUNDS.parent)):
         if target.exists():
             _safe_symlink(repo_project / link_name, target.resolve())
+    # O resto do projeto: a sessão grava por troca atômica, então o vínculo não alcança o original.
+    for entry in project.ROOT.iterdir():
+        if entry.name.startswith('.') or os.path.lexists(target := repo_project / entry.name):
+            continue
+        if entry.is_dir():
+            _hardlink_tree_readonly(entry, target)
+        elif entry.is_file():
+            _hardlink_or_copy(entry.resolve(), target)
 
     scenes_root = project.SCENES.resolve()
     if scene_src.is_relative_to(scenes_root):
@@ -754,7 +766,7 @@ def _prepare_editor_sandbox(session_root: Path, scene_src: Path, scene_flag: str
             _safe_copy_file(src, repo_packages / name)
         else:
             _hardlink_or_copy(src.resolve(), repo_packages / name)
-    for folder_name in ('ocorrencias', 'especies'):
+    for folder_name in ('ocorrencias', 'especies', 'clima'):
         src = src_packages / folder_name
         if src.is_dir():
             # Pastas próprias: preparar ou publicar na sessão troca o arquivo daqui, não o do jogo.
@@ -869,7 +881,8 @@ def _cmd_editor_start(args) -> dict:
                             wayland_display=WAYLAND_DISPLAY, scene=str(scene_copy), build_dir=str(repo_build),
                             procs=procs, logs=str(session_root / 'logs'))
         _safe_write_text(_editor_session_file(), json.dumps(session_data, indent=2))
-        return dict(ok=True, session=str(_editor_session_file()), socket=str(drv_socket), scene=str(scene_copy), procs=procs)
+        module = {} if project.native_module() is None else {'modulo': 'fora da sessão'}
+        return dict(ok=True, session=str(_editor_session_file()), socket=str(drv_socket), scene=str(scene_copy), procs=procs, **module)
     except BaseException:
         _terminate_records(procs)
         if parent_holds_locks: _close_fds(lock_fds)
@@ -1022,7 +1035,9 @@ def register(commands):
     install.set_defaults(handler=_guard(_cmd_install))
     editor = sub.add_parser('editor', help='Controlar o editor isolado em sessão virtual', allow_abbrev=False)
     editor_sub = editor.add_subparsers(dest='editor_command', required=True)
-    ed_start = editor_sub.add_parser('start', help='Iniciar sessão isolada do editor', allow_abbrev=False)
+    ed_start = editor_sub.add_parser('start', help='Iniciar sessão isolada do editor',
+                                     description='Inicia o editor em uma cópia isolada do projeto; '
+                                                 'o módulo nativo do projeto fica fora da sessão.', allow_abbrev=False)
     scene_group = ed_start.add_mutually_exclusive_group()
     scene_group.add_argument('--district', type=Path, help='Arquivo de bairro JSON')
     scene_group.add_argument('--plan', type=Path, help='Arquivo de planta JSON')

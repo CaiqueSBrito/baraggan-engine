@@ -60,6 +60,24 @@ class Lots:
         self._result = None
         self._closed = False
 
+    def routes(self):
+        """Rotas aprovadas e o que falta em cada uma; da chave, só a presença."""
+        def accepted(route):
+            try:
+                self._tariff(route)
+            except Invalid:
+                return False
+            return True
+
+        return [{'id': name, 'model': route.model, 'variable': route.credential,
+                 'key': bool(os.environ.get(route.credential)), 'tariff': accepted(name)}
+                for name, route in sorted(providers.ROUTES.items(), key=lambda item: item[0] != 'openrouter')]
+
+    def estimate(self, options):
+        """Plano só para consulta: não substitui o pendente nem pode ser confirmado."""
+        # O teto não entra na reserva; `prepare` só exige que seja positivo.
+        return baker.prepare(**options, max_cost_microusd=1, tariff=self._tariff(options.get('route')))
+
     def plan(self, options, guard):
         with self._lock:
             if self._closed:

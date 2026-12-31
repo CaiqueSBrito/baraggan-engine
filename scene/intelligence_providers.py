@@ -36,9 +36,10 @@ class Reply:
 
 
 class ProviderError(Exception):
-    def __init__(self, code: str, retryable: bool = False):
+    def __init__(self, code: str, retryable: bool = False, usage: tuple = (None, None)):
         self.code = code
         self.retryable = retryable
+        self.usage = usage  # Tokens de entrada e saída, quando a resposta recusada os informou.
         super().__init__(code)
 
 
@@ -76,6 +77,10 @@ def _decode(data):
     return value
 
 
+def _encode(body):
+    return json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
+
+
 def _transport(route, body):
     config = ROUTES[route]
     credential = os.environ.get(config.credential)
@@ -83,8 +88,7 @@ def _transport(route, body):
         raise ProviderError('credential_missing')
     connection = None
     try:
-        payload = json.dumps(body, ensure_ascii=False, allow_nan=False,
-                             separators=(',', ':')).encode('utf-8')
+        payload = _encode(body)
         connection = http.client.HTTPSConnection(config.host, timeout=20)
         connection.request('POST', config.path, body=payload, headers={
             'Authorization': 'Bearer ' + credential,
@@ -161,6 +165,29 @@ def _content(envelope, route):
     return text
 
 
+def _body(route, instructions, content, schema, max_output_tokens):
+    config = ROUTES[route]
+    if route == 'openai':
+        return {'model': config.model, 'instructions': instructions, 'input': content,
+                'max_output_tokens': max_output_tokens, 'store': False,
+                'text': {'format': {'type': 'json_schema', 'name': 'intelligence_proposal',
+                                    'strict': True, 'schema': schema}}}
+    return {'model': config.model,
+            'messages': [{'role': 'system', 'content': instructions},
+                         {'role': 'user', 'content': content}],
+            'max_tokens': max_output_tokens, 'stream': False,
+            'provider': {'only': ['openai'], 'allow_fallbacks': False,
+                         'require_parameters': True},
+            'response_format': {'type': 'json_schema', 'json_schema': {
+                'name': 'intelligence_proposal', 'strict': True, 'schema': schema}}}
+
+
+def input_ceiling(route: str, *, instructions: str, content: str, schema: dict, max_output_tokens: int) -> int:
+    # Um token cobre ao menos um byte; o dobro e a folga cobrem o que o provedor acrescenta ao descrever o esquema.
+    size = len(_encode(_body(route, instructions, content, schema, max_output_tokens)))
+    return min(ROUTES[route].input_token_ceiling, 2 * size + 4096)
+
+
 def request(route: str, *, instructions: str, content: str, schema: dict,
             max_output_tokens: int, transport=None) -> Reply:
     if (not isinstance(route, str) or route not in ROUTES or
@@ -169,21 +196,7 @@ def request(route: str, *, instructions: str, content: str, schema: dict,
             not 1 <= max_output_tokens <= 4096 or
             (transport is not None and not callable(transport))):
         raise ProviderError('invalid_request')
-    config = ROUTES[route]
-    if route == 'openai':
-        body = {'model': config.model, 'instructions': instructions, 'input': content,
-                'max_output_tokens': max_output_tokens, 'store': False,
-                'text': {'format': {'type': 'json_schema', 'name': 'intelligence_proposal',
-                                    'strict': True, 'schema': schema}}}
-    else:
-        body = {'model': config.model,
-                'messages': [{'role': 'system', 'content': instructions},
-                             {'role': 'user', 'content': content}],
-                'max_tokens': max_output_tokens, 'stream': False,
-                'provider': {'only': ['openai'], 'allow_fallbacks': False,
-                             'require_parameters': True},
-                'response_format': {'type': 'json_schema', 'json_schema': {
-                    'name': 'intelligence_proposal', 'strict': True, 'schema': schema}}}
+    body = _body(route, instructions, content, schema, max_output_tokens)
     try:
         status, data = (_transport if transport is None else transport)(route, body)
     except ProviderError:
@@ -197,9 +210,9 @@ def request(route: str, *, instructions: str, content: str, schema: dict,
     except (ValueError, UnicodeError, RecursionError):
         raise ProviderError('provider_contract') from None
     text = _content(envelope, route)
+    usage = _usage(envelope, route, max_output_tokens)
     try:
         document = _decode(text.encode('utf-8'))
     except (ValueError, UnicodeError, RecursionError):
-        raise ProviderError('provider_output_invalid', retryable=True) from None
-    inputs, outputs = _usage(envelope, route, max_output_tokens)
-    return Reply(document, inputs, outputs)
+        raise ProviderError('provider_output_invalid', retryable=True, usage=usage) from None
+    return Reply(document, *usage)

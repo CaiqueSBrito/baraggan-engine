@@ -9,6 +9,8 @@ from structure import Invalid, key
 
 SOURCE_FORMAT = 3
 AUTHORIZATION_FORMAT = 2
+# O projeto ainda sem perfis equivale a estes documentos.
+_EMPTY = (b'{"formato":3,"individuos":{},"perfis":{}}', b'{"fatos":{},"formato":2,"vozes":{}}')
 
 
 def _invalid(owner, field, cause):
@@ -22,7 +24,17 @@ def source_files() -> tuple[Path, Path]:
 
 
 def read_source(paths: tuple[Path, Path]) -> tuple[bytes, bytes]:
-    return paths[0].read_bytes(), paths[1].read_bytes()
+    def read(path, empty):
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return empty
+
+    return read(paths[0], _EMPTY[0]), read(paths[1], _EMPTY[1])
+
+
+def absent() -> bool:
+    return not any(path.exists() for path in source_files())
 
 
 def _decode(data, filename):
@@ -168,8 +180,8 @@ def validate_bundle(source: tuple[bytes, bytes]) -> tuple[dict, dict, dict | Non
     individuals = profiles_doc['individuos']
     facts = grants_doc['fatos']
     voices = grants_doc.get('vozes', {})
-    _map(profiles, 'perfis.json', 'perfis', nonempty=True)
-    _map(individuals, 'perfis.json', 'individuos', nonempty=True, identifier_validator=subject_validator)
+    _map(profiles, 'perfis.json', 'perfis')
+    _map(individuals, 'perfis.json', 'individuos', identifier_validator=subject_validator)
     _map(facts, 'autorizacoes.json', 'fatos', identifier_validator=subject_validator)
     if not isinstance(voices, dict):
         _invalid('autorizacoes.json', 'vozes', 'mapa inválido')

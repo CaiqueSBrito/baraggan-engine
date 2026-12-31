@@ -45,7 +45,6 @@ class IntelligenceBakerTests(unittest.TestCase):
         self.package.write_bytes(b'pacote preservado')
         self.initial = tuple(path.read_bytes() for path in self.paths) + (self.package.read_bytes(),)
         self.tariff = baker.Tariff('openai', 'tarifa-teste', 1_000_000, 1_000_000, int(time.time()) + 3600)
-        self.cost = providers.ROUTES['openai'].input_token_ceiling + 1024
         self.calls = []
 
     def save(self):
@@ -55,11 +54,11 @@ class IntelligenceBakerTests(unittest.TestCase):
     def prepare(self, *, fields=(('tracos', 'cautela'),), **kwargs):
         options = {'profile': 'comum', 'description': 'Uma orientação de autoria', 'fields': fields,
                    'allowed': {}, 'route': 'openai', 'tariff': self.tariff,
-                   'max_cost_microusd': self.cost * 2}
+                   'max_cost_microusd': 1_000_000}
         options.update(kwargs)
         return baker.prepare(**options)
 
-    def transport(self, *documents):
+    def transport(self, *documents, usage=(10, 8)):
         documents = iter(documents)
         def send(route, body):
             self.calls.append((route, body))
@@ -70,7 +69,7 @@ class IntelligenceBakerTests(unittest.TestCase):
             envelope = {'model': 'gpt-4.1-mini-2025-04-14', 'status': 'completed',
                         'output': [{'type': 'message', 'role': 'assistant',
                                     'content': [{'type': 'output_text', 'text': text}]}],
-                        'usage': {'input_tokens': 10, 'output_tokens': 8}}
+                        'usage': dict(zip(('input_tokens', 'output_tokens'), usage))}
             return 200, json.dumps(envelope).encode()
         return send
 
@@ -126,16 +125,84 @@ class IntelligenceBakerTests(unittest.TestCase):
         self.assertEqual(result['proposal']['edits'], [{'field': ['regras', 'mover', 'prioridade'], 'value': 4}])
         self.unchanged()
 
+    def test_current_execution_reaches_the_model_and_returns_without_nulls(self):
+        execution = {'alvo': 'lugar/permitido', 'ritmo': 1, 'expressao': None}
+        rule = self.document['perfis']['comum']['regras']['outra']
+        rule['execucao'] = execution
+        self.save()
+        allowed = {'acoes': ['npc.andar'], 'objetivos': ['buscar'], 'tracos': ['cautela'], 'alvos': ['lugar/permitido']}
+        for field in (('regras', 'outra'), ('regras', 'outra', 'execucao')):
+            for conditions, absent in ((['npc.andando'], {'permanencia': None}),
+                                       (['npc.andando', 'relogio.entre'], {'horario': None, 'permanencia': None})):
+                with self.subTest(field=field, conditions=conditions):
+                    whole = len(field) == 2
+                    reply = execution | absent | {'ritmo': 2}
+                    expected = execution | {'ritmo': 2}
+                    if whole:
+                        factors = [{'traco': 'cautela', 'peso': 0.5, 'curva': 'linear'}]
+                        reply = rule | {'fatores': factors, 'execucao': reply}
+                        expected = rule | {'execucao': expected}
+                    plan = self.prepare(fields=(field,), allowed=allowed | {'condicoes': conditions})
+                    result = baker.generate(plan, confirmation=plan.confirmation,
+                                            transport=self.transport({'formato': 1, 'edicoes': {'e0': reply}}))
+                    self.assertTrue(result['ok'], result)
+                    current = json.loads(self.calls[-1][1]['input'])['fields'][0]['current']
+                    self.assertEqual(current['execucao'] if whole else current, execution | absent)
+                    self.assertEqual(result['proposal']['edits'], [{'field': list(field), 'value': expected}])
+
+    def test_current_schedule_outside_the_plan_is_omitted_whole(self):
+        rule = self.document['perfis']['comum']['regras']['outra']
+        rule['condicoes'] = ['relogio.entre']
+        rule['execucao'] = {'alvo': 'lugar/permitido', 'ritmo': 1, 'expressao': None,
+                            'horario': {'de': '22:00', 'ate': '06:00'}}
+        self.save()
+        plan = self.prepare(fields=(('regras', 'outra', 'execucao'),), max_attempts=1,
+                            allowed={'acoes': ['npc.andar'], 'alvos': ['lugar/permitido']})
+        baker.generate(plan, confirmation=plan.confirmation, transport=self.transport('{}'))
+        self.assertNotIn('current', json.loads(self.calls[-1][1]['input'])['fields'][0])
+
+    def test_reservation_covers_the_longest_request_of_the_plan(self):
+        plan = self.prepare()
+        result = baker.generate(plan, confirmation=plan.confirmation,
+                                transport=self.transport({'formato': 1, 'edicoes': {'e0': 3}},
+                                                         {'formato': 1, 'edicoes': {'e0': 0.4}}))
+        self.assertTrue(result['ok'], result)
+        first, correction = (len(json.dumps(body, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+                             for _, body in self.calls)
+        self.assertLess(first, correction)
+        # A tarifa da prova cobra um microdólar por token; a saída reserva o limite padrão de 1024.
+        self.assertEqual(plan.reservation, 2 * correction + 4096 + 1024)
+        self.assertGreater(self.prepare(description='Uma orientação de autoria' + ' mais longa' * 50).reservation,
+                           plan.reservation)
+        self.unchanged()
+
+    def test_reported_usage_above_the_reservation_counts_before_a_retry(self):
+        reservation = self.prepare().reservation
+        for output in ('not JSON', {'formato': 1, 'edicoes': {'e0': 3}}):
+            with self.subTest(output=output):
+                self.calls.clear()
+                plan = self.prepare(max_cost_microusd=2 * reservation)
+                result = baker.generate(plan, confirmation=plan.confirmation,
+                                        transport=self.transport(output, {'formato': 1, 'edicoes': {'e0': 0.4}},
+                                                                 usage=(reservation, 1)))
+                self.assertEqual(result['code'], 'budget_exhausted')
+                self.assertEqual(len(self.calls), 1)
+                self.assertEqual(result['provenance']['reserved_microusd'], reservation + 1)
+                replay = baker.generate(plan, confirmation=plan.confirmation, transport=self.transport())
+                self.assertEqual(replay['provenance']['reserved_microusd'], reservation + 1)
+        self.unchanged()
+
     def test_initial_budget_and_retry_budget(self):
-        plan = self.prepare(max_cost_microusd=self.cost - 1)
+        cost = self.prepare().reservation
+        plan = self.prepare(max_cost_microusd=cost - 1)
         result = baker.generate(plan, confirmation=plan.confirmation, transport=self.transport())
         self.assertEqual(result['code'], 'budget_exhausted')
         self.assertEqual(len(self.calls), 0)
-        plan = self.prepare(max_cost_microusd=self.cost)
+        plan = self.prepare(max_cost_microusd=cost)
         result = baker.generate(plan, confirmation=plan.confirmation,
                                 transport=self.transport({'formato': 1, 'edicoes': {'e0': 3}}))
         self.assertEqual(result['code'], 'budget_exhausted')
-        self.assertEqual(result['provenance']['reserved_microusd'], self.cost)
+        self.assertEqual(result['provenance']['reserved_microusd'], cost)
         self.assertEqual(len(self.calls), 1)
         self.unchanged()
 
@@ -213,7 +280,7 @@ class IntelligenceBakerTests(unittest.TestCase):
                                 transport=self.transport(OSError('texto privado sintético')))
         self.assertEqual(result['code'], 'provider_transport')
         self.assertEqual(len(self.calls), 1)
-        self.assertEqual(result['provenance']['reserved_microusd'], self.cost)
+        self.assertEqual(result['provenance']['reserved_microusd'], plan.reservation)
         self.assertNotIn('texto privado', json.dumps(result))
         self.unchanged()
 

@@ -99,6 +99,24 @@ class IntelligenceSourceTests(unittest.TestCase):
                 execution[field] = value
                 self.assert_invalid()
                 execution[field] = previous
+        clock, hours = ['npc.andando', 'relogio.entre'], {'de': '22:00', 'ate': '06:00'}
+        rule['condicoes'] = clock
+        rule['execucao'] = execution | {'horario': hours, 'permanencia': 5}
+        source.validate_source(self.encoded())
+        speech = {'alvo': 'fala.local', 'ritmo': None, 'expressao': None, 'permanencia': 5}
+        for name, changes in (
+            ('horário sem condição', {'condicoes': ['npc.andando'], 'execucao': execution | {'horario': hours}}),
+            ('condição sem horário', {'condicoes': clock, 'execucao': execution}),
+            ('24:00', {'condicoes': clock, 'execucao': execution | {'horario': hours | {'ate': '24:00'}}}),
+            ('permanência zero', {'condicoes': ['npc.andando'], 'execucao': execution | {'permanencia': 0}}),
+            ('permanência na fala', {'acao': 'npc.falar', 'condicoes': ['npc.andando'], 'efeitos': [],
+                                     'execucao': speech}),
+        ):
+            with self.subTest(timing=name):
+                self.document['perfis']['comum']['regras']['mover'] = rule | changes
+                self.assert_invalid('invalid_intelligence_source', 'comum')
+        self.document['perfis']['comum']['regras']['mover'] = rule
+        rule.update(condicoes=['npc.andando'], execucao=execution)
         rule['efeitos'] = []
         self.assert_invalid()
         rule['efeitos'] = ['npc.expressao']

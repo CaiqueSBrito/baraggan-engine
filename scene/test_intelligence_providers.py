@@ -98,6 +98,19 @@ class ProviderTests(unittest.TestCase):
                             'name': 'intelligence_proposal', 'strict': True, 'schema': SCHEMA}}}
                 self.assertEqual(body, expected)
 
+    def test_input_ceiling_follows_the_sent_body_up_to_the_window(self):
+        for route in providers.ROUTES:
+            with self.subTest(route=route):
+                _, calls = self.invoke(route, envelope(route))
+                options = dict(instructions='instruction', schema=SCHEMA, max_output_tokens=64)
+                sent = len(json.dumps(calls[0][1], ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+                small = providers.input_ceiling(route, content='content', **options)
+                self.assertEqual(small, 2 * sent + 4096)
+                # Cada acento ocupa dois bytes no pedido.
+                self.assertEqual(providers.input_ceiling(route, content='content' + 'ã' * 100, **options), small + 400)
+                self.assertEqual(providers.input_ceiling(route, content='x' * 600_000, **options),
+                                 providers.ROUTES[route].input_token_ceiling)
+
     def test_model_and_provider_mismatch(self):
         for route in providers.ROUTES:
             value = envelope(route)

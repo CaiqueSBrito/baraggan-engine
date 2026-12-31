@@ -52,11 +52,11 @@ class IntelligenceJobsTests(unittest.TestCase):
         self.addCleanup(self.assert_files_unchanged, snapshot)
 
         self.tariff = Tariff(self.route, 'tarifa-teste', 1_000_000, 2_000_000, 4_102_444_800)
-        self.reservation = providers.ROUTES[self.route].input_token_ceiling + 2 * self.output_limit
         self.posts = []
         offline = patch.object(providers, '_transport', side_effect=AssertionError('Transporte real proibido'))
         offline.start()
         self.addCleanup(offline.stop)
+        self.reservation = self.plan(self.make_lots(), ceiling=1)['reservation']
 
     def assert_files_unchanged(self, snapshot):
         for path, expected in snapshot.items():

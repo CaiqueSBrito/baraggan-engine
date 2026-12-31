@@ -450,6 +450,29 @@ class TestBench(unittest.TestCase):
         bench._safe_write_bytes(repo_packages / package, b'DA SESSAO')
         self.assertEqual((fake_packages / package).read_bytes(), b'DO JOGO')
 
+        # O projeto inteiro vai para a sessão, menos o módulo nativo e o que é oculto.
+        source = self.root / 'projeto_modulo'
+        files = {'projeto.json': json.dumps({'nome': 'Prova', 'planta': 'plan.json', 'modulo': 'prova'}).encode(),
+                 'cenas/plan.json': plan_bytes, 'inteligencia/perfis.json': b'{}',
+                 'superficies/solo/bioma.json': b'{"a": 1}', 'conjuntos.json': b'{"b": 1}', '.oculto/x': b'x'}
+        for name, data in files.items():
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_bytes(data)
+        (fake_packages / 'clima').mkdir()
+        (fake_packages / 'clima' / 'panoramas.json').write_bytes(b'{"c": 1}')
+        with patch('bench.BUILD', fake_build), patch.dict(os.environ, UMBRA_PROJECT=str(source)):
+            engine_copy, _, _ = bench._prepare_editor_sandbox(
+                self.root / 'sandbox_modulo', district_file, '--district', fake_build
+            )
+        copied = engine_copy.parent / 'projeto'
+        self.assertEqual(json.loads((copied / 'projeto.json').read_bytes()), {'nome': 'Prova', 'planta': 'plan.json'})
+        for name in ('inteligencia/perfis.json', 'superficies/solo/bioma.json', 'conjuntos.json'):
+            self.assertEqual((copied / name).read_bytes(), files[name], name)
+            bench._safe_write_bytes(copied / name, b'DA SESSAO')
+        self.assertEqual((copied / '.umbra' / 'clima' / 'panoramas.json').read_bytes(), b'{"c": 1}')
+        self.assertFalse((copied / '.oculto').exists())
+        self.assertEqual({name: (source / name).read_bytes() for name in files}, files)
+
         # _cmd_editor_start deve travar apenas ('tela',).
         captured_locks = []
 

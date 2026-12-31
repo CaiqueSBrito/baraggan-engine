@@ -6,8 +6,10 @@ import sys
 
 
 _FIELDS = {
-    'list': set(), 'catalog': set(), 'check': set(), 'history': set(),
+    'list': set(), 'catalog': set(), 'check': set(), 'history': set(), 'routes': set(),
     'show': {'profile', 'individual'},
+    'create': {'profile', 'revision'}, 'delete': {'profile', 'revision'},
+    'duplicate': {'profile', 'name', 'revision'}, 'rename': {'profile', 'name', 'revision'},
     'edit': {'profile', 'individual', 'revision', 'changes'},
     'bind': {'profile', 'individual', 'individuals', 'revision'},
     'protect': {'profile', 'individual', 'revision', 'field', 'enabled'},
@@ -23,24 +25,27 @@ _FIELDS = {
     'bench': {'scenario', 'population', 'warmup_ticks', 'source', 'proposal'},
 }
 _FIELDS['generate'] = _FIELDS['plan']
+_FIELDS['estimate'] = _FIELDS['plan'] - {'max_cost_microusd'}
 
 
 def register(commands):
     root = commands.add_parser('ai', help='Autoria de inteligência', allow_abbrev=False)
     operations = root.add_subparsers(dest='ai_command', required=True)
-    profile = operations.add_parser('profile', help='Consultar perfis', allow_abbrev=False)
+    profile = operations.add_parser('profile', help='Consultar, criar, duplicar, renomear e excluir perfis', allow_abbrev=False)
     profiles = profile.add_subparsers(dest='profile_command', required=True)
     parsers = [(profiles.add_parser(name, help=description, allow_abbrev=False), name)
-               for name, description in (('list', 'Listar perfis'), ('show', 'Consultar perfil'))]
+               for name, description in (('list', 'Listar perfis'), ('show', 'Consultar perfil'), ('create', 'Criar perfil vazio'),
+                                         ('duplicate', 'Duplicar perfil'), ('rename', 'Renomear perfil e manter os vínculos'),
+                                         ('delete', 'Excluir perfil sem vínculos'))]
     for name in ('catalog', 'edit', 'bind', 'protect', 'compare', 'select', 'validate', 'apply',
-                 'history', 'undo', 'redo', 'plan', 'generate', 'simulate', 'explain', 'replay', 'bench', 'check', 'bake'):
+                 'history', 'undo', 'redo', 'routes', 'estimate', 'plan', 'generate', 'simulate', 'explain', 'replay', 'bench', 'check', 'bake'):
         parsers.append((operations.add_parser(name, help=f'Inteligência: {name}', allow_abbrev=False), name))
     for parser, op in parsers:
         parser.set_defaults(handler=execute, op=op)
         parser.add_argument('--scene', help='Cena relativa ao projeto')
         parser.add_argument('--request', help='Objeto JSON, arquivo ou - para stdin')
         fields = _FIELDS[op]
-        for field in ('profile', 'individual', 'revision', 'route', 'description'):
+        for field in ('profile', 'name', 'individual', 'revision', 'route', 'description'):
             if field in fields:
                 parser.add_argument('--' + field.replace('_', '-'))
         if 'scenario' in fields:
