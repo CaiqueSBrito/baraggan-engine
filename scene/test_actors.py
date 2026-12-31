@@ -595,6 +595,16 @@ class MouthCase(unittest.TestCase):
         self.assertEqual(sorted(np.unique(position[rim][..., 1]).tolist()), [-.001, .001])
         self.assertEqual(len(rim), 16)
 
+    def test_mouth_without_joined_lips_keeps_its_original_faces(self):
+        # Os lábios já são duas malhas separadas. A de baixo move inteira com o queixo.
+        position = np.array([(-.02, .001, 0.), (.02, .001, 0.), (0., .02, 0.),
+                             (-.02, -.001, 0.), (.02, -.001, 0.), (0., -.02, 0.)])
+        faces = np.array([[0, 1, 2], [3, 5, 4]], dtype=np.int32)
+        dropped = np.where(position[:, 1:2] < 0, (0., -.04, 0.), 0.)
+        kept, rim = mouth_inside.open_lips(position, faces, dropped, (0., -.001, 0.), .04)
+        np.testing.assert_array_equal(kept, faces)
+        self.assertEqual(rim.shape, (0, 2))
+
     def test_lower_teeth_follow_the_jaw_and_stay_below_the_upper(self):
         lip, corner = np.array((0., 1.5, .12)), np.array((mouth_inside.HALF_MOUTH, 1.5, .105))
         drop = np.array((0., -.04, -.018))

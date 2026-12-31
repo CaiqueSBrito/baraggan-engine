@@ -130,7 +130,7 @@ def open_lips(position, faces, dropped, lip, reach):
 
     outside, torn = edges(faces[~strip]), edges(faces[strip])
     known = {tuple(e) for e in np.sort(torn, axis=1).tolist()}
-    rim = np.array([e for e in outside.tolist() if tuple(sorted(e)) in known]).reshape(-1, 2)
+    rim = np.array([e for e in outside.tolist() if tuple(sorted(e)) in known], dtype=np.intp).reshape(-1, 2)
     return faces[~strip], first[rim]
 
 
