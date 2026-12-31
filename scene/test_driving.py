@@ -61,6 +61,31 @@ class Driving(unittest.TestCase):
             for j in (i, i+1):
                 self.assertGreater(dry[j], wet[j])
 
+    def test_payload_shifts_suspension_without_jumping(self):
+        rest, immediate, loaded, unloaded = (self.seen[k] for k in
+                                             ('rest', 'load_immediate', 'loaded', 'unloaded'))
+        for axis in 'xyz':
+            self.assertAlmostEqual(immediate[axis], rest[axis], delta=.001)
+        change = [loaded['normal'][i] - rest['normal'][i] for i in range(4)]
+        self.assertGreater(sum(change[2:]), sum(change[:2]))
+        self.assertAlmostEqual(sum(change), PROFILE['load'] * 9.81, delta=250)
+        self.assertAlmostEqual(unloaded['y'], rest['y'], delta=.02)
+
+    def test_rain_resistance_and_sheltered_wheels(self):
+        dry, wet, covered = (self.seen[k] for k in ('dry', 'wet', 'sheltered'))
+        for i in range(4):
+            self.assertGreater(self.seen['resistance_wet'][i], self.seen['resistance_dry'][i])
+            self.assertAlmostEqual(covered[i], dry[i] if i % 2 else wet[i], delta=.03)
+
+    def test_wet_asphalt_increases_braking_distance(self):
+        dry, wet = self.seen['brake_dry'], self.seen['brake_wet']
+        self.assertLess(abs(dry['vx']), .15, dry)
+        self.assertLess(abs(wet['vx']), .15, wet)
+        self.assertGreater(wet['distance'], dry['distance'] + .1)
+
+    def test_unloaded_truck_rests_on_slope(self):
+        self.assertEqual(self.seen['incline_empty']['contacts'], 4, self.seen['incline_empty'])
+
     def test_loaded_truck_holds_then_climbs_a_wet_slope(self):
         before, parked, climb = (self.seen[k] for k in ('incline', 'parked', 'climb'))
         self.assertEqual(parked['contacts'], 4, parked)

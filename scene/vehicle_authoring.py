@@ -1,8 +1,10 @@
 """Ficha compartilhada pela Biblioteca e por ./engine/run vehicle."""
+from contextlib import ExitStack
 import json
 import math
 from pathlib import Path
 import shutil
+from tempfile import TemporaryDirectory
 
 import project
 import vehicle
@@ -57,7 +59,7 @@ def request(action):
             return dict(definition=None)
         raise ValueError('Declare a ficha em veiculo no projeto.json antes de editar.')
     history = project.BUILD / 'veiculos'
-    with manifest_lock(file):
+    with manifest_lock(file), ExitStack() as scratch:
         current = json.loads(file.read_text(encoding='utf-8'))
         revision = editing.digest(current)
         previous = history / (revision + '.json')
@@ -75,31 +77,53 @@ def request(action):
             raise ValueError('Informe o modelo a inspecionar.')
         if not isinstance(data, dict):
             raise ValueError('A ficha do veículo deve ser um objeto JSON.')
+        driving = data.get('conducao', {})
+        if (op in ('preview', 'apply', 'undo') and isinstance(driving, dict)
+                and current.get('conducao', {}).get('id') != driving.get('id')):
+            raise ValueError('A troca de modelo deve preservar a identidade da partida.')
         source = None
         if op != 'undo' and action.get('file'):
+            import bake
             import library
-            # O arquivo preparado fica fora das fontes até a validação de todos os vínculos.
-            history.mkdir(parents=True, exist_ok=True)
-            info = library.import_model(history / file.name, Path(action['file']).expanduser(), 'Veículos')
-            source = history / info['file']
+            draft = Path(scratch.enter_context(TemporaryDirectory(prefix='veiculo-')))
+            info = library.import_model(draft / file.name, Path(action['file']).expanduser(), 'Veículos')
+            source = draft / info['file']
+            pivots = _pivots(source)
+            glb = bake.Glb(source)
+            materials = sorted({name for material in glb.data.get('materials', ())
+                                if isinstance((name := material.get('name')), str) and name})
             if op == 'inspect':
-                return dict(file=info['source'], pivots=_pivots(source), bounds=info['bounds'],
-                            triangles=info['triangles'], warnings=info['warnings'])
+                return dict(file=info['source'], pivots=pivots, bounds=info['bounds'],
+                            triangles=info['triangles'], warnings=info['warnings'],
+                            materials=materials, units=info['units'], up=info['up'])
+            parts, glass = data.get('partes'), data.get('vidro')
+            if isinstance(parts, list) and isinstance(glass, list):
+                nodes = {row['no'] for row in parts
+                         if isinstance(row, dict) and isinstance(row.get('no'), str)}
+                glass_names = {name for name in glass if isinstance(name, str)}
+                missing_nodes = nodes - pivots.keys()
+                missing_glass = glass_names - set(materials)
+                sections = []
+                if missing_nodes:
+                    sections.append('nós de raiz: ' + ', '.join(sorted(missing_nodes)))
+                if missing_glass:
+                    sections.append('materiais de vidro: ' + ', '.join(sorted(missing_glass)))
+                if sections:
+                    raise ValueError('Vínculos ausentes no modelo: ' + '; '.join(sections) + '.')
             data = dict(data, modelo=info['file'])
         truck = vehicle.parse(file, data, source)
-        if current.get('conducao', {}).get('id') != data.get('conducao', {}).get('id'):
-            raise ValueError('A troca de modelo deve preservar a identidade da partida.')
         if source or any(data[k] != current[k] for k in ('modelo', 'vidro', 'volume')):
             import bake
             import library
-            glb = bake.Glb(source or truck.resource)
             if not source:
+                glb = bake.Glb(truck.resource)
                 info = library._inspect(glb)
             if truck.driving:
                 _check_dimensions(truck, info['bounds'])
-            glass = {m.get('name') for m in glb.data.get('materials', [])}
-            if missing := truck.glass - glass:
-                raise ValueError('Material de vidro ausente: ' + ', '.join(sorted(missing)))
+            if not source:
+                glass = {m.get('name') for m in glb.data.get('materials', [])}
+                if missing := truck.glass - glass:
+                    raise ValueError('Material de vidro ausente: ' + ', '.join(sorted(missing)))
         if op == 'preview':
             return _report(data, truck, revision, previous, source)
         new_revision = editing.digest(data)
