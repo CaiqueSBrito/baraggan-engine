@@ -29,6 +29,16 @@ BUILD = ENGINE / 'build'
 DEV = BUILD / 'dev'
 
 
+def compilers(meminfo=Path('/proc/meminfo')):
+    """Compiladores ao mesmo tempo: até 1,2 GiB para cada um, com 3,5 GiB de RAM de reserva e metade dos núcleos livre."""
+    try:
+        fields = dict(line.split(':', 1) for line in meminfo.read_text().splitlines())
+        free = int(fields['MemAvailable'].split()[0]) / 2**20
+    except (OSError, KeyError):
+        return 1  # Sem a leitura do Linux, não arrisca a memória.
+    return max(1, min((os.cpu_count() or 2) // 2, int((free - 3.5) / 1.2)))
+
+
 def compile_resources(args):
     DEV.mkdir(parents=True, exist_ok=True)
     with (DEV / 'build.lock').open('a') as lock:
@@ -72,7 +82,7 @@ def compile_locked(args):
     if not configured or source or cached_module or (args.command == 'build' and not args.affected):
         commands.append(['cmake', '-S', ENGINE, '-B', BUILD, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
                          '-DVIGILIA_DEVELOPMENT=ON', f'-DBARAGGAN_MODULO={source}'])
-    commands.append(['cmake', '--build', BUILD, '--parallel', '1', '--target', *targets])
+    commands.append(['cmake', '--build', BUILD, '--parallel', str(compilers()), '--target', *targets])
     if args.command == 'rebuild':
         commands.append([sys.executable, ENGINE / 'scene/bake.py', BUILD / DAYLIGHT,
                          project.BUILD / 'casa.vig', '--room', args.room])
