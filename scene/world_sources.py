@@ -10,12 +10,18 @@ def stamp(path):
         info = path.stat()
     except FileNotFoundError:
         return None
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    # Sem ctime: criar ou apagar uma cópia por link do arquivo o altera sem tocar no conteúdo.
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
 
 
 def _maps(entry):
     root = scans.ROOT if entry['source'] == 'engine' else project.ROOT / 'superficies'
     return [(root / f"{entry['file']}_{channel}.{ext}").resolve() for channel, ext in scans._EXT.items()]
+
+
+def _vehicle_path(path):
+    vehicle = project.read_manifest(path.parent)['VEHICLE']
+    return ['vehicle-path-v1', str(vehicle) if vehicle is not None else None]
 
 
 def files(doc, index):
@@ -28,7 +34,9 @@ def files(doc, index):
         paths.update((project.VEHICLE, (project.MODELS / vehicle.load().resource).resolve()))
     for entry in doc.world.get('surface', {}).get('palette', ()):
         paths.update(_maps(entry))
-    return {str(path): stamp(path) for path in sorted(paths)}
+    vehicle = project.VEHICLE
+    return {str(path): (['vehicle-path-v1', str(vehicle) if vehicle is not None else None]
+                        if path == project.MANIFEST else stamp(path)) for path in sorted(paths)}
 
 
 def changes(previous):
@@ -36,8 +44,10 @@ def changes(previous):
     result = {}
     for name, token in previous.items():
         path = Path(name)
-        current = stamp(path)
+        current = _vehicle_path(path) if path == project.MANIFEST else stamp(path)
         if current != token:
+            if path == project.MANIFEST:
+                project.refresh()
             result[path] = current
     return result
 

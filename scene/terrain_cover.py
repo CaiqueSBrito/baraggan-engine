@@ -31,7 +31,6 @@ class Cover:
         world = outdoors.world
         self.world = world
         infra = world.get('infrastructure') or {}
-        self.profiled = any(spec['kind'] == 'road' for spec in infra.values())
         self.raw = raw = terrain.imported(world)
         self.roads = []
         for road in sorted(outdoors.streets if streets is None else streets, key=lambda r: r.id):
@@ -44,8 +43,11 @@ class Cover:
             xs, zs = [p[0] for p in path], [p[1] for p in path]
             box = min(xs), min(zs), max(xs), max(zs)
             self.roads.append(_Road(road.id, path, levels, float(road.reach), box))
+        # Um perfil explícito plano na cota zero ainda recorta o solo, mas não desloca vértices.
+        self.profiled = any(any(road.levels) for road in self.roads)
         self.lots = [(rect, float(outdoors.fields[key]['position'][1]) - FLOOR_CUT)
                      for key, rect in outdoors.lots.items()]
+
     def lower(self, halo, janela):
         """Cópia do halo com o relevo rebaixado sob faixas de rua, calçada e pisos; o original não muda."""
         if not self.roads and not self.lots:

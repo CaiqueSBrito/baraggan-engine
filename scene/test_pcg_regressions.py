@@ -289,6 +289,27 @@ class PcgRegressionTests(unittest.TestCase):
         self.bar('pcg', 'regenerate', '--id', 'g')
         self.assertLessEqual(second.keys(), self.of('g').keys())
 
+    def test_trunk_reaches_solid_objects_through_subgraphs_and_fits_the_reserved_radius(self):
+        value = graph([40., 40., 80., 80.])
+        value['nodes']['models']['args']['models'][0]['trunk'] = .3
+        self.put('folha', value)
+        self.assertTrue(self.of('folha'))
+        self.assertTrue(all('trunk' not in item for item in self.of('folha').values()))  # Sem colisão, não há tronco.
+        value['nodes']['emit']['args']['solid'] = True
+        # Grafo chamado deixa de gerar itens próprios: cada um é conferido enquanto é raiz.
+        for name, content in (('folha', value), ('chamador', caller('folha'))):
+            self.put(name, content)
+            items = self.of(name)
+            self.assertTrue(items)
+            self.assertEqual({item['trunk'] for item in items.values()}, {.3})
+        ident = next(iter(items))
+        self.bar('protect', 'selected', '--ids', ident)
+        self.bar('pcg', 'seed', '--id', 'chamador', '--seed', '5')
+        self.assertEqual(self.of('chamador')[ident]['trunk'], .3)
+        for wrong in (0, -.1, .5):
+            value['nodes']['models']['args']['models'][0]['trunk'] = wrong
+            self.assertIn('tronco', self.refused('pcg', 'graph', '--id', 'outro', '--graph', json.dumps(value)))
+
     def test_placed_solid_model_occupies_ground(self):
         data = json.loads(self.path.read_text(encoding='utf-8'))
         self.path.with_name('imports').mkdir()

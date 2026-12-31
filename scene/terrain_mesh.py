@@ -22,7 +22,7 @@ class Sample(NamedTuple):
     materials: tuple = ()  # Ids da paleta presentes nos pesos, na ordem do catálogo.
 
 
-def sample(world, rx, rz, *, raw, cover):
+def sample(world, rx, rz, *, raw, cover, composer=None):
     """Lê uma região do mundo; raw vem de terrain.imported(world) e cover de terrain_cover, ou None."""
     import terrain
     import terrain_weights
@@ -32,7 +32,8 @@ def sample(world, rx, rz, *, raw, cover):
     region = grid['region']
     bounds = i0, j0, i1, j1 = (rx * region, rz * region, min(rx * region + region, nx), min(rz * region + region, nz))
     window = (max(0, i0 - 1), max(0, j0 - 1), min(nx, i1 + 1), min(nz, j1 + 1))
-    base = terrain.compose(world, bounds=window, imported=raw)
+    base = (terrain.compose(world, bounds=window, imported=raw)
+            if composer is None else composer.compose(window))
     # O recorte sob ruas e pisos é só visual; não entra na inclinação do bioma.
     weights, materials = None, ()
     if 'surface' in world:
@@ -68,12 +69,17 @@ def pieces(world, make_mesh, layer, cache, *, cover=None, used=None, within=None
     raw = terrain.imported(world)
     code = bake.source(_mesh, bake.make_mesh, _pack_weights, terrain_weights.region_slots,
                        terrain_weights.compact, terrain_grid.region_key)
+    regional_nx, regional_nz = -(-nx // region), -(-nz // region)
+    composer = None
     if within is None:
-        regions = ((rx, rz) for rx in range(-(-nx // region)) for rz in range(-(-nz // region)))
+        regions = ((rx, rz) for rx in range(regional_nx) for rz in range(regional_nz))
+        if regional_nx * regional_nz >= 16 and any(
+                layer['enabled'] and len(layer['delta']) >= region * region for layer in world['layers']):
+            composer = terrain.Composer(world, imported=raw)
     else:
         regions = within.cells(region * spacing, (ox, oz, ox + nx * spacing, oz + nz * spacing), (ox, oz))
     for rx, rz in regions:
-        area = sample(world, rx, rz, raw=raw, cover=cover)
+        area = sample(world, rx, rz, raw=raw, cover=cover, composer=composer)
         if used is not None:
             used[rx, rz] = area.materials
         i0, j0, i1, j1 = area.bounds

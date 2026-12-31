@@ -58,6 +58,34 @@ def compose(world, *, bounds=None, before=None, imported=None):
     """
     nx, nz = terrain_grid.validate_grid(world['grid'])
     window = _window(bounds, nx, nz)
+    return _compose(world, window, nx, nz, before, imported)
+
+
+class Composer:
+    """Índice efêmero de alturas; o world deve permanecer imutável durante sua existência."""
+
+    def __init__(self, world, *, imported=None):
+        self.world = world
+        self.nx, self.nz = terrain_grid.validate_grid(world['grid'])
+        self.imported = imported
+        self.indexed = {}
+        for layer in world['layers']:
+            if not layer['enabled'] or not layer['delta']:
+                continue
+            triples = []
+            for name, value in layer['delta'].items():
+                i, j = _cell(name, self.nx, self.nz)
+                triples.append((j, i, value))
+            data = np.asarray(triples, dtype=np.float64)
+            data = data[np.argsort(data[:, 0], kind='stable')]
+            self.indexed[layer['id']] = (data[:, 0].astype(np.intp), data[:, 1].astype(np.intp), data[:, 2])
+
+    def compose(self, bounds=None):
+        window = _window(bounds, self.nx, self.nz)
+        return _compose(self.world, window, self.nx, self.nz, None, self.imported, self.indexed)
+
+
+def _compose(world, window, nx, nz, before, imported, indexed=None):
     i0, j0, i1, j1 = window
     heights = _window_base(world, window, imported)
     # O perfil entra uma vez, antes do primeiro estágio finish; sem finish, ao fim da lista.
@@ -69,8 +97,15 @@ def compose(world, *, bounds=None, before=None, imported=None):
             profiled = False
         if not layer['enabled']:
             continue
-        for i, j, value in _samples(layer['delta'], window, nx, nz):
-            heights[j-j0, i-i0] += value
+        if indexed is None:
+            for i, j, value in _samples(layer['delta'], window, nx, nz):
+                heights[j-j0, i-i0] += value
+        elif layer['delta']:
+            rows, columns, values = indexed[layer['id']]
+            start, end = np.searchsorted(rows, (j0, j1 + 1))
+            rows, columns, values = rows[start:end], columns[start:end], values[start:end]
+            inside = (columns >= i0) & (columns <= i1)
+            heights[rows[inside] - j0, columns[inside] - i0] += values[inside]
     if profiled:
         terrain_profile.apply(world, window, heights, imported)
     # Conversão com estouro vira inf; a checagem abaixo recusa antes de sair da composição.
@@ -100,7 +135,7 @@ def _exact(value, fields, field):
 
 
 def _number(value, field):
-    if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value):
+    if (type(value) not in (float, int) and (isinstance(value, bool) or not isinstance(value, Real))) or not math.isfinite(value):
         raise Invalid(OWNER, field, 'valor não é número finito', 'Use número em metros')
     return float(value)
 
@@ -201,10 +236,11 @@ def _delta(delta, nx, nz):
 
 def _cell(name, nx, nz):
     # Chave canônica: dois inteiros decimais sem sinal, sem zeros à esquerda.
-    parts = name.split(',') if isinstance(name, str) else []
-    if len(parts) != 2 or any(not p.isdecimal() or str(int(p)) != p for p in parts):
+    a, _, b = name.partition(',') if isinstance(name, str) else ('', '', '')
+    if not (a.isdecimal() and b.isdecimal() and name.isascii()
+            and (len(a) == 1 or a[0] != '0') and (len(b) == 1 or b[0] != '0')):
         raise Invalid(OWNER, 'delta', 'chave de amostra inválida', "Use 'i,j' com inteiros canônicos")
-    i, j = int(parts[0]), int(parts[1])
+    i, j = int(a), int(b)
     if i > nx or j > nz:
         raise Invalid(OWNER, 'delta', 'amostra fora da grade', f'Use 0<=i<={nx} e 0<=j<={nz}')
     return i, j

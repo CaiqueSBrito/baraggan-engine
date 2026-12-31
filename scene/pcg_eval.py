@@ -6,7 +6,7 @@ Caminhos de recursos não são resolvidos aqui: o recurso é entregue como está
 from hashlib import blake2s
 from itertools import islice
 from json import dumps
-from math import hypot, isfinite
+from math import hypot, isfinite, radians, tan
 from typing import NamedTuple
 
 import pcg_points
@@ -189,7 +189,7 @@ def generate(doc, world, graphs, g, window=None):
         items[ident] = {'graph': g, 'node': obj['node'], 'resource': obj['resource'],
                         'position': list(obj['position']), 'yaw': obj['yaw'], 'scale': obj['scale'], 'radius': obj['radius'],
                         'solid': obj['solid'], 'normal': list(obj['normal']),
-                        'region': list(obj['region']), 'refs': [list(ref) for ref in obj['refs']]}
+                        'region': list(obj['region']), 'refs': [list(ref) for ref in obj['refs']], **_trunk(obj)}
     ordered = dict(sorted(items.items()))
     regions = sorted({tuple(item['region']) for item in ordered.values()})
     report = {
@@ -268,7 +268,7 @@ def _selection(run, f, args, inputs):
 
 
 def _resources(run, f, args, inputs):
-    return [{'resource': m['resource'], 'weight': m['weight'], 'radius': m['radius']} for m in args['models']]
+    return [{name: m[name] for name in ('resource', 'weight', 'radius', 'trunk') if name in m} for m in args['models']]
 
 
 def _distribute(run, f, args, inputs):
@@ -434,6 +434,7 @@ def _choose(run, f, args, inputs):
                 break
         q = dict(p)
         q['resource'], q['radius'] = chosen['resource'], chosen['radius']
+        q.update(_trunk(chosen))
         return q, None
     return _filter(run, f, inputs['points'], fn)
 
@@ -453,6 +454,10 @@ def _crosses_own(poly, ends, own, within):
                for other in own[0].near(poly))
 
 
+def _trunk(source):
+    return {'trunk': source['trunk']} if 'trunk' in source else {}
+
+
 def _instances(run, f, args, inputs):
     space = run.space()
     held = run.held()
@@ -460,6 +465,8 @@ def _instances(run, f, args, inputs):
     # Módulos de uma cadeia se encostam: só ocupam o espaço comum depois de todos colocados.
     chain, ends_of = polygons.Masks(), {}
     pending = []
+    if args['solid']:
+        run.prefetch([p for p in inputs['points'] if 'trunk' in p])
     for p in inputs['points']:
         if 'resource' not in p:
             raise Invalid(f.graph, f.node, 'ponto sem recurso', 'Ligue um nó choose ou resources antes')
@@ -479,7 +486,7 @@ def _instances(run, f, args, inputs):
             out.append({'slot': slot, 'node': f.final, 'resource': kept['resource'],
                         'position': list(kept['position']), 'yaw': kept['yaw'], 'scale': kept['scale'],
                         'radius': kept['radius'], 'solid': kept['solid'], 'normal': list(kept['normal']),
-                        'region': list(kept['region']), 'refs': [list(ref) for ref in kept['refs']]})
+                        'region': list(kept['region']), 'refs': [list(ref) for ref in kept['refs']], **_trunk(kept)})
             continue
         if 'module' in p:
             length, turn = p['module']
@@ -502,10 +509,15 @@ def _instances(run, f, args, inputs):
         else:
             space.masks.add(poly)
             owner, refs = space.regions(p, radius)
+        x, y, z = p['position']
+        trunk = _trunk(p) if args['solid'] else {}
+        if trunk and p['normal'] == [0., 1., 0.] and (ground := run.surface(x, z)) is not None:
+            # Em pé na ladeira, o lado de baixo do tronco é que encosta no chão.
+            y -= trunk['trunk']*p['scale']*tan(radians(ground.slope))
         out.append({'slot': slot, 'node': f.final, 'resource': p['resource'],
-                    'position': list(p['position']), 'yaw': p['yaw'], 'scale': p['scale'], 'radius': p['radius'],
+                    'position': [x, y, z], 'yaw': p['yaw'], 'scale': p['scale'], 'radius': p['radius'],
                     'solid': args['solid'], 'normal': list(p['normal']),
-                    'region': list(owner), 'refs': [list(ref) for ref in refs]})
+                    'region': list(owner), 'refs': [list(ref) for ref in refs], **trunk})
     for poly in pending:
         space.masks.add(poly)
     return out

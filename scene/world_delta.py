@@ -30,22 +30,33 @@ def compatible(before, after):
     return True
 
 
-def prepare(before, after, package, check_cancel, report=None, *, primary=None, changed_plans=()):
+def prepare(before, after, package, check_cancel, report=None, *, primary=None, changed_plans=(), selection=None):
     """None pede troca da base. Nunca altere o índice compartilhado com outra vista ou prévia."""
     if not compatible(before, after):
+        if selection is not None:
+            raise regional.NeedsRebuild('documento incompatível com a base publicada')
         return None
     dirty = regional_changes.regions(before, after, report)
     if dirty is None:
+        if selection is not None:
+            old, new = before.world or {}, after.world or {}
+            fields = [key for key in (*regional_changes._GLOBAL, 'base', 'grid') if old.get(key) != new.get(key)]
+            raise regional.NeedsRebuild('campos globais alterados: ' + ', '.join(fields))
         return None
+    if selection is not None:
+        dirty.update(selection['regions'])
     index = package.index
     sources = world_sources.changes(index.get('source_stamps', {}))
     if not dirty and not changed_plans and not sources and before.data == after.data:
         return dict(sectors=0, terrain=[], removed=[]), b'', index
     check_cancel()
     try:
+        options = {} if selection is None else {'selection': selection}
         meta, payload, index = regional.build(before, after, package, dirty, check_cancel=check_cancel,
-                                              primary=primary, changed_plans=changed_plans, sources=sources)
+                                              primary=primary, changed_plans=changed_plans, sources=sources, **options)
     except regional.NeedsRebuild:
+        if selection is not None:
+            raise
         return None
     check_cancel()
     return meta, payload, index
@@ -202,7 +213,7 @@ def block(file):
     return data
 
 
-def publish(before, after, base, destination, primary, progress, changed_plans=()):
+def publish(before, after, base, destination, primary, progress, changed_plans=(), *, selection=None):
     """Nunca altera o VG10 nem o SEC2 carregados. Publica a sobreposição e, se mudou uma casa, os índices de jogo.
 
     Malha nova do veículo que anda grava, junto de `destination`, a base trocada por vehicle_swap. None pede o
@@ -216,6 +227,8 @@ def publish(before, after, base, destination, primary, progress, changed_plans=(
     try:
         swapped = vehicle_swap.write(after, base, destination, primary, progress)
     except regional.NeedsRebuild:
+        if selection is not None:
+            raise
         return None
     textures, dropped = b'', []
     if swapped:
@@ -231,7 +244,7 @@ def publish(before, after, base, destination, primary, progress, changed_plans=(
         if exterior := old.get('exterior'):
             index = regional.exterior_index(index, exterior)
         result = prepare(before, after, Base(base.path, index, light_fields(old, sectors_before)), lambda: None,
-                         primary=primary, changed_plans=changed_plans)
+                         primary=primary, changed_plans=changed_plans, selection=selection)
         if result is None:
             return None
         meta, payload, index = result
@@ -291,4 +304,7 @@ def publish(before, after, base, destination, primary, progress, changed_plans=(
     return dict(regions=[cut['region'] for cut in meta['terrain']], sector_bytes=meta['sectors'],
                 houses=meta.get('houses', []), families=meta.get('families', []),
                 texture_bytes=meta.get('textures', {}).get('bytes', 0),
-                material_chunks=meta.get('material_chunks', []), dropped=dropped)
+                material_chunks=meta.get('material_chunks', []), dropped=dropped,
+                removed=meta.get('removed', []),
+                changed_families=[list(key) for key in _families(memoryview(payload)[:meta['sectors']])],
+                overlay_bytes=destination.stat().st_size)

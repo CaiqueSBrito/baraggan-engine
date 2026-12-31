@@ -58,7 +58,9 @@ def attach(data, world, *, check_cancel=None, within=None):
 
 def palette(world):
     """O que a grade de contato precisa de cada material do catálogo; [] sem superfície."""
-    return [dict(id=entry['id'], step=entry['step'], dry=entry['dry'], wet=entry['wet'])
+    return [dict(id=entry['id'], step=entry['step'], dry=entry['dry'], wet=entry['wet'],
+                 **({'rolling_dry': entry['rolling_dry'], 'rolling_wet': entry['rolling_wet']}
+                    if 'rolling_dry' in entry else {}))
             for entry in (world or {}).get('surface', {}).get('palette', ())]
 
 
@@ -89,6 +91,10 @@ def _attach_surface(world, nx, nz, bounds, check_cancel):
     left, top, right, bottom = bounds
     start, end = max(0, left - 1), min(nx, right + 1)
     raw = terrain.imported(world)
+    composer = None
+    if bottom - top + 1 > 3 * ROWS and any(
+            layer['enabled'] and len(layer['delta']) >= ROWS for layer in world['layers']):
+        composer = terrain.Composer(world, imported=raw)
     terrain_weights.check_sides(world)
     # Só um catálogo acima de seis pode estourar uma região: junta os materiais de cada uma pelas faixas.
     side = world['grid']['region']
@@ -101,7 +107,9 @@ def _attach_surface(world, nx, nz, bounds, check_cancel):
             check_cancel()
         j1 = min(bottom, j0 + ROWS - 1)
         first = max(0, j0 - 1)
-        halo = terrain.compose(world, bounds=(start, first, end, min(nz, j1 + 1)), imported=raw)
+        window = (start, first, end, min(nz, j1 + 1))
+        halo = (terrain.compose(world, bounds=window, imported=raw)
+                if composer is None else composer.compose(window))
         heights = halo[j0 - first:j1 - first + 1, left - start:right - start + 1]
         weights = terrain_weights.weights(world, (left, j0, right, j1), halo=halo)
         heights_parts.append(heights.tobytes(order='C'))

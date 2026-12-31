@@ -20,7 +20,7 @@ import stage
 import studio
 
 # Arquitetura que uma planta vazia passa a pedir ao ganhar parede, porta, cômodo ou escada: já vai ao atlas.
-RESERVED = ('limewash', 'sage', 'parquet', 'skirting', 'bead', 'frame_walnut', 'frame_recess', 'frame_fillet',
+RESERVED = ('limewash', 'facade_limewash', 'sage', 'parquet', 'skirting', 'bead', 'frame_walnut', 'frame_recess', 'frame_fillet',
             'brass', 'electrical_ivory')
 PANE = 128  # Lote de vidraça, lido por glass.vert.
 _GLASS_FAMILY = 11  # Byte 47 dos lotes translúcidos.

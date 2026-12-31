@@ -12,6 +12,7 @@ from structure import Invalid, key
 OWNER = 'world'
 SURFACE_FIELDS = {'palette', 'base', 'rules', 'water'}
 PALETTE_FIELDS = {'id', 'source', 'file', 'meters', 'opengl', 'dry', 'wet', 'step'}
+ROLLING_FIELDS = {'rolling_dry', 'rolling_wet'}
 SOURCES = ('engine', 'project')
 FILE_PATTERN = re.compile(r'[A-Za-z0-9_-]+')
 # Catálogo do mundo; o índice de cada entrada ocupa um byte na grade e no motor. Cada região usa até seis.
@@ -51,8 +52,13 @@ def _palette(palette):
         raise Invalid(OWNER, 'surface.palette', 'paleta fora do limite', f'Use de 1 a {MAX_PALETTE} entradas')
     ids = set()
     for entry in palette:
-        if not isinstance(entry, dict) or set(entry) != PALETTE_FIELDS:
-            raise Invalid(OWNER, 'surface.palette', 'campos da entrada não conferem', 'Use exatamente ' + ', '.join(sorted(PALETTE_FIELDS)))
+        if not isinstance(entry, dict) or set(entry) - ROLLING_FIELDS != PALETTE_FIELDS:
+            raise Invalid(OWNER, 'surface.palette', 'campos da entrada não conferem', 'Use ' + ', '.join(sorted(PALETTE_FIELDS)) + '; a resistência de rodagem é opcional')
+        rolling = ROLLING_FIELDS & entry.keys()
+        if rolling and rolling != ROLLING_FIELDS:
+            raise Invalid(OWNER, 'surface.palette', 'resistência de rodagem incompleta', 'Informe rolling_dry e rolling_wet juntos')
+        for field in sorted(rolling):
+            _range(entry[field], 0, 1, 'surface.palette.' + field)
         identifier = key(entry['id'], OWNER, 'surface.palette')
         if identifier in ids:
             raise Invalid(OWNER, 'surface.palette', 'entrada duplicada', 'Atribua um id único a cada entrada')

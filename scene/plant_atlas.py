@@ -1,6 +1,7 @@
 """Oito vistas ortográficas em uma camada Studio RGBA8; alfa é cobertura, não rugosidade."""
 import numpy as np
 import bake
+import models
 
 
 def _view(model, xyz, radius, height, angle, tile):
@@ -31,11 +32,16 @@ def _view(model, xyz, radius, height, angle, tile):
         mask = (i >= -1e-6) & (j >= -1e-6) & (i+j <= 1.000001) & (distance > region)
         if not mask.any():
             continue
-        region[mask] = distance[mask]
         uv0, uv1, uv2 = vertices[face, 6:8]
         uv = uv0 + i[mask, None]*(uv1-uv0) + j[mask, None]*(uv2-uv0)
         tx, ty = np.floor(uv*256).astype(np.int64).T % 256
-        page = model.materials[int(vertices[face[0], 8])].base
+        material = model.materials[int(vertices[face[0], 8])]
+        page = material.base
+        if material.cutout:
+            kept = material.normal[ty, tx, 3] >= models.LEAF_CUTOFF*255
+            mask[mask] = kept
+            tx, ty = tx[kept], ty[kept]
+        region[mask] = distance[mask]
         tile[top:bottom, left:right][mask] = np.column_stack((page[ty, tx, :3], np.full(len(tx), 255, np.uint8)))
 
 

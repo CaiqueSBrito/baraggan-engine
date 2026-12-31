@@ -154,7 +154,9 @@ def _houses(old, new, dirty, index, primary, changed_plans, meta, regions, check
     return index, chunks
 
 
-def build(before, after, package, regions, *, check_cancel, primary=None, changed_plans=(), sources=None, receivers=()):
+@bake.cache_activity
+def build(before, after, package, regions, *, check_cancel, primary=None, changed_plans=(), sources=None, receivers=(),
+          selection=None):
     """(metadados, carga, índice) que levam o pacote do estado `before` ao `after`, dois `editing.Document`.
 
     `package` é o pacote carregado (.path e .index) e `regions`, as regiões (rx, rz) sujas do terreno; entram
@@ -181,6 +183,10 @@ def build(before, after, package, regions, *, check_cancel, primary=None, change
         dirty = regional_city.diff(old, new, rects)
     if dirty is None:
         raise NeedsRebuild('o bairro mudou por inteiro')
+    if selection is not None:
+        dirty.houses.update(selection['houses'])
+        dirty.sectors.update(selection['scenery'])
+        dirty.blocks.update(selection['blocks'])
     check_cancel()
     index = package.index
     meta = dict(sectors=0, removed=[], terrain=[])

@@ -298,7 +298,8 @@ def _depth(name, calls, stack, memo):
 
 
 def _item(item, dims, extent):
-    _exact(item, 'item', _ITEM_FIELDS)
+    trunk = isinstance(item, dict) and 'trunk' in item
+    _exact(item, 'item', (*_ITEM_FIELDS, 'trunk') if trunk else _ITEM_FIELDS)
     _name(item['graph'], 'graph')
     _name(item['node'], 'node')
     _text(item['resource'], 'resource')
@@ -314,6 +315,8 @@ def _item(item, dims, extent):
         raise Invalid(OWNER, 'radius', 'raio fora de 0 a 1000 m', 'Use raio entre 0 e 1000 metros')
     if radius*scale > MAX_RADIUS:
         raise Invalid(OWNER, 'radius', 'raio efetivo acima de 1000 m', 'Reduza o raio ou a escala')
+    if trunk:
+        _trunk(item['trunk'], radius, 'trunk')
     if type(item['solid']) is not bool:
         raise Invalid(OWNER, 'solid', 'valor não é booleano', 'Use true ou false')
     if sum(v * v for v in _vector(item['normal'], 'normal')) == 0:
@@ -324,6 +327,12 @@ def _item(item, dims, extent):
     refs = [_cell(ref, 'refs', dims) for ref in item['refs']]
     if len(set(refs)) != len(refs) or region in refs:
         raise Invalid(OWNER, 'refs', 'refs repetidas ou incluem a região dona', 'Liste cada outra região tocada uma vez')
+
+
+def _trunk(value, radius, field):
+    """Raio do tronco na escala 1: o que barra a passagem quando a copa é mais larga. Cabe no raio reservado."""
+    if not 0 < _real(value, field) <= radius:
+        raise Invalid(OWNER, field, 'raio do tronco inválido', 'Use mais que zero e até o raio do recurso')
 
 
 def _grid(grid):
@@ -468,17 +477,17 @@ def _models_rule(value, field, kind, extent):
     if not isinstance(value, list) or not value:
         raise Invalid(OWNER, field, 'lista de recursos vazia', 'Informe ao menos um recurso')
     for model in value:
-        if isinstance(model, dict) and 'impostor' in model:
-            _exact(model, field, (*_MODEL_FIELDS, 'impostor'))
-            if not 1 <= _real(model['impostor'], field) <= 100000:
-                raise Invalid(OWNER, field, 'distância do impostor inválida', 'Use 1 a 100000 metros')
-        else:
-            _exact(model, field, _MODEL_FIELDS)
+        extras = [name for name in ('impostor', 'trunk') if isinstance(model, dict) and name in model]
+        _exact(model, field, (*_MODEL_FIELDS, *extras))
+        if 'impostor' in extras and not 1 <= _real(model['impostor'], field) <= 100000:
+            raise Invalid(OWNER, field, 'distância do impostor inválida', 'Use 1 a 100000 metros')
         _text(model['resource'], field)
         if _real(model['weight'], field) <= 0:
             raise Invalid(OWNER, field, 'peso não positivo', 'Use peso maior que zero')
         if _real(model['radius'], field) < 0:
             raise Invalid(OWNER, field, 'raio negativo', 'Use raio maior ou igual a zero')
+        if 'trunk' in extras:
+            _trunk(model['trunk'], model['radius'], field)
 
 
 def _solid_rule(value, field, kind, extent):

@@ -37,6 +37,25 @@ FULL = {(4, 4): 1, (6, 4): 2, (8, 4): 3, (10, 4): 4, (12, 4): 5}
 
 
 class PaletteTest(unittest.TestCase):
+    def test_indexed_composition_preserves_heights(self):
+        world = deepcopy(WORLD)
+        world['base']['height'] = 2.0
+        world['layers'] = [
+            dict(id='sculpt', stage='sculpt', enabled=True,
+                 delta={'96,96': 4.0, '33,32': 1.25, '0,0': -0.5, '32,32': 0.75, '7,80': 3.0}),
+            dict(id='finish', stage='finish', enabled=True,
+                 delta={'32,32': 0.5, '0,0': 0.25, '33,32': -0.25}),
+            dict(id='disabled', stage='finish', enabled=False, delta={'32,32': 100.0}),
+        ]
+        composer = terrain.Composer(world, imported=terrain.imported(world))
+        for window in (None, (31, 31, 33, 33), (0, 0, 0, 0),
+                       (95, 95, 96, 96), (6, 79, 8, 81), (40, 40, 45, 45)):
+            with self.subTest(window=window):
+                actual = composer.compose(window)
+                expected = terrain.compose(world, bounds=window)
+                self.assertEqual(actual.tobytes(), expected.tobytes())
+        self.assertEqual(composer.compose((32, 32, 32, 32))[0, 0], 3.25)
+
     def area(self, world, rx, rz):
         return terrain_mesh.sample(world, rx, rz, raw=terrain.imported(world), cover=None)
 
