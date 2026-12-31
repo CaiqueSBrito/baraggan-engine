@@ -220,16 +220,20 @@ struct SunMap {
     SunRegion dirty;
     glm::vec3 direction{};
     float half = 0;            // Zero: ajustado à cena.
-    float angularBudget = 0;   // Tangente que desloca a sombra meio texel no pior caso.
+    float angularBudget = 0;   // Tangente que a luz pode girar antes de refazer o mapa.
+
+    // O disco do sol, de .0093 rad, já borra a borda na mesma proporção da distância: um nono dele não aparece. Sem
+    // esse piso, a profundidade de um mundo de quilômetros levaria a tolerância a zero e o mapa a cada quadro.
+    static constexpr float unseen = .0093f/9;
 
     void orient(glm::vec3 next, glm::vec3 span) {
         direction = next;
-        angularBudget = .5f*std::min(span.x/size.width,span.y/size.height)/span.z;
+        angularBudget = std::max(unseen,.5f*std::min(span.x/size.width,span.y/size.height)/span.z);
     }
     bool lightMoved(glm::vec3 next) const {
         if (direction == next) return false;
         const float aligned = glm::dot(direction,next);
-        // Para todo par oclusor/receptor do volume, o erro no plano é no máximo a profundidade × tan(ângulo).
+        // O erro no plano é a distância entre oclusor e receptor × tan(ângulo).
         return aligned <= 0.f || glm::length(glm::cross(direction,next)) >= angularBudget*aligned;
     }
 
@@ -362,6 +366,7 @@ struct Scene {
     glm::vec4 sunScale{};
     double sunTime = -1, lampTime = -1;
     uint32_t farTurn = 0;
+    bool farWaited = false; // O mapa próximo girou no quadro anterior e os largos cederam a vez.
     float cachedBulb = 0;
     vk::UniqueSampler surfaceSampler, depthSampler, pointSampler, linearSampler, probeSampler;
     vk::UniqueDescriptorSetLayout sets;
@@ -1200,6 +1205,9 @@ struct Scene {
         const bool wide = sectors.active();
         update(sun,shadow,*shadow.view,0,wide ? sunHalf : 0.f,sunDrift,false,&sunStill);
         if (!wide) return rotated;
+        // Girar todos no mesmo quadro somaria os picos. Só um quadro de espera, para um relógio acelerado não os parar.
+        farWaited = rotated && !farWaited && !cut && !exact && sunFar[0].half > 0 && sunFar[1].half > 0;
+        if (farWaited) return true;
         bool redone = false;
         // Um mapa largo por quadro; no primeiro e num corte, os dois.
         for (uint32_t i = 0; i < sunFar.size(); ++i) {

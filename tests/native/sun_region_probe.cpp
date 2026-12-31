@@ -44,6 +44,10 @@ int main() {
     require(!fine.lightMoved(sunlight(.0009f)),"deriva abaixo de meio texel invalidou o mapa fino");
     require(fine.lightMoved(sunlight(.0011f)),"deriva acumulada acima de meio texel não invalidou o mapa fino");
     require(!broad.lightMoved(sunlight(.0011f)),"mapa largo herdou a tolerância do mapa fino");
+    SunMap deep{size};
+    deep.orient(sunlight(0),{16,8,4000}); // Um mundo de quilômetros não zera a tolerância.
+    require(!deep.lightMoved(sunlight(.0009f)),"a profundidade do mundo refaz o mapa a cada quadro");
+    require(deep.lightMoved(sunlight(.0011f)),"o mapa de um mundo profundo não acompanha o sol");
     require(fine.lightMoved(-sunlight(0)) && broad.lightMoved(-sunlight(0)),"troca abrupta da luz não invalidou os mapas");
     fine.vp = glm::mat4(1);
     fine.include(box(0,0));
