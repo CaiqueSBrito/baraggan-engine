@@ -4,12 +4,13 @@ O objeto de cada fonte fica em `engine/build/dev/sondas` e serve a todos os test
 fonte ou o conteúdo de algum arquivo que ela inclui.
 """
 from concurrent.futures import ThreadPoolExecutor
-from host import lock_file
+from host import WINDOWS, lock_file
 from functools import lru_cache
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -26,8 +27,14 @@ _UNUSED = 14 * 86400  # Segundos sem uso até um objeto ser apagado.
 
 
 def environment():
+    if WINDOWS:
+        return os.environ.copy()
     path = f'{SDK}/usr/bin:{SDK}/tool/cmake/data/bin:{os.environ["PATH"]}'
     return os.environ | dict(PATH=path, LD_LIBRARY_PATH=f'{SDK}/usr/lib/x86_64-linux-gnu')
+
+
+def _split(text):
+    return shlex.split(re.sub(r'\\(?![ "])', '/', text) if WINDOWS else text)
 
 
 def template(target, env):
@@ -37,7 +44,7 @@ def template(target, env):
     found = subprocess.run(['ninja', '-t', 'commands', target], cwd=BUILD, env=env, capture_output=True, text=True)
     if found.returncode:
         raise unittest.SkipTest(f'a build não descreve {target}: {found.stderr.strip()}')
-    command = shlex.split(found.stdout.splitlines()[-1])
+    command = _split(found.stdout.splitlines()[-1])
     for flag, extra in (('-MT', 1), ('-MF', 1), ('-o', 1), ('-c', 1), ('-MD', 0)):
         if flag in command:
             at = command.index(flag)
@@ -86,7 +93,9 @@ def _object(command, source, target, env):
             used.unlink(missing_ok=True)
             listing = slot.with_suffix('.d')
             subprocess.run([*command, '-MD', '-MF', listing, '-c', source, '-o', kept], cwd=BUILD, env=env, check=True)
-            paths = [str(BUILD / path) for path in shlex.split(listing.read_text().split(':', 1)[1].replace('\\\n', ' '))]
+            # No Windows, o caminho também tem `:`.
+            names = listing.read_text(encoding='utf-8').split('.o:', 1)[1].replace('\\\n', ' ')
+            paths = [str(BUILD / path) for path in _split(names)]
             listing.unlink()
             if all(os.stat(path).st_mtime_ns < began for path in paths):  # Mudou no meio: não se sabe o que entrou.
                 used.write_text(json.dumps({path: _digest(path) for path in paths}))

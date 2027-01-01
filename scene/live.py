@@ -140,6 +140,8 @@ def launch(address, log, *, validation=False, case=None, jogo=None, weather=None
         command.append('--headless')
     if validation:
         command.append('--validation')
+    if data is not None and ipc.WINDOWS and not case:
+        command += '--dados', str(data_dir)  # No Windows, a SDL ignora XDG_DATA_HOME.
     process = None
     try:
         with log.open('wb') as output:
