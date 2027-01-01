@@ -213,7 +213,7 @@ def start(path, *, empty=False):
                              dict(id='R1', classification='street', position=[2.5, 0, _FRONT_ROAD], size=[72, 0, streets.WIDTH]))
     lines = ',\n'.join('    ' + json.dumps(row, ensure_ascii=False) for row in rows)
     try:
-        with path.open('x', encoding='utf-8') as file:
+        with path.open('x', encoding='utf-8', newline='\n') as file:
             file.write(f'{{\n  "format": {FORMAT},\n  "buildings": [\n{lines}\n  ]\n}}\n')
     except FileExistsError as error:
         raise Invalid(path.name, 'arquivo', 'o arquivo já existe', 'Abra-o ou escolha outro nome') from error
