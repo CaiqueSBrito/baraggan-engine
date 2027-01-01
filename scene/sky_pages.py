@@ -9,7 +9,7 @@ from valley import HDR_SKY, valley
 
 def painted_village():
     """A vizinhança pintada só vale para uma casa sem mundo em volta."""
-    return project.world_path() is None
+    return not project.configured() or project.world_path() is None
 
 
 def pages(cache, library):

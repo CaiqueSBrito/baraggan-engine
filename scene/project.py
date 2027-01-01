@@ -204,8 +204,12 @@ def geometry_paths():
             for key in ('ROOT', 'SCENES', 'PLAN', 'WORLD', 'MODELS')}
 
 
+def configured():
+    return 'UMBRA_PROJECT' in os.environ or (_DEFAULT_ROOT / 'projeto.json').is_file()
+
+
 def set_overrides():
-    if 'UMBRA_PROJECT' not in os.environ and not (_DEFAULT_ROOT / 'projeto.json').is_file():
+    if not configured():
         return {}
     path = _load()['ROOT'] / 'conjuntos.json'
     return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}

@@ -2,6 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
+import json
 import re
 import unittest
 
@@ -156,6 +157,19 @@ class AtlasLimitTests(unittest.TestCase):
         shader_layers = int(re.search(r'static const int atlasLayers = (\d+)', light).group(1))
         self.assertEqual(cpp, unity_finishes.ATLAS_LAYER_LIMIT)
         self.assertEqual(shader_layers, cpp)
+
+
+class BuildWithoutProjectTests(unittest.TestCase):
+    def test_snapshot_covers_the_engine_before_any_project_exists(self):
+        with TemporaryDirectory() as folder:
+            snapshot = Path(folder) / 'baseline.json'
+            with mock.patch.object(diagnostics, 'SNAPSHOT', snapshot), \
+                    mock.patch.object(diagnostics.project, 'configured', return_value=False), \
+                    mock.patch.object(diagnostics.project, '_load', side_effect=AssertionError('leu um projeto')), \
+                    mock.patch.object(diagnostics, '_manifest', side_effect=ValueError('sem projeto')):
+                diagnostics.snapshot()
+            files = json.loads(snapshot.read_text(encoding='utf-8'))['files']
+        self.assertTrue(any(name.endswith('src/app/main.cpp') or name.endswith('CMakeLists.txt') for name in files))
 
 
 if __name__ == '__main__':

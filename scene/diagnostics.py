@@ -104,24 +104,24 @@ def _manifest():
 
 
 def _inputs():
-    files = {RUN, MANIFEST, ENGINE / 'physics.cmake',
-             project.ROOT / 'projeto.json', project.PLAN, project.INTERVIEWS,
-             project.MODELS / 'Props/Miscellaneous/workbench.glb'}
-    if (district_file := project.district_path()) is not None:
-        files.add(district_file)
+    files = {RUN, MANIFEST, ENGINE / 'physics.cmake'}
+    globs = ['engine/assets/Elenco/**/*', 'engine/assets/Sounds/*']
+    if project.configured():
+        files |= {project.ROOT / 'projeto.json', project.PLAN, project.INTERVIEWS,
+                  project.MODELS / 'Props/Miscellaneous/workbench.glb'}
+        if (district_file := project.district_path()) is not None:
+            files.add(district_file)
+        # Os padrões também servem se um arquivo de fonte ou o manifesto forem removidos.
+        globs += [_name(project.MODELS / 'Furniture/*/*.glb'),
+                  _name(project.MODELS / 'Props/Service/*.glb'),
+                  _name(project.VOICES / 'fala_*.mp3'),
+                  _name(project.VOICES / 'fala_*.ogg'),
+                  _name(project.CAST.parent / '**' / '*'),
+                  _name(project.SOUNDS.parent / '*')]
     for directory in (SCENE, ENGINE / 'src', ENGINE / 'shaders', ENGINE / 'tests/native'):
         files.update(p for p in directory.rglob('*') if p.is_file() and
                      not any(part.startswith('.') or part == '__pycache__'
                              for part in p.relative_to(directory).parts) and p.suffix != '.pyc')
-    # Os padrões também servem se um arquivo de fonte ou o manifesto forem removidos.
-    globs = [_name(project.MODELS / 'Furniture/*/*.glb'),
-             _name(project.MODELS / 'Props/Service/*.glb'),
-             _name(project.VOICES / 'fala_*.mp3'),
-             _name(project.VOICES / 'fala_*.ogg'),
-             _name(project.CAST.parent / '**' / '*'),
-             _name(project.SOUNDS.parent / '*'),
-             'engine/assets/Elenco/**/*',
-             'engine/assets/Sounds/*']
     if MANIFEST.is_file():
         try:
             _, declared, patterns, _ = _manifest()
@@ -870,11 +870,12 @@ def _doctor(args):
                     ct.CDLL(str(target))
                 else:
                     trial = _probe([str(target), '--version'], env)
-                    if trial['code'] != 0:
+                    # Códigos do Windows para DLL ausente ou incompatível.
+                    if trial['code'] in (None, 0xC0000135, 0xC0000139, 0xC000007B):
                         raise OSError(trial.get('stderr') or trial.get('reason') or str(trial['code']))
                 checked.update(status='resolvido')
             except OSError as error:
-                checked.update(status='faltando bibliotecas', reason=str(error), fix='Extraia o pacote Windows completo.')
+                checked.update(status='faltando bibliotecas', reason=str(error), fix='Extraia o pacote Windows completo ou, no código-fonte, confira o MSYS2 UCRT64.')
         elif not ldd:
             checked.update(status='não verificado', fix='Disponibilize ldd para verificar o vínculo dinâmico.')
         else:
