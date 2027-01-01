@@ -46,6 +46,23 @@ sudo apt install g++ cmake ninja-build libsdl3-dev libvulkan-dev \
 
 Deixe `slangc` no `PATH`. `./engine/run doctor` mostra o que falta.
 
+No Windows 10 (1903+) ou 11, instale o [MSYS2](https://www.msys2.org) em `C:\msys64` e, no terminal **UCRT64** dele:
+
+```bash
+pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,sdl3,glm,embree,libsndfile,python,python-numpy,python-pillow} \
+    mingw-w64-ucrt-x86_64-vulkan-{headers,loader,memory-allocator}
+```
+
+Extraia o Slang para Windows em `baraggan-sdk\slang`, ao lado da pasta `engine`, ou deixe `slangc` no `PATH`. Daí em diante use o PowerShell ou o Prompt comum, com `run.cmd` no lugar de `run`:
+
+```bat
+engine\run.cmd build --engine-only
+engine\run.cmd doctor
+engine\run.cmd projects
+```
+
+Se o MSYS2 estiver em outra pasta, aponte `BARAGGAN_MSYS` para ela (por exemplo, `D:\msys64`).
+
 ## Primeiro projeto
 
 ```bash

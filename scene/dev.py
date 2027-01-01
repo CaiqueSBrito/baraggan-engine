@@ -1,6 +1,6 @@
 """Ponto de entrada das ferramentas de desenvolvimento da Baraggan Engine."""
 import argparse
-from host import DAYLIGHT, WINDOWS, lock_file
+from host import DAYLIGHT, WINDOWS, lock_file, ram
 import json
 import os
 from pathlib import Path
@@ -32,8 +32,11 @@ DEV = BUILD / 'dev'
 def compilers(meminfo=Path('/proc/meminfo')):
     """Compiladores ao mesmo tempo: até 1,2 GiB para cada um, com um quarto da RAM de reserva e metade dos núcleos livre."""
     try:
-        fields = dict(line.split(':', 1) for line in meminfo.read_text().splitlines())
-        free, total = (int(fields[name].split()[0]) / 2**20 for name in ('MemAvailable', 'MemTotal'))
+        if WINDOWS:
+            free, total = (size / 2**30 for size in ram())
+        else:
+            fields = dict(line.split(':', 1) for line in meminfo.read_text().splitlines())
+            free, total = (int(fields[name].split()[0]) / 2**20 for name in ('MemAvailable', 'MemTotal'))
     except (OSError, KeyError):
         return 1  # Sem a leitura do Linux, não arrisca a memória.
     return max(1, min((os.cpu_count() or 2) // 2, int((free - total / 4) / 1.2)))

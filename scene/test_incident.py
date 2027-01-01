@@ -323,6 +323,7 @@ class LaunchTests(unittest.TestCase):
                    '--weather', 'storm', '--dlss', 'quality', '--raios', '--validation', '--headless',
                    '--resgate', str(rescue), '--sim-fps', '60', '--live-fd', str(fd)]
         if incident.WINDOWS:
+            command[-2:-2] = ['--dados', str(rescue / 'dados')]
             self.windows_exec.assert_called_once()
             self.assertEqual(self.windows_exec.call_args.args, (command,))
             env = self.windows_exec.call_args.kwargs['env']

@@ -283,7 +283,8 @@ class SourceGlb:
             stat = os.fstat(handle.fileno())
             if stat.st_size < 12:
                 raise ValueError(f'{self.path}: cabeçalho GLB 2 inválido')
-            raw = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+            # No Windows, o mmap impede outro programa de salvar o arquivo.
+            raw = handle.read() if os.name == 'nt' else mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
         if struct.unpack_from('<4s2I', raw) != (b'glTF', 2, len(raw)):
             raise ValueError(f'{self.path}: cabeçalho GLB 2 inválido')
 

@@ -27,16 +27,20 @@ else:
     import fcntl
 
 
+def ram():
+    status = (ct.c_ulonglong * 8)()
+    status[0] = ct.sizeof(status)
+    _kernel.GlobalMemoryStatusEx(ct.byref(status))
+    return status[2], status[1]
+
+
 def memory():
     """Bytes disponíveis e pico do processo de preparo, sem exigir psutil na distribuição."""
     if WINDOWS:
-        status = (ct.c_ulonglong * 8)()
-        status[0] = ct.sizeof(status)
-        _kernel.GlobalMemoryStatusEx(ct.byref(status))
         counters = (ct.c_size_t * 10)()
         counters[0] = ct.sizeof(counters)
         ct.windll.psapi.GetProcessMemoryInfo(ct.c_void_p(-1), ct.byref(counters), ct.sizeof(counters))
-        return status[2], counters[1]
+        return ram()[0], counters[1]
     import resource
     with open('/proc/meminfo') as stream:
         available = next(int(line.split()[1]) for line in stream if line.startswith('MemAvailable:'))

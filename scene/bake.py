@@ -623,7 +623,8 @@ class Glb:
             stat = os.fstat(file.fileno())
             if stat.st_size < 12:
                 raise ValueError(f'{filename}: cabeçalho GLB 2 inválido')
-            raw = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)
+            # No Windows, o mmap impede outro programa de salvar o arquivo.
+            raw = file.read() if os.name == 'nt' else mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)
         self.signature = stat_signature(stat)
         self.cache, self.resource = cache, filename
         self.view_path, self.view_keys = cache.views(filename, self.signature) if cache else (None, {})

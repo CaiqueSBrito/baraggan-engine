@@ -93,7 +93,7 @@ class IntelligencePantry:
     def keep_only(self, entry):
         try:
             for path in self.directory.iterdir():
-                if path != entry:
+                if path.name != entry.name:  # O MSYS2 lista os caminhos com outra barra.
                     shutil.rmtree(path, ignore_errors=True)
         except OSError:
             pass

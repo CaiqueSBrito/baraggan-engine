@@ -9,6 +9,9 @@ import unittest
 import oven
 
 
+KILL = getattr(signal, 'SIGKILL', signal.SIGTERM)  # O Windows não tem SIGKILL.
+
+
 def write(path, seconds, progress):
     with open(path, 'a') as log:
         log.write('começou\n')
@@ -19,7 +22,7 @@ def write(path, seconds, progress):
 
 
 def die(_path, _seconds, _progress):
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), KILL)
 
 
 def fail(_path, _seconds, _progress):
@@ -75,7 +78,7 @@ class OvenTests(unittest.TestCase):
         process = job.process
         self.oven.release(job, 'abertura')
         self.until(lambda: job.process is None)
-        self.assertEqual(process.exitcode, -signal.SIGKILL)
+        self.assertEqual(process.exitcode, -KILL)
         after = self.oven.order('casa', (write, 0), 'vista')
         self.assertTrue(after.finished.wait(20))
         self.assertEqual(after.result, 'casa')

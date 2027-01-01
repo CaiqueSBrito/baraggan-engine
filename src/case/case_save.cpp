@@ -523,6 +523,7 @@ bool Case::recordPayment(int amount) const {
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         expect(bool(file));
         auto document = readDocument(file);
+        file.close();  // O Windows não troca um arquivo aberto.
         // O formato anterior não tinha identidade e não pode pertencer a esta ocorrência.
         if (document.at("versao") == 1 && !document.contains("ocorrencia_id")) return true;
         const auto& savedId = document.at("ocorrencia_id").get_ref<const std::string&>();

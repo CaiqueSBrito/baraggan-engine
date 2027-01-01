@@ -86,7 +86,7 @@ def _validate_model(building, entity):
 
 
 def _replace(path, content):
-    options = dict(mode='wb') if isinstance(content, bytes) else dict(mode='w', encoding='utf-8')
+    options = dict(mode='wb') if isinstance(content, bytes) else dict(mode='w', encoding='utf-8', newline='\n')
     with NamedTemporaryFile(dir=path.parent, delete=False, **options) as file:
         try:
             file.write(content)

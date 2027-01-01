@@ -397,10 +397,12 @@ def create(name, directory, template='casa', *, register=True, opened=False):
                 break
         (staging / 'projeto.json').write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + '\n',
-            encoding='utf-8',
+            encoding='utf-8', newline='\n',
         )
         describe(staging)
         staging.chmod(0o755)  # mkdtemp cria a pasta fechada para os outros usuários.
+        if os.name == 'nt' and target.is_dir():
+            target.rmdir()  # O Windows não renomeia por cima de uma pasta.
         os.replace(staging, target)
         replaced = True
     finally:

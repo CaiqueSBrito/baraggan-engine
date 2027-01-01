@@ -279,6 +279,9 @@ def _command(resolved, args):
         command.extend(('--resgate', str(directory)))
         if args.sim_fps:
             command.extend(('--sim-fps', str(args.sim_fps)))
+    # No Windows, a SDL ignora XDG_DATA_HOME.
+    if WINDOWS and env.get('XDG_DATA_HOME') and '--dados' not in command:
+        command.extend(('--dados', env['XDG_DATA_HOME']))
     if args.live_fd is not None:
         os.set_inheritable(args.live_fd, True)
         command.extend(('--live-fd', str(args.live_fd)))

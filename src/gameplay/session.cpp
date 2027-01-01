@@ -50,6 +50,7 @@ bool payReceipt(const std::filesystem::path& path, std::string_view id, std::str
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         expect(bool(file));
         auto document = readDocument(file);
+        file.close();  // O Windows não troca um arquivo aberto.
         if (!supported(document)) return false;
         const auto saved = Json::json_pointer("/mundo/caso/partida");
         if (!document.contains(saved) || document[saved] != id) return true;

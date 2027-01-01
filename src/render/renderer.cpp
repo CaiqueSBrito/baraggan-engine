@@ -2544,7 +2544,8 @@ std::uint64_t Renderer::uploadFeedTexture(std::uint32_t slot, std::uint32_t widt
 Resources Renderer::resources() const {
     const auto& s = *state;
     const auto& scene = *s.active;
-    auto bytes = [](const auto& resource) {
+    auto bytes = [](const auto& resource) -> VkDeviceSize {
+        if (!resource.memory) return 0; // Recurso opcional ausente.
         VmaAllocationInfo allocation;
         vmaGetAllocationInfo(resource.allocator,resource.memory,&allocation);
         return allocation.size;

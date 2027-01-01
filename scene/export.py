@@ -20,6 +20,7 @@ BUILD = ENGINE / 'build'
 _PACKAGE = ('casa.vig', 'casa.studio', 'casa.estrutura', 'casa.sectors', 'casa.texhi')
 # O resto (Vulkan, X11, Wayland, som) vem do sistema de quem joga, junto do driver.
 _LIBRARIES = ('libSDL3.so.0', 'libstdc++.so.6', 'libgcc_s.so.1')
+_MSYS = Path(sys.base_prefix)
 _MARK = Path('dados') / 'jogo.json'
 _START = '''#!/bin/sh
 here=$(dirname -- "$(readlink -f -- "$0")")
@@ -48,8 +49,14 @@ def _copy(source, target):
 
 def _libraries():
     if WINDOWS:
-        for name in ('SDL3.dll', 'libstdc++-6.dll', 'libgcc_s_seh-1.dll', 'libwinpthread-1.dll'):
-            yield name, BUILD / name
+        names = ['SDL3.dll', 'libstdc++-6.dll', 'libgcc_s_seh-1.dll', 'libwinpthread-1.dll']
+        if not (BUILD / 'SDL3.dll').is_file():
+            names.append('libiconv-2.dll')  # Só a SDL do MSYS2 a usa.
+        for name in names:
+            source = next((folder / name for folder in (BUILD, _MSYS / 'bin') if (folder / name).is_file()), None)
+            if source is None:
+                raise Invalid('export', name, 'biblioteca não encontrada', 'Confira a instalação do MSYS2 UCRT64.')
+            yield name, source
         return
     listing = subprocess.run(['ldd', BUILD / 'vigilia-engine'], capture_output=True, text=True, check=True).stdout
     found = dict(re.findall(r'^\s*(\S+) => (/\S.*) \(0x', listing, re.M))
@@ -70,8 +77,11 @@ def _motor(target):
     for name, source in _libraries():
         _copy(source, target / 'motor' / ('' if WINDOWS else 'lib') / name)
     if WINDOWS:
-        for component in ('GCC', 'MinGW-w64'):
-            shutil.copytree(ENGINE.parent / 'runtime' / 'licencas' / component, target / 'licencas' / component)
+        packaged, installed = ENGINE.parent / 'runtime' / 'licencas', _MSYS / 'share' / 'licenses'
+        sources = ({'GCC': packaged / 'GCC', 'MinGW-w64': packaged / 'MinGW-w64'} if packaged.is_dir() else
+                   {'GCC': installed / 'gcc', 'MinGW-w64': installed / 'libwinpthread', 'libiconv': installed / 'libiconv'})
+        for component, source in sources.items():
+            shutil.copytree(source, target / 'licencas' / component)
     for name in ('NotoSans-Regular.ttf', 'OFL.txt'):
         _copy(ENGINE / 'assets' / 'Fonts' / name, target / 'assets' / 'Fonts' / name)
     # MIT e zlib pedem que o texto da licença acompanhe cada cópia do programa.

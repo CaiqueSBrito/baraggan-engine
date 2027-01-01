@@ -34,8 +34,8 @@ class SoundFileInfo(C.Structure):
 
 class Codec:
     def __init__(self):
-        self.lib = C.CDLL(str(Path(__file__).resolve().parents[1] / 'build' / 'sndfile.dll')
-                          if os.name == 'nt' else 'libsndfile.so.1')
+        packaged = Path(__file__).resolve().parents[1] / 'build' / 'sndfile.dll'
+        self.lib = C.CDLL('libsndfile.so.1' if os.name != 'nt' else str(packaged) if packaged.is_file() else 'libsndfile-1.dll')
         self.lib.sf_open.argtypes = [C.c_char_p, C.c_int, C.POINTER(SoundFileInfo)]
         self.lib.sf_open.restype = C.c_void_p
         self.lib.sf_readf_short.argtypes = [C.c_void_p, C.POINTER(C.c_short), C.c_int64]
